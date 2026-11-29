@@ -4,6 +4,8 @@ use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
 
+mod check;
+
 use clap::{Parser, Subcommand};
 use mosaic_browser::server::BrowserServer;
 use mosaic_core::crypto as C;
@@ -118,6 +120,21 @@ enum Cmd {
         backend: Vec<String>,
         #[arg(long)]
         well_known_out: Option<PathBuf>,
+    },
+    /// Check a site against the MOSAIC Hosting Standard (MHS-1, docs/HOSTING_STANDARD.md)
+    Check {
+        /// Backend to inspect directly, host:port (e.g. 127.0.0.1:8080)
+        #[arg(long)]
+        target: String,
+        /// The site's public name: its .mosaic address or endpoint domain (used as Host and as "self")
+        #[arg(long)]
+        site: String,
+        /// Paths to inspect (repeat). Default: /
+        #[arg(long)]
+        path: Vec<String>,
+        /// Endpoint well-known document to verify (the file served at /.well-known/mosaic.json)
+        #[arg(long)]
+        well_known: Option<PathBuf>,
     },
     /// Local testnet + demo service + demo endpoint + client SOCKS5
     Testnet {
@@ -282,6 +299,27 @@ async fn run(cli: Cli) -> Result<(), NetError> {
             println!("[mosaic] Publish this at https://{domain}/.well-known/mosaic.json and send the response header \
                       'Mosaic-Endpoint: /.well-known/mosaic.json'.");
             forever().await;
+        }
+        Cmd::Check { target, site, path, well_known } => {
+            let (h, p) = hostport(&target)?;
+            let site = site.to_lowercase();
+            let mut rep = check::Report::default();
+            check::check_target(&mut rep, &h);
+            let paths = if path.is_empty() { vec!["/".to_string()] } else { path };
+            let selfs = vec![site.clone(), h.clone(), "localhost".into()];
+            for pth in &paths {
+                match check::get(&h, p, &site, pth).await {
+                    Ok(r) => check::check_page(&mut rep, pth, &r, &selfs),
+                    Err(e) => rep.findings.push(check::Finding { level: check::Level::Fail, rule: "MHS-4.2", msg: format!("{pth}: backend unreachable: {e}") }),
+                }
+            }
+            if let Some(f) = well_known {
+                check::check_well_known(&mut rep, &site, &std::fs::read(f)?);
+            }
+            rep.print();
+            if rep.worst() == check::Level::Fail {
+                std::process::exit(1);
+            }
         }
         Cmd::Testnet { base_port, gateways, mixes, exits, allow_private, upstream_proxy, socks: sp, browser_port, browser, lang } => {
             let tn = testnet::start(testnet::TestnetConfig {

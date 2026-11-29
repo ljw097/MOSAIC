@@ -258,6 +258,8 @@ def cmd_testnet(args):
 def main(argv=None):
     ap = argparse.ArgumentParser(prog="mosaic", description="MOSAIC 익명 통신 시스템")
     ap.add_argument("-v", "--verbose", action="store_true")
+    from . import __version__
+    ap.add_argument("--version", action="version", version=f"mosaic {__version__} (packet format v2, link MOSAIC/2)")
     sub = ap.add_subparsers(dest="cmd", required=True)
 
     k = sub.add_parser("keygen", help="노드 키 생성")
