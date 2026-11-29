@@ -23,6 +23,8 @@ from urllib.parse import parse_qs, quote, urlencode, urlsplit  # noqa: F401
 
 from ..client import PROFILES
 from .fetcher import CookieJar, FetchError, fetch
+from .i18n import DEFAULT as DEFAULT_LANG
+from .i18n import LANGS, tr
 from .sanitizer import Rewriter, rewrite_css, sanitize_html
 
 log = logging.getLogger("mosaic.browser")
@@ -91,12 +93,14 @@ STYLE = """
 
 
 class BrowserServer:
-    def __init__(self, socks: tuple[str, int], host: str = "127.0.0.1", port: int = 8118, client=None, loop=None):
+    def __init__(self, socks: tuple[str, int], host: str = "127.0.0.1", port: int = 8118, client=None, loop=None,
+                 lang: str = DEFAULT_LANG):
         self.socks, self.host, self.port = socks, host, port
         self.client, self.loop = client, loop
         self.token = secrets.token_urlsafe(16)
         self.jar = CookieJar()
         self.downloads: dict[str, tuple[bytes, str, str, float]] = {}    # id → (본문, MIME, 파일명, 시각)
+        self.lang = lang if lang in LANGS else DEFAULT_LANG     # UI 언어 (기본 영어)
         self.http_ok: set[str] = set()      # 이번 세션에 사용자가 평문 HTTP를 허락한 사이트 (새 신원이면 지움)
         self.dl_lock = threading.Lock()
         self.httpd: ThreadingHTTPServer | None = None
@@ -168,17 +172,17 @@ class BrowserServer:
         host = urlsplit(url).hostname or ""
         badge = ""
         if host in self.endpoint_domains():
-            badge = ('<span class="btn" title="이 사이트는 서로 다른 출구에서 조각을 받아 서버가 직접 합칩니다 '
-                     '(종단 간 암호화)">◇ 다중 입구</span>')
+            badge = f'<span class="btn" title="{tr(self.lang, "bar.multi.title")}">{tr(self.lang, "bar.multi")}</span>'
         elif host.endswith(".mosaic"):
-            badge = '<span class="btn" title="출구 없음, 종단 간 암호화">◇ .mosaic</span>'
-        warn = ('<div id="mosaic-warn">⚠ 암호화되지 않은 HTTP 연결입니다. 출구 노드가 내용을 볼 수 있습니다.</div>'
+            badge = f'<span class="btn" title="{tr(self.lang, "bar.mosaic.title")}">◇ .mosaic</span>'
+        warn = (f'<div id="mosaic-warn">{tr(self.lang, "bar.http")}</div>'
                 if insecure else "")
         return (f'<style>{STYLE}</style><div id="mosaic-bar"><a class="logo" href="{p}/">MOSAIC</a>'
                 f'<form action="{p}/view" method="get"><input type="text" name="u" value="{html.escape(url)}" '
-                f'placeholder="주소 또는 https://..." autocomplete="off"><button type="submit">이동</button></form>'
+                f'placeholder="{tr(self.lang, "bar.placeholder")}" autocomplete="off"><button type="submit">{tr(self.lang, "bar.go")}</button></form>'
                 f'<form action="{p}/newid" method="post" style="flex:0"><button type="submit" '
-                f'title="쿠키 삭제 + 새 출구">새 신원</button></form>{badge}<a class="btn" href="{p}/status">상태</a></div>{warn}')
+                f'title="{tr(self.lang, "bar.newid.title")}">{tr(self.lang, "bar.newid")}</button></form>{badge}'
+                f'<a class="btn" href="{p}/status">{tr(self.lang, "bar.status")}</a></div>{warn}')
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -202,6 +206,9 @@ class Handler(BaseHTTPRequestHandler):
         if self.command != "HEAD":
             self.wfile.write(body)
 
+    def t(self, key: str, **kw) -> str:
+        return tr(self.server_ref.lang, key, **kw)
+
     @property
     def framed(self) -> bool:
         """셸의 iframe 안에서 요청됐는가. 그렇다면 페이지에 도구 막대를 넣지 않는다 (셸이 가진다)."""
@@ -214,7 +221,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def _page(self, title: str, inner: str, status: int = 200, url: str = ""):
         s = self.server_ref
-        doc = (f'<!doctype html><html lang="ko"><head><meta charset="utf-8"><meta name="viewport" '
+        doc = (f'<!doctype html><html lang="{s.lang}"><head><meta charset="utf-8"><meta name="viewport" '
                f'content="width=device-width,initial-scale=1"><title>{html.escape(title)}</title>'
                f'<link rel="stylesheet" href="{s.prefix}/static/page.css"></head><body>'
                f'{self.bar(url)}{inner}</body></html>')
@@ -230,11 +237,9 @@ class Handler(BaseHTTPRequestHandler):
 
     def _err(self, msg: str, status: int = 502, url: str = ""):
         s = self.server_ref
-        acts = [("primary", f"{s.prefix}/view?u={quote(url, safe='')}", "다시 시도")] if url else []
-        acts.append(("quiet", f"{s.prefix}/start", "새 탭으로"))
-        self._notice("연결할 수 없음", "이 페이지에 연결할 수 없습니다", url,
-                     "<p>믹스넷 경로나 출구, 목적지 서버에서 요청이 실패했습니다. 잠시 후 다시 시도하거나 "
-                     "<b>새 신원</b>으로 다른 출구를 써 보세요.</p>", acts, detail=msg, status=status)
+        acts = [("primary", f"{s.prefix}/view?u={quote(url, safe='')}", self.t("err.retry"))] if url else []
+        acts.append(("quiet", f"{s.prefix}/start", self.t("err.newtab")))
+        self._notice(self.t("err.title"), self.t("err.head"), url, self.t("err.body"), acts, detail=msg, status=status)
 
     # ------------------------------------------------------------ 라우팅
     def do_HEAD(self):
@@ -263,17 +268,20 @@ class Handler(BaseHTTPRequestHandler):
                 self.send_header("Content-Length", "0")
                 self.end_headers()
             elif route == "/":
-                self._static("shell.html", SHELL_CSP)
+                self._shell()
             elif route.startswith("/static/"):
                 self._static(route[len("/static/"):], SHELL_CSP)
             elif route == "/start":
                 self._start()
             elif route == "/blocked":
-                self._notice("차단됨", "믹스넷 밖으로 나가는 이동을 막았습니다", "",
-                             "<p>이 페이지가 MOSAIC 프록시를 거치지 않고 다른 주소로 직접 이동하려 했습니다. 그대로 두면 "
-                             "실제 IP가 드러나므로 셸이 이동을 되돌렸습니다. 정화기를 우회한 링크일 수 있으니, "
-                             "가능하면 이 사이트의 다른 경로를 이용하세요.</p>",
-                             [("quiet", f"{s.prefix}/start", "새 탭으로")], warn=True)
+                self._notice(self.t("blocked.title"), self.t("blocked.head"), "", self.t("blocked.body"),
+                             [("quiet", f"{s.prefix}/start", self.t("err.newtab"))], warn=True)
+            elif route == "/api/lang" and method == "POST":
+                if q.get("l") not in LANGS:
+                    self._send(400, b"bad lang", "text/plain")
+                else:
+                    s.lang = q["l"]
+                    self._send(204, b"", "text/plain")
             elif route == "/download":
                 self._download(q.get("id", ""))
             elif route == "/go":
@@ -301,13 +309,17 @@ class Handler(BaseHTTPRequestHandler):
                 self._form(method, q, body)
             elif route == "/newid" and method == "POST":
                 s.new_identity()
-                self._page("새 신원", "<h2>새 신원</h2><p>쿠키를 모두 지웠습니다. 이제부터 모든 사이트가 새 출구를 씁니다.</p>")
+                self._page(self.t("newid.title"), self.t("newid.body"))
             elif route == "/status":
                 self._status()
             else:
                 self._send(404, b"not found", "text/plain")
         except (BrokenPipeError, ConnectionResetError):
             pass
+
+    def _shell(self):
+        body = (STATIC_DIR / "shell.html").read_bytes().replace(b"{{LANG}}", self.server_ref.lang.encode())
+        self._send(200, body, "text/html; charset=utf-8", {"Content-Security-Policy": SHELL_CSP})
 
     def _static(self, name: str, csp: str):
         f = STATIC_DIR / name
@@ -329,7 +341,7 @@ class Handler(BaseHTTPRequestHandler):
             self._send_json({"stats": {}, "endpoints": [], "services": []})
             return
         self._send_json({
-            "stats": c.stats, "profile": c.profile.name, "profiles": list(PROFILES),
+            "stats": c.stats, "profile": c.profile.name, "profiles": list(PROFILES), "lang": self.server_ref.lang,
             "profile_info": {n: {"delay_ms": p.mean_delay_ms, "rate": p.rate_payload,
                                  "split": f"{p.split_k[0]}..{p.split_k[1]}+{p.split_extra[0]}..{p.split_extra[1]}"}
                              for n, p in PROFILES.items()},
@@ -360,26 +372,25 @@ class Handler(BaseHTTPRequestHandler):
         if c is not None:
             for d in sorted(c.endpoints):
                 tiles += (f'<a class="tile" href="{s.prefix}/view?u={quote("http://" + d + "/", safe="")}">'
-                          f'<b>◇ {html.escape(d)}</b><span>다중 입구 · 서버가 직접 합침</span></a>')
+                          f'<b>◇ {html.escape(d)}</b><span>{self.t("start.tile.multi")}</span></a>')
             for a in (sorted(c.consensus.services)[:6] if c.consensus else []):
                 tiles += (f'<a class="tile" href="{s.prefix}/view?u={quote("http://" + a + "/", safe="")}">'
-                          f'<b>◇ .mosaic 서비스</b><span>{html.escape(a)}</span></a>')
+                          f'<b>{self.t("start.tile.svc")}</b><span>{html.escape(a)}</span></a>')
         prof = c.profile.name if c else "-"
-        quick = f'<h2 class="sec">MOSAIC 네이티브</h2><div class="tiles">{tiles}</div>' if tiles else ""
-        self._page("새 탭", f"""<div class="wrap">
-<div class="hero">{GEM}<h1>MOSAIC</h1><p>믹스넷 위의 익명 브라우저</p></div>
-<form class="search" action="{s.prefix}/go" method="get"><input name="q" placeholder="검색하거나 주소 입력"
- autocomplete="off" aria-label="검색"><button type="submit">이동</button></form>
-<div class="status"><span class="tag">커버 트래픽 동작 중</span><span class="tag">조각 분할 (마름모 경로)</span>
-<span class="tag">링크 X25519 + ML-KEM-768</span><span class="tag">스크립트 차단</span><span class="tag">프로파일: {html.escape(prof)}</span></div>
+        quick = f'<h2 class="sec">{self.t("start.native")}</h2><div class="tiles">{tiles}</div>' if tiles else ""
+        t = self.t
+        self._page(t("start.title"), f"""<div class="wrap">
+<div class="hero">{GEM}<h1>MOSAIC</h1><p>{t("start.tagline")}</p></div>
+<form class="search" action="{s.prefix}/go" method="get"><input name="q" placeholder="{t("start.placeholder")}"
+ autocomplete="off" aria-label="{t("start.search")}"><button type="submit">{t("start.go")}</button></form>
+<div class="status"><span class="tag">{t("start.tag.cover")}</span><span class="tag">{t("start.tag.split")}</span>
+<span class="tag">{t("start.tag.link")}</span><span class="tag">{t("start.tag.scripts")}</span><span class="tag">{t("start.tag.profile", p=html.escape(prof))}</span></div>
 {quick}
-<h2 class="sec">연결 방식</h2>
+<h2 class="sec">{t("start.modes")}</h2>
 <div class="modes">
-<div class="mode"><h3>◇ 다중 입구 <span class="k">가장 강함</span></h3><p>서버가 서로 다른 출구에서 조각을 받아 직접 합칩니다.
-출구는 메시지당 조각 하나, 그것도 종단 간 암호문만 봅니다.</p></div>
-<div class="mode"><h3>◇ .mosaic <span class="k">출구 없음</span></h3><p>상대 서비스까지 종단 간 암호화. 서로의 IP를 모릅니다.</p></div>
-<div class="mode"><h3>🔒 HTTPS <span class="k mid">출구 경유</span></h3><p>MOSAIC을 모르는 사이트. 출구 1곳이 연결하지만 TLS 때문에
-내용을 못 보고, 믹싱 때문에 당신을 추적할 수 없습니다.</p></div>
+<div class="mode"><h3>{t("start.m.multi")} <span class="k">{t("start.m.multi.k")}</span></h3><p>{t("start.m.multi.p")}</p></div>
+<div class="mode"><h3>◇ .mosaic <span class="k">{t("start.m.mosaic.k")}</span></h3><p>{t("start.m.mosaic.p")}</p></div>
+<div class="mode"><h3>🔒 HTTPS <span class="k mid">{t("start.m.https.k")}</span></h3><p>{t("start.m.https.p")}</p></div>
 </div></div>""")
 
     def _status(self):
@@ -394,8 +405,8 @@ class Handler(BaseHTTPRequestHandler):
             st["nodes_in_consensus"] = len(c.consensus.nodes) if c.consensus else 0
             st["open_streams"] = len(c.streams)
             rows = "".join(f"<tr><td>{html.escape(str(k))}</td><td>{html.escape(str(v))}</td></tr>" for k, v in st.items())
-        self._page("상태", f"<h2>MOSAIC 클라이언트 상태</h2><table>{rows}</table>"
-                         "<p>sent_cover/sent_loop: 커버 트래픽, recv_dummy: 게이트웨이가 보낸 더미 프레임 수.</p>")
+        self._page(self.t("status.title"), f'<div class="wrap"><h2>{self.t("status.head")}</h2>'
+                   f'<table class="kv">{rows}</table><p>{self.t("status.note")}</p></div>')
 
     # ------------------------------------------------------------ 페이지
     def _normalize(self, u: str) -> str:
@@ -412,7 +423,7 @@ class Handler(BaseHTTPRequestHandler):
         url = self._normalize(raw)
         sp = urlsplit(url)
         if sp.scheme not in ("http", "https") or not sp.hostname:
-            self._err("http/https 주소만 지원합니다.", 400, raw)
+            self._err(self.t("err.scheme"), 400, raw)
             return
         site = site_of(sp.hostname)
         if ok and sp.scheme == "http":
@@ -434,15 +445,10 @@ class Handler(BaseHTTPRequestHandler):
     def _https_only(self, url: str, method: str):
         s = self.server_ref
         https = "https://" + url.split("://", 1)[1]
-        acts = [("primary", f"{s.prefix}/view?u={quote(https, safe='')}", "HTTPS로 열기 (권장)")]
+        acts = [("primary", f"{s.prefix}/view?u={quote(https, safe='')}", self.t("https.open"))]
         if method == "GET":
-            acts.append(("", f"{s.prefix}/view?u={quote(url, safe='')}&ok=1", "위험을 감수하고 HTTP로 계속"))
-        self._notice("HTTPS 전용 모드", "암호화되지 않은 연결을 막았습니다", url,
-                     "<p>이 사이트는 MOSAIC을 지원하지 않아 마지막 구간을 <b>출구 노드</b>가 대신 연결합니다. "
-                     "HTTP는 암호화되지 않아서, 출구를 장악한 사람이 페이지 내용, 입력값, 쿠키를 읽고 바꿀 수 있습니다. "
-                     "누가 보냈는지는 출구도 모르지만, 내용에 이름이나 계정이 들어 있으면 그것만으로 신원이 드러납니다.</p>"
-                     "<p>출구가 내용을 전혀 볼 수 없는 연결: <b>HTTPS</b>, <b>.mosaic</b>, <b>◇ 다중 입구</b> 사이트.</p>",
-                     acts, warn=True)
+            acts.append(("", f"{s.prefix}/view?u={quote(url, safe='')}&ok=1", self.t("https.continue")))
+        self._notice(self.t("https.title"), self.t("https.head"), url, self.t("https.body"), acts, warn=True)
 
     def _deliver(self, r, top: str, view: bool = True):
         s = self.server_ref
@@ -485,20 +491,17 @@ class Handler(BaseHTTPRequestHandler):
             s.downloads[did] = (r.body, mime, name, now)
         size = len(r.body)
         human = f"{size / 1048576:.1f} MB" if size > 1048576 else f"{size / 1024:.0f} KB"
-        self._notice("파일 다운로드", "이 파일을 저장할까요?", r.url,
-                     f"<p><b>{html.escape(name)}</b> · {html.escape(mime)} · {human}</p>"
-                     "<p>이 파일은 믹스넷으로 받았습니다. 하지만 <b>파일을 여는 프로그램</b>(PDF 뷰어, 오피스, 미디어 "
-                     "플레이어 등)은 문서에 들어 있는 링크나 이미지를 MOSAIC을 거치지 않고 직접 불러올 수 있고, "
-                     "그러면 실제 IP가 드러납니다. 인터넷이 끊긴 상태에서 열거나, 격리된 환경에서 여는 것을 권합니다.</p>",
-                     [("primary", f"{s.prefix}/download?id={did}", "위험을 이해하고 저장"),
-                      ("quiet", f"{s.prefix}/start", "취소")], warn=True)
+        self._notice(self.t("dl.title"), self.t("dl.head"), r.url,
+                     f"<p><b>{html.escape(name)}</b> · {html.escape(mime)} · {human}</p>" + self.t("dl.body"),
+                     [("primary", f"{s.prefix}/download?id={did}", self.t("dl.save")),
+                      ("quiet", f"{s.prefix}/start", self.t("dl.cancel"))], warn=True)
 
     def _download(self, did: str):
         s = self.server_ref
         with s.dl_lock:
             item = s.downloads.pop(did, None)
         if item is None:
-            self._send(404, "만료된 다운로드입니다".encode(), "text/plain; charset=utf-8")
+            self._send(404, self.t("dl.expired").encode(), "text/plain; charset=utf-8")
             return
         body, _mime, name, _t = item
         self._send(200, body, "application/octet-stream",
@@ -535,12 +538,12 @@ class Handler(BaseHTTPRequestHandler):
             if sp.scheme in ("http", "https"):
                 self._view(url, ok=False)
             else:
-                self._err("잘못된 폼 대상", 400)
+                self._err(self.t("err.form"), 400)
             return
         fields = parse_qs((body or b"").decode(errors="replace"), keep_blank_values=True)
         target = (fields.pop("__mosaic_u", [""]) or [""])[0]
         if urlsplit(target).scheme not in ("http", "https"):
-            self._err("잘못된 폼 대상", 400)
+            self._err(self.t("err.form"), 400)
             return
         data = urlencode([(k, v) for k, vs in fields.items() for v in vs]).encode()
         self._view(target, "POST", data, "application/x-www-form-urlencoded")

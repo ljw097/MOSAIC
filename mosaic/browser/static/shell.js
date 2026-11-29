@@ -5,6 +5,23 @@
   const $ = (id) => document.getElementById(id);
   const tabsEl = $("tabs"), framesEl = $("frames"), addr = $("addr"), chip = $("chip"), progress = $("progress");
   const pop = $("popover"), drawer = $("drawer");
+
+  // ------------------------------------------------------------------ 언어 (기본 영어)
+  const DICT = window.MOSAIC_I18N || { en: {} };
+  let lang = (document.documentElement.dataset.lang in DICT) ? document.documentElement.dataset.lang : "en";
+  function T(key, vars) {
+    let v = (DICT[lang] && DICT[lang][key]) ?? DICT.en[key] ?? key;
+    if (vars && typeof v === "string") v = v.replace(/\{(\w+)\}/g, (_, k) => (k in vars ? vars[k] : ""));
+    return v;
+  }
+  function applyI18n(root = document) {
+    document.documentElement.lang = lang;
+    root.querySelectorAll("[data-i18n]").forEach((el) => { el.textContent = T(el.dataset.i18n); });
+    root.querySelectorAll("[data-i18n-title]").forEach((el) => { el.title = T(el.dataset.i18nTitle); });
+    root.querySelectorAll("[data-i18n-aria]").forEach((el) => el.setAttribute("aria-label", T(el.dataset.i18nAria)));
+    root.querySelectorAll("[data-i18n-ph]").forEach((el) => { el.placeholder = T(el.dataset.i18nPh); });
+  }
+  applyI18n();
   let tabs = [], active = null, status = null, seq = 0;
 
   // ------------------------------------------------------------------ 아이콘
@@ -29,13 +46,12 @@
     if (u.startsWith("https://")) return "https";
     return "http";
   }
-  const KIND = {
-    start:    { icon: ICON.search, label: "", title: "새 탭" },
-    mosaic:   { icon: ICON.gem,  label: ".mosaic", title: "출구 없음 · 종단 간 암호화" },
-    endpoint: { icon: ICON.gem,  label: "다중 입구", title: "서버가 조각을 직접 합침 · 종단 간 암호화" },
-    https:    { icon: ICON.lock, label: "HTTPS", title: "출구 1곳 경유 · TLS로 내용 보호" },
-    http:     { icon: ICON.warn, label: "HTTP", title: "암호화되지 않음 · 출구가 내용을 볼 수 있음" },
-  };
+  const KIND_ICON = { start: ICON.search, mosaic: ICON.gem, endpoint: ICON.gem, https: ICON.lock, http: ICON.warn };
+  const kindMeta = (k) => ({
+    icon: KIND_ICON[k],
+    label: k === "start" ? "" : T(`kind.${k}.label`),
+    title: k === "start" ? T("kind.start") : T(`kind.${k}.title`),
+  });
 
   function normalize(input) {
     input = input.trim();
@@ -62,20 +78,20 @@
 
   // ------------------------------------------------------------------ 탭
   function newTab(url, activate = true) {
-    const t = { id: ++seq, url: url || "", title: "새 탭", loading: false };
+    const t = { id: ++seq, url: url || "", title: T("tab.new"), loading: false };
     t.frame = document.createElement("iframe");
     // allow-scripts는 절대 주지 않는다. same-origin은 주소·제목 동기화용 (스크립트가 없으니 안전)
     // 팝업 권한도 주지 않는다: 새 창은 셸이 MOSAIC 탭으로 연다
     t.frame.setAttribute("sandbox", "allow-same-origin allow-forms");
     t.frame.setAttribute("referrerpolicy", "no-referrer");
-    t.frame.title = "페이지 내용";
+    t.frame.title = T("tab.content");
     t.frame.addEventListener("load", () => onLoad(t));
     framesEl.appendChild(t.frame);
 
     t.el = document.createElement("div");
     t.el.className = "tab";
     t.el.setAttribute("role", "tab");
-    t.el.innerHTML = '<span class="ico"></span><span class="title"></span><button class="close" aria-label="탭 닫기">' + ICON.x + "</button>";
+    t.el.innerHTML = '<span class="ico"></span><span class="title"></span><button class="close" aria-label="' + T("tab.close") + '">' + ICON.x + "</button>";
     t.el.addEventListener("mousedown", (e) => { if (e.button === 0 && !e.target.closest(".close")) select(t); });
     t.el.addEventListener("auxclick", (e) => { if (e.button === 1) closeTab(t); });
     t.el.querySelector(".close").addEventListener("click", (e) => { e.stopPropagation(); closeTab(t); });
@@ -87,9 +103,11 @@
     return t;
   }
 
+  const closed = [];          // 닫은 탭 (Ctrl+Shift+T). 메모리에만
   function closeTab(t) {
     const i = tabs.indexOf(t);
     if (i < 0) return;
+    if (t.url) { closed.push(t.url); if (closed.length > 20) closed.shift(); }
     tabs.splice(i, 1);
     t.el.remove();
     t.frame.remove();
@@ -138,7 +156,7 @@
   }
   function blockNav(t, what) {
     t.guarded = (t.guarded || 0) + 1;
-    toast("믹스넷 밖으로 직접 나가는 " + what + "을 막았습니다");
+    toast(T("guard.toast", { what: T(what) }));
     renderTab(t);
     if (t === active) syncChrome();
   }
@@ -162,12 +180,12 @@
       if (!a) return;
       const href = a.getAttribute("href") || "";
       if (href.startsWith("#")) return;
-      if (!proxied(a.href)) { e.preventDefault(); e.stopPropagation(); blockNav(t, "링크"); return; }
+      if (!proxied(a.href)) { e.preventDefault(); e.stopPropagation(); blockNav(t, "guard.link"); return; }
       const dest = targetOf(a.href);
       if (dest && (e.button === 1 || e.ctrlKey || e.metaKey)) {    // 새 탭(백그라운드)
         e.preventDefault(); e.stopPropagation();
         newTab(dest, e.shiftKey);
-        toast("새 탭에서 열었습니다");
+        toast(T("toast.bgtab"));
       }
     };
     d.addEventListener("click", onClick, true);
@@ -175,15 +193,16 @@
     d.addEventListener("submit", (e) => {
       const f = e.target;
       const action = (e.submitter && e.submitter.formAction) || f.action;
-      if (!proxied(action)) { e.preventDefault(); e.stopPropagation(); blockNav(t, "폼 제출"); }
+      if (!proxied(action)) { e.preventDefault(); e.stopPropagation(); blockNav(t, "guard.form"); }
     }, true);
     d.addEventListener("mouseover", (e) => {
       const a = linkOf(e);
       if (!a || t !== active) return;
       const dest = targetOf(a.href);
-      showStatus(dest || (proxied(a.href) ? "" : "⛔ 차단됨: " + a.href));
+      showStatus(dest || (proxied(a.href) ? "" : T("guard.status", { url: a.href })));
     }, true);
     d.addEventListener("mouseout", (e) => { if (linkOf(e)) showStatus(""); }, true);
+    d.addEventListener("keydown", onKey, true);          // 페이지에 초점이 있어도 단축키가 동작하게
     renderTab(t);
     if (t === active) syncChrome();
   }
@@ -201,14 +220,14 @@
     } catch {
       // 프레임이 우리 출처를 벗어났다 = 어떤 경로로든 직접 연결이 일어났다. 즉시 되돌리고 알린다.
       t.frame.src = P + "/blocked";
-      blockNav(t, "이동");
+      blockNav(t, "guard.nav");
       return;
     }
     t.loading = false;
     t.url = realURL(t.frame);
     let title = "";
     try { title = t.frame.contentDocument.title; } catch { /* */ }
-    t.title = title || (t.url ? hostOf(t.url) : "새 탭");
+    t.title = title || (t.url ? hostOf(t.url) : T("tab.new"));
     // iframe 안의 링크 클릭으로 시작되는 탐색도 진행 막대에 반영
     try {
       t.frame.contentWindow.addEventListener("beforeunload", () => {
@@ -232,7 +251,7 @@
       ico.className = "ico " + k;
       ico.textContent = k === "start" ? "◇" : (hostOf(t.url)[0] || "?").toUpperCase();
     }
-    t.el.querySelector(".title").textContent = t.loading && !t.title ? "불러오는 중…" : t.title;
+    t.el.querySelector(".title").textContent = t.loading && !t.title ? T("tab.loading") : t.title;
     t.el.title = t.title + (t.url ? "\n" + t.url : "");
   }
 
@@ -245,12 +264,12 @@
     if (!active) return;
     if (document.activeElement !== addr) addr.value = active.url;
     const k = kindOf(active.url);
-    const meta = KIND[k];
+    const meta = kindMeta(k);
     chip.className = "chip " + k;
     const n = blockedTotal(active);
     chip.innerHTML = meta.icon + (meta.label ? '<span class="txt">' + meta.label + "</span>" : "") +
-      (n ? `<span class="count" title="이 페이지에서 차단한 항목">${n > 99 ? "99+" : n}</span>` : "");
-    chip.title = meta.title + " — 눌러서 경로 보기";
+      (n ? `<span class="count" title="${T("chip.blocked")}">${n > 99 ? "99+" : n}</span>` : "");
+    chip.title = meta.title + " — " + T("chip.hint");
     document.title = (active.title && active.url ? active.title + " — " : "") + "MOSAIC";
     progress.className = "progress " + (active.loading ? "loading" : "done");
     try {
@@ -269,7 +288,7 @@
         if (!t.ready) { t.ready = true; hookDocument(t); renderTab(t); }   // 문서 준비 완료: 탭 스피너는 멈추고 진행 막대만 이미지를 기다린다
         if ((title && title !== t.title) || u !== t.url) {
           t.url = u;
-          t.title = title || (u ? hostOf(u) : "새 탭");
+          t.title = title || (u ? hostOf(u) : T("tab.new"));
           renderTab(t);
           if (t === active) syncChrome();
         }
@@ -294,7 +313,7 @@
     if (!q || document.activeElement !== addr) { sug.classList.remove("open"); sugItems = []; return; }
     const target = normalize(addr.value);
     const isSearch = target && target.startsWith("https://html.duckduckgo.com/");
-    sugItems = [{ url: target, title: isSearch ? `"${addr.value.trim()}" 검색` : target, kind: isSearch ? "search" : "go" }];
+    sugItems = [{ url: target, title: isSearch ? T("sug.search", { q: addr.value.trim() }) : target, kind: isSearch ? "search" : "go" }];
     for (const h of history) {
       if (sugItems.length >= 7) break;
       if (h.url !== target && (h.url.toLowerCase().includes(q) || h.title.toLowerCase().includes(q))) {
@@ -305,7 +324,7 @@
     const ico = { search: ICON.search, go: ICON.arrow, hist: ICON.clock };
     sug.innerHTML = sugItems.map((it, i) =>
       `<div class="item${i === sugIdx ? " sel" : ""}" data-i="${i}">${ico[it.kind]}<span class="t">${esc(it.title)}</span>` +
-      (it.kind === "hist" ? `<span class="u">${esc(it.url)}</span>` : "") + `<span class="k ${kindOf(it.url)}">${esc(KIND[kindOf(it.url)].label)}</span></div>`).join("");
+      (it.kind === "hist" ? `<span class="u">${esc(it.url)}</span>` : "") + `<span class="k ${kindOf(it.url)}">${esc(kindMeta(kindOf(it.url)).label || "MOSAIC")}</span></div>`).join("");
     sug.classList.add("open");
   }
   function pickSuggest(i) {
@@ -350,16 +369,31 @@
   });
   $("newtab").addEventListener("click", () => { newTab(""); addr.focus(); });
 
-  document.addEventListener("keydown", (e) => {
+  const typing = (el) => el && (el.tagName === "INPUT" || el.tagName === "TEXTAREA" || el.isContentEditable);
+  function cycleTab(dir) {
+    const i = tabs.indexOf(active);
+    select(tabs[(i + dir + tabs.length) % tabs.length]);
+  }
+  function onKey(e) {
     const mod = e.ctrlKey || e.metaKey;
-    if (mod && e.key.toLowerCase() === "t") { e.preventDefault(); newTab(""); addr.focus(); }
+    const k = e.key.toLowerCase();
+    if (mod && e.shiftKey && k === "t") {
+      e.preventDefault();
+      const u = closed.pop();
+      if (u) { newTab(u); toast(T("toast.reopened")); }
+    }
+    else if (mod && k === "t") { e.preventDefault(); newTab(""); addr.focus(); }
+    else if (mod && (e.key === "PageDown" || (k === "tab" && !e.shiftKey))) { e.preventDefault(); cycleTab(1); }
+    else if (mod && (e.key === "PageUp" || (k === "tab" && e.shiftKey))) { e.preventDefault(); cycleTab(-1); }
+    else if (e.key === "?" && !mod && !typing(e.target) && !typing(document.activeElement)) { e.preventDefault(); openSheet("shortcuts"); }
     else if (mod && e.key.toLowerCase() === "w") { e.preventDefault(); closeTab(active); }
     else if (mod && e.key.toLowerCase() === "l") { e.preventDefault(); addr.focus(); }
     else if (mod && e.key.toLowerCase() === "r") { e.preventDefault(); $("reload").click(); }
     else if (e.altKey && e.key === "ArrowLeft") $("back").click();
     else if (e.altKey && e.key === "ArrowRight") $("fwd").click();
-    else if (e.key === "Escape") closePop();
-  });
+    else if (e.key === "Escape") { closePop(); closeMenu(); closeSheet(); }
+  }
+  document.addEventListener("keydown", onKey);
 
   // ------------------------------------------------------------------ 새 신원
   const toast = (msg) => {
@@ -373,9 +407,9 @@
     try {
       await fetch(P + "/api/newid", { method: "POST" });
       history = [];
-      toast("새 신원: 쿠키와 방문 기록을 지웠고 모든 사이트가 새 출구를 씁니다");
+      toast(T("toast.newid"));
       for (const t of tabs) if (t.url) go(t, t.url);
-    } catch { toast("실패했습니다"); }
+    } catch { toast(T("toast.failed")); }
   });
 
   // ------------------------------------------------------------------ 경로 팝오버
@@ -404,7 +438,7 @@
     const merge = kind === "https" || kind === "http";
     const x0 = 78, x1 = merge ? 360 : 420, step = (x1 - x0) / (cols.length - 1);
     const stroke = kind === "http" ? warn : acc;
-    let s = `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="연결 경로">`;
+    let s = `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="${T("route.aria")}">`;
     // 선
     for (const y of rows) {
       s += `<path d="M${cx0 + 16} 85 L${x0 - 18} ${y} H${x1 + 18}" fill="none" stroke="${stroke}" stroke-width="2" opacity=".85"/>`;
@@ -420,71 +454,64 @@
     }));
     if (merge) {
       s += `<rect x="404" y="71" width="40" height="28" rx="7" fill="${kind === "http" ? css("--warn-soft") : soft}" stroke="${kind === "http" ? warn : line}"/>` +
-           `<text x="424" y="89" text-anchor="middle" font-size="11" font-weight="700" fill="${kind === "http" ? warn : ink}">출구</text>`;
+           `<text x="424" y="89" text-anchor="middle" font-size="11" font-weight="700" fill="${kind === "http" ? warn : ink}">${T("route.exit")}</text>`;
     }
     const circ = (x, label, sub, hi, anchor) =>
       `<circle cx="${x}" cy="85" r="22" fill="${hi ? css("--accent-soft") : surf}" stroke="${hi ? acc : line}" stroke-width="1.6"/>` +
       `<text x="${x}" y="89" text-anchor="middle" font-size="11" font-weight="700" fill="${ink}">${label}</text>` +
       `<text x="${anchor === "end" ? W - 2 : anchor === "start" ? 2 : x}" y="${H - 6}" text-anchor="${anchor || "middle"}" font-size="10" fill="${ink3}">${sub}</text>`;
-    s += circ(cx0 + 4, "나", "분할", true, "start");
-    const dest = kind === "mosaic" ? "서비스" : "서버";
-    s += circ(cxN, dest, merge ? "출구가 대신 연결" : "직접 복원", !merge, "end");
-    s += `<text x="${x0}" y="14" font-size="10" fill="${ink3}">게이트웨이</text>` +
-         `<text x="${x0 + step * 2}" y="14" text-anchor="middle" font-size="10" fill="${ink3}">믹스 3계층 (Poisson 지연)</text>`;
-    if (!merge) s += `<text x="${x1}" y="14" text-anchor="middle" font-size="10" fill="${ink3}">${kind === "mosaic" ? "서비스 게이트웨이" : "서로 다른 출구"}</text>`;
+    s += circ(cx0 + 4, T("route.me"), T("route.split"), true, "start");
+    const dest = kind === "mosaic" ? T("route.service") : T("route.server");
+    s += circ(cxN, dest, merge ? T("route.exitconnects") : T("route.reassemble"), !merge, "end");
+    s += `<text x="${x0}" y="14" font-size="10" fill="${ink3}">${T("route.gateways")}</text>` +
+         `<text x="${x0 + step * 2}" y="14" text-anchor="middle" font-size="10" fill="${ink3}">${T("route.mixes")}</text>`;
+    if (!merge) s += `<text x="${x1}" y="14" text-anchor="middle" font-size="10" fill="${ink3}">${kind === "mosaic" ? T("route.svcgw") : T("route.exits")}</text>`;
     return s + "</svg>";
   }
 
-  const BLOCK_LABEL = {
-    scripts: "스크립트", handlers: "이벤트 핸들러(onclick 등)", frames: "iframe·플러그인",
-    bad_urls: "위험한 URL(javascript: 등)", animations: "SVG 애니메이션(링크 변조)", refresh: "자동 이동(meta refresh)",
-  };
+
   function blockedHTML(t) {
     if (!t || !t.url) return "";
     const rows = Object.entries(t.blocked || {}).filter(([, v]) => v > 0)
-      .map(([k, v]) => `<li><span>${esc(BLOCK_LABEL[k] || k)}</span><b>${v}</b></li>`);
-    if (t.guarded) rows.push(`<li class="warn"><span>믹스넷 밖으로 나가려던 이동</span><b>${t.guarded}</b></li>`);
-    if (!rows.length) return `<div class="blocked none">이 페이지에서 제거할 위험 요소가 없었습니다.</div>`;
-    return `<div class="blocked"><h4>이 페이지에서 차단함</h4><ul>${rows.join("")}</ul></div>`;
+      .map(([k, v]) => `<li><span>${esc(T("blk." + k))}</span><b>${v}</b></li>`);
+    if (t.guarded) rows.push(`<li class="warn"><span>${esc(T("blk.guarded"))}</span><b>${t.guarded}</b></li>`);
+    if (!rows.length) return `<div class="blocked none">${esc(T("blk.none"))}</div>`;
+    return `<div class="blocked"><h4>${esc(T("blk.title"))}</h4><ul>${rows.join("")}</ul></div>`;
   }
 
   function renderPop() {
-    const u = active ? active.url : "", k = kindOf(u), h = hostOf(u) || "새 탭";
+    const u = active ? active.url : "", k = kindOf(u), h = hostOf(u) || T("tab.new");
     const split = status ? status.split_forward : "k-of-n";
+    const F = (cls, label, val) => [cls, T("f." + label), val.startsWith("v.") ? T(val) : val];
     const facts = {
-      endpoint: [["good", "메시지가 모이는 곳", "서버 자신 (입구 여러 개)"], ["good", "출구가 보는 것", "메시지당 조각 1개, E2E 암호문"],
-                 ["good", "출구 전부 장악 시", "조각을 합쳐도 암호문뿐"], ["good", "송신자", "누구도 모름 (SURB 응답)"]],
-      mosaic:   [["good", "출구", "없음"], ["good", "내용", "종단 간 X25519 + ML-KEM-768"],
-                 ["good", "서비스가 아는 것", "당신이 누구인지 모름"], ["good", "당신이 아는 것", "서비스의 IP를 모름"]],
-      https:    [["", "메시지가 모이는 곳", "출구 1곳 (서버가 MOSAIC 미지원)"], ["good", "출구가 보는 것", "목적지, TLS 암호문의 양"],
-                 ["good", "내용", "TLS로 보호, 출구가 못 읽음"], ["good", "송신자", "믹싱·커버로 추적 차단"]],
-      http:     [["bad", "내용", "암호화 안 됨, 출구가 읽고 바꿀 수 있음"], ["bad", "권장", "HTTPS 또는 .mosaic 사용"],
-                 ["good", "송신자", "출구도 모름"], ["", "메시지가 모이는 곳", "출구 1곳"]],
-      start:    [["good", "커버 트래픽", "항상 흐름"], ["good", "분할", split], ["good", "링크 암호", "X25519 + ML-KEM-768"], ["good", "스크립트", "실행 안 함"]],
+      endpoint: [F("good", "gather", "v.server_itself"), F("good", "exitsees", "v.one_frag"),
+                 F("good", "allexits", "v.only_ct"), F("good", "sender", "v.nobody")],
+      mosaic:   [F("good", "exit", "v.none"), F("good", "content", "v.e2e"),
+                 F("good", "svcknows", "v.not_you"), F("good", "youknow", "v.not_ip")],
+      https:    [F("", "gather", "v.one_exit_nosupport"), F("good", "exitsees", "v.dest_tls"),
+                 F("good", "content", "v.tls"), F("good", "sender", "v.mixing")],
+      http:     [F("bad", "content", "v.plain"), F("bad", "advice", "v.use_https"),
+                 F("good", "sender", "v.exit_doesnt_know"), F("", "gather", "v.one_exit")],
+      start:    [F("good", "cover", "v.always"), F("good", "split", split), F("good", "link", "X25519 + ML-KEM-768"),
+                 F("good", "scripts", "v.off")],
     }[k];
-    const head = {
-      endpoint: ["다중 입구 엔드포인트", "조각이 서로 다른 출구를 거쳐 서버 입구로 들어가고, 서버가 직접 합칩니다"],
-      mosaic: [".mosaic 네이티브 서비스", "출구 노드 없이 서비스까지 종단 간 암호화"],
-      https: ["HTTPS · 출구 경유", "이 서버는 MOSAIC을 지원하지 않아 출구 1곳이 연결을 대신 맺습니다"],
-      http: ["암호화되지 않은 연결", "출구 노드가 이 페이지 내용을 볼 수 있습니다"],
-      start: ["MOSAIC 보호 중", "모든 탭이 믹스넷을 거칩니다"],
-    }[k];
+    const head = [T("h." + k), T("h." + k + ".sub")];
     pop.innerHTML =
-      `<div class="head"><div class="badge ${k === "http" ? "http" : ""}">${KIND[k].icon}</div>` +
+      `<div class="head"><div class="badge ${k === "http" ? "http" : ""}">${kindMeta(k).icon}</div>` +
       `<div><b>${esc(head[0])}</b><span>${esc(h)} · ${esc(head[1])}</span></div></div>` +
       `<div class="route">${routeSVG(k === "start" ? "endpoint" : k, h)}</div>` +
       `<div class="facts">${facts.map(([c, b, t]) => `<div class="fact ${c}"><b>${esc(b)}</b>${esc(t)}</div>`).join("")}</div>` +
       blockedHTML(active) +
       (k === "https" || k === "http" || k === "endpoint"
-        ? `<div class="pop-actions"><p class="note">${k === "endpoint" ? "조각마다 출구를 새로 고릅니다." : "이 사이트에만 다른 출구를 씁니다. 쿠키와 다른 사이트는 그대로입니다."}</p>` +
-          (k === "endpoint" ? "" : `<button class="pill" id="newroute">이 사이트 새 경로</button>`) + `</div>`
+        ? `<div class="pop-actions"><p class="note">${esc(k === "endpoint" ? T("pop.endpoint.note") : T("pop.site.note"))}</p>` +
+          (k === "endpoint" ? "" : `<button class="pill" id="newroute">${esc(T("pop.newroute"))}</button>`) + `</div>`
         : "");
     const nr = $("newroute");
     if (nr) nr.addEventListener("click", async (e) => {
       e.stopPropagation();
       await fetch(P + "/api/newroute?host=" + encodeURIComponent(h), { method: "POST" });
       closePop();
-      toast(h + ": 새 출구로 다시 연결합니다");
+      toast(T("toast.newroute", { host: h }));
       go(active, active.url);
     });
   }
@@ -528,35 +555,33 @@
 
   function setRows(s) {
     const rows = [
-      ["프로파일", s.profile], ["게이트웨이", s.gateways.join(", ")], ["분할 (정방향)", s.split_forward],
-      ["분할 (응답)", s.split_reply], ["합의 노드", s.nodes], ["열린 스트림", s.open_streams],
-      ["다중 입구 사이트", s.endpoints.length], ["더미 수신", s.stats.recv_dummy.toLocaleString()],
+      ["row.profile", T("lvl." + s.profile)], ["row.gateways", s.gateways.join(", ")], ["row.split_fwd", s.split_forward],
+      ["row.split_reply", s.split_reply], ["row.nodes", s.nodes], ["row.streams", s.open_streams],
+      ["row.endpoints", s.endpoints.length], ["row.dummies", s.stats.recv_dummy.toLocaleString()],
     ];
-    $("rows").innerHTML = rows.map(([k, v]) => `<dt>${esc(k)}</dt><dd>${esc(v)}</dd>`).join("");
+    $("rows").innerHTML = rows.map(([k, v]) => `<dt>${esc(T(k))}</dt><dd>${esc(v)}</dd>`).join("");
   }
 
-  const LEVEL = {
-    interactive: ["빠름", "웹 탐색용. 홉당 평균 지연이 짧습니다."],
-    balanced: ["균형", "지연과 커버 트래픽을 늘려 상관 공격에 더 강합니다."],
-    paranoid: ["최고", "긴 지연, 3-of-5 이상 분할, 게이트웨이 3곳(재시작 시). 메시징·민감한 작업용."],
-  };
+  // 보안 수준 선택: 네트워크 패널과 설정 메뉴 두 곳에 같은 컨트롤을 그린다
+  async function setLevel(name) {
+    await fetch(P + "/api/profile?name=" + encodeURIComponent(name), { method: "POST" });
+    status.profile = name;
+    renderSeg(status);
+    toast(T("toast.level", { name: T("lvl." + name) }));
+  }
   function renderSeg(s) {
-    const seg = $("seg");
     const names = s.profiles || [];
-    if (seg.childElementCount !== names.length) {
-      seg.innerHTML = names.map((n) => `<button role="radio" data-p="${esc(n)}">${esc((LEVEL[n] || [n])[0])}</button>`).join("");
-      seg.querySelectorAll("button").forEach((b) => b.addEventListener("click", async () => {
-        const name = b.dataset.p;
-        await fetch(P + "/api/profile?name=" + encodeURIComponent(name), { method: "POST" });
-        status.profile = name;
-        renderSeg(status);
-        toast("보안 수준: " + (LEVEL[name] || [name])[0]);
-      }));
+    for (const seg of [$("seg"), $("menuseg")]) {
+      if (seg.dataset.lang !== lang || seg.childElementCount !== names.length) {
+        seg.dataset.lang = lang;
+        seg.innerHTML = names.map((n) => `<button role="radio" data-p="${esc(n)}">${esc(T("lvl." + n))}</button>`).join("");
+        seg.querySelectorAll("button").forEach((b) => b.addEventListener("click", (e) => { e.stopPropagation(); setLevel(b.dataset.p); }));
+      }
+      seg.querySelectorAll("button").forEach((b) => b.setAttribute("aria-checked", String(b.dataset.p === s.profile)));
     }
-    seg.querySelectorAll("button").forEach((b) => b.setAttribute("aria-checked", String(b.dataset.p === s.profile)));
     const info = (s.profile_info || {})[s.profile];
-    $("segnote").textContent = ((LEVEL[s.profile] || ["", ""])[1]) +
-      (info ? ` 홉당 평균 ${info.delay_ms}ms · 링크당 ${info.rate}패킷/초 · 분할 k=${info.split}` : "");
+    $("segnote").textContent = T("lvl." + s.profile + ".d") +
+      (info ? T("lvl.info", { delay: info.delay_ms, rate: info.rate, split: info.split }) : "");
   }
 
   // 루프 귀환 감시: 최근 20초 동안 보낸 루프(왕복 시간을 감안해 3초 전까지)가 돌아오지 않으면
@@ -574,9 +599,8 @@
     $("alert").hidden = !bad;
     $("paneltoggle").classList.toggle("alarm", bad);
     if (bad) {
-      $("alert-text").textContent = `최근 루프 패킷 ${sent}개 중 ${Math.max(0, back)}개만 돌아왔습니다. 경로상의 노드가 패킷을 ` +
-        "지연·차단하고 있을 수 있습니다 (능동 공격 또는 장애). 민감한 작업은 잠시 멈추고 새 신원을 고려하세요.";
-      if (now - alerted > 60000) { alerted = now; toast("⚠ 루프 패킷 손실 감지: 네트워크 패널을 확인하세요"); }
+      $("alert-text").textContent = T("panel.alert.text", { sent, back: Math.max(0, back) });
+      if (now - alerted > 60000) { alerted = now; toast(T("toast.loops")); }
     }
   }
 
@@ -606,6 +630,68 @@
   }
   poll();
   setInterval(poll, 1000);
+
+  // ------------------------------------------------------------------ 설정 메뉴
+  const menu = $("menu"), menubtn = $("menubtn");
+  function closeMenu() { menu.classList.remove("open"); menubtn.setAttribute("aria-expanded", "false"); }
+  menubtn.addEventListener("click", (e) => {
+    e.stopPropagation();
+    closePop();
+    const open = !menu.classList.contains("open");
+    menu.classList.toggle("open", open);
+    menubtn.setAttribute("aria-expanded", String(open));
+    renderLang();
+  });
+  menu.addEventListener("click", (e) => e.stopPropagation());
+  document.addEventListener("click", closeMenu);
+  $("m-shortcuts").addEventListener("click", () => { closeMenu(); openSheet("shortcuts"); });
+  $("m-about").addEventListener("click", () => { closeMenu(); openSheet("about"); });
+
+  // ------------------------------------------------------------------ 언어 전환
+  function renderLang() {
+    $("langseg").querySelectorAll("button").forEach((b) => b.setAttribute("aria-checked", String(b.dataset.l === lang)));
+  }
+  $("langseg").querySelectorAll("button").forEach((b) => b.addEventListener("click", async () => {
+    if (b.dataset.l === lang) return;
+    lang = b.dataset.l;
+    try { await fetch(P + "/api/lang?l=" + lang, { method: "POST" }); } catch { /* */ }
+    applyI18n();
+    renderLang();
+    if (status) { renderSeg(status); setRows(status); }
+    for (const t of tabs) {
+      if (!t.url) go(t, "");                 // 새 탭 페이지는 서버가 그리므로 다시 불러온다
+      else renderTab(t);
+    }
+    syncChrome();
+    toast(T("toast.lang"));
+  }));
+
+  // ------------------------------------------------------------------ 도움말 시트 (단축키, 정보)
+  const overlay = $("overlay"), sheet = $("sheet");
+  function closeSheet() { overlay.hidden = true; }
+  overlay.addEventListener("click", (e) => { if (e.target === overlay) closeSheet(); });
+  function openSheet(which) {
+    closePop();
+    const kb = (keys) => keys.map((k) => `<kbd>${esc(k)}</kbd>`).join("<i>+</i>");
+    let body;
+    if (which === "shortcuts") {
+      const rows = [
+        [["Ctrl", "T"], "sc.newtab"], [["Ctrl", "W"], "sc.close"], [["Ctrl", "Shift", "T"], "sc.reopen"],
+        [["Ctrl", "L"], "sc.addr"], [["Ctrl", "R"], "sc.reload"], [["Alt", "← / →"], "sc.back"],
+        [["Ctrl", "PgDn / PgUp"], "sc.next"], [["Ctrl", "Click"], "sc.bg"], [["?"], "sc.help"], [["Esc"], "sc.esc"],
+      ];
+      body = `<h2>${esc(T("sc.title"))}</h2><dl class="shortcuts">` +
+        rows.map(([keys, label]) => `<dt>${kb(keys)}</dt><dd>${esc(T(label))}</dd>`).join("") + `</dl>`;
+    } else {
+      body = `<div class="about-head">${ICON.gem}<div><h2>${esc(T("about.title"))}</h2><span>v0.1 · ${esc(T("lang.name"))}</span></div></div>` +
+        `<p>${esc(T("about.body"))}</p><ul>${T("about.list").map((x) => `<li>${esc(x)}</li>`).join("")}</ul>` +
+        `<p class="warnline">${esc(T("about.warn"))}</p>`;
+    }
+    sheet.innerHTML = body + `<div class="sheet-actions"><button class="pill" id="sheetclose">${esc(T("close"))}</button></div>`;
+    $("sheetclose").addEventListener("click", closeSheet);
+    overlay.hidden = false;
+    $("sheetclose").focus();
+  }
 
   // ------------------------------------------------------------------ 시작
   const start = new URLSearchParams(location.search).get("u");

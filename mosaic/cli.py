@@ -74,7 +74,7 @@ async def _run_client_stack(args, authorities, threshold):
     proc = None
     if getattr(args, "browser", True):
         browser = BrowserServer(("127.0.0.1", args.socks), "127.0.0.1", args.browser_port, client,
-                                asyncio.get_running_loop())
+                                asyncio.get_running_loop(), lang=getattr(args, "lang", "en"))
         browser.start()
         print(f"[mosaic] 브라우저: {browser.url}", flush=True)
         if getattr(args, "chromium", False):
@@ -162,7 +162,7 @@ def _demo_web(title: str, lead: str, items: list[str]):
             w.close()
             return
         lis = "".join(f"<li>{i}</li>" for i in items)
-        body = (f"<!doctype html><html lang=ko><meta charset=utf-8><title>MOSAIC 데모</title>"
+        body = (f"<!doctype html><html lang=en><meta charset=utf-8><title>MOSAIC demo</title>"
                 f"<body style='font:16px system-ui;max-width:640px;margin:40px auto'>"
                 f"<h1>{title}</h1><p>{lead}</p><ul>{lis}</ul></body></html>").encode()
         w.write(b"HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nConnection: close\r\n"
@@ -176,10 +176,11 @@ async def _demo_endpoint():
     """테스트망용 데모 다중 입구 엔드포인트: 입구 포트 3개, 서버가 직접 조각을 합친다."""
     from .endpoint import EndpointHost, EndpointKeys
     srv = await asyncio.start_server(_demo_web(
-        "◇ 다중 입구 엔드포인트", "이 페이지의 요청은 서로 다른 출구 3곳을 거쳐 서버의 입구 3개로 들어왔습니다.",
-        ["출구는 메시지당 조각 하나만 중계했습니다. 출구가 연결을 대신 맺지도, 내용을 모으지도 않았습니다.",
-         "출구가 모두 공모해 조각을 합쳐도 종단 간 암호문(X25519 + ML-KEM-768)만 얻습니다.",
-         "서버가 k개 조각으로 직접 복원했습니다. 출구 하나가 조각을 버려도 메시지는 도착합니다."]), "127.0.0.1", 0)
+        "◇ Multi-entry endpoint", "Your request reached this server through three different exits and three entry ports.",
+        ["Each exit relayed just one fragment per message. No exit connected on your behalf or reassembled anything.",
+         "Even if every exit colluded, combining the fragments only yields end-to-end ciphertext (X25519 + ML-KEM-768).",
+         "The server rebuilt the message from k fragments itself. One exit dropping its fragment can't stop delivery."]),
+        "127.0.0.1", 0)
     ep = EndpointHost(EndpointKeys.generate(), "demo-shop.example", "127.0.0.1", [0, 0, 0],
                       srv.sockets[0].getsockname()[:2])
     await ep.start()
@@ -192,10 +193,10 @@ async def _demo_service(authorities, threshold):
     from .service import ServiceHost
 
     srv = await asyncio.start_server(_demo_web(
-        "◇ 출구 없는 통신", "이 페이지는 <b>.mosaic</b> 네이티브 서비스에서 왔습니다.",
-        ["출구 노드가 없습니다. 조각들이 서비스 자신에게서 다시 모입니다.",
-         "종단 간 암호화(X25519 + ML-KEM-768). 게이트웨이와 믹스는 조각을 모아도 읽지 못합니다.",
-         "서비스는 당신이 누구인지 모르고, 당신은 서비스의 IP를 모릅니다."]), "127.0.0.1", 0)
+        "◇ Communication without an exit", "This page came from a <b>.mosaic</b> native service.",
+        ["There is no exit node. The fragments are reassembled by the service itself.",
+         "End-to-end encrypted (X25519 + ML-KEM-768). Gateways and mixes can't read it even with every fragment.",
+         "The service doesn't know who you are, and you don't know the service's IP."]), "127.0.0.1", 0)
     host = ServiceHost(ServiceKeys.generate(), authorities, threshold, srv.sockets[0].getsockname()[:2])
     await host.start()
     return host
@@ -278,6 +279,7 @@ def main(argv=None):
         p.add_argument("--chromium-path")
         p.add_argument("--allow-js", action="store_true", help="호환 모드에서 JS 허용 (익명성 약화)")
         p.add_argument("--endpoint-file", action="append", help="신뢰할 엔드포인트 기술자 JSON (여러 번)")
+        p.add_argument("--lang", choices=["en", "ko"], default="en", help="브라우저 UI 언어 (기본: en)")
 
     n = sub.add_parser("node", help="게이트웨이/믹스/출구 노드 실행")
     n.add_argument("--role", choices=["gateway", "mix", "exit"], required=True)
