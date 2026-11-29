@@ -48,7 +48,8 @@ html, body { margin: 0; height: 100%; background: var(--bg); color: var(--ink); 
 button { font: inherit; color: inherit; }
 svg { display: block; }
 
-.app { display: grid; grid-template-rows: auto auto 2px 1fr; height: 100vh; }
+.app { display: grid; grid-template-rows: auto auto 2px 1fr; grid-template-columns: minmax(0, 1fr); height: 100vh; }
+.app > * { min-width: 0; }
 
 /* ---------------------------------------------------------------- 탭 */
 .tabstrip {
@@ -208,9 +209,9 @@ svg { display: block; }
 .legend { display: flex; gap: 14px; margin-top: 8px; font-size: 11px; color: var(--ink-2); }
 .legend i { display: inline-block; width: 10px; height: 3px; border-radius: 2px; margin-right: 5px; vertical-align: middle; }
 canvas.chart { width: 100%; height: 90px; display: block; }
-.rows { display: grid; grid-template-columns: auto 1fr; gap: 6px 12px; font-size: 12px; }
-.rows dt { color: var(--ink-3); }
-.rows dd { margin: 0; text-align: right; font-family: var(--mono); font-size: 11.5px; overflow-wrap: anywhere; }
+.rows { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 6px 12px; font-size: 12px; }
+.rows dt { color: var(--ink-3); overflow-wrap: anywhere; }
+.rows dd { margin: 0; text-align: right; font-family: var(--mono); font-size: 11.5px; overflow-wrap: anywhere; max-width: 16em; }
 .note { font-size: 11.5px; color: var(--ink-3); line-height: 1.5; }
 
 .seg { display: grid; grid-template-columns: repeat(3, 1fr); gap: 4px; padding: 3px; background: var(--chrome-2); border-radius: 10px; }

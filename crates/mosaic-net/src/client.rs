@@ -294,6 +294,7 @@ pub struct ClientStats {
     pub messages_reassembled: AtomicU64,
     pub streams_opened: AtomicU64,
     pub paths_clamped: AtomicU64,
+    pub loop_rtt_us: AtomicU64,
 }
 
 type SurbEntry = (SurbKeys, [u8; 16], Instant);
@@ -751,7 +752,11 @@ impl Client {
 
     fn on_deliver(self: &Arc<Self>, surb_id: [u8; 8], payload: &[u8]) {
         if let Some(t) = self.loops.lock().ok().and_then(|mut l| l.remove(&surb_id)) {
-            let _ = t;
+            // 루프 왕복 시간의 지수 이동 평균 (µs). 망 지연과 혼잡을 사용자에게 보여 준다.
+            let rtt = t.elapsed().as_micros() as u64;
+            let old = self.stats.loop_rtt_us.load(Ordering::Relaxed);
+            let new = if old == 0 { rtt } else { (old * 4 + rtt) / 5 };
+            self.stats.loop_rtt_us.store(new, Ordering::Relaxed);
             self.stats.loops_back.fetch_add(1, Ordering::Relaxed);
             return;
         }
@@ -877,6 +882,7 @@ impl Client {
             "messages_split": g(&s.messages_split), "fragments_sent": g(&s.fragments_sent),
             "messages_reassembled": g(&s.messages_reassembled), "streams_opened": g(&s.streams_opened),
             "paths_clamped": g(&s.paths_clamped),
+            "loop_rtt_ms": g(&s.loop_rtt_us) as f64 / 1000.0,
         })
     }
 

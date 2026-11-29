@@ -54,5 +54,16 @@
   "dl.body": "<p>This file was fetched through the mixnet. But the <b>program you open it with</b> (PDF viewer, office suite, media player…) may load links or images inside it directly, without MOSAIC — revealing your real IP address. Open it offline or in an isolated environment.</p>",
   "dl.save": "I understand — save",
   "dl.cancel": "Cancel",
-  "dl.expired": "This download has expired"
+  "dl.expired": "This download has expired",
+  "lvl.interactive": "Fast",
+  "lvl.balanced": "Balanced",
+  "lvl.paranoid": "Maximum",
+  "start.tag.level": "Security level: {p}",
+  "start.note": "Pages load without JavaScript, so nothing on them can run code in your browser. Reading, search and forms work; apps that need scripts (maps, video calls) won't.",
+  "err.cause.label": "Likely cause",
+  "err.cause.unreachable": "The exit couldn't connect to this site. The address may be wrong, the site may be down, or it may refuse connections from anonymity networks.",
+  "err.cause.timeout": "The mixnet didn't answer in time. This is usually temporary: try again, or switch exits with <b>New identity</b>.",
+  "err.cause.tls": "The site's HTTPS certificate couldn't be verified, so the connection was stopped to protect you.",
+  "err.cause.service": "This .mosaic address isn't published right now. Check the address, or try again later: the service may be offline.",
+  "err.cause.toolarge": "The response is larger than MOSAIC allows (25 MB)."
 }

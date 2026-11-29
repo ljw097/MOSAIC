@@ -294,7 +294,15 @@ pub fn print_status(s: &Value, state: &Value) {
                     n("recv_dummy")
                 ),
             ),
-            ("Loops", format!("{} of {} came back", n("loops_back"), n("sent_loop"))),
+            (
+                "Loops",
+                format!(
+                    "{} of {} came back · round trip {:.0} ms",
+                    n("loops_back"),
+                    n("sent_loop"),
+                    st["loop_rtt_ms"].as_f64().unwrap_or(0.0)
+                ),
+            ),
             ("Endpoints", {
                 let l = list(&s["endpoints"]);
                 if l.is_empty() {

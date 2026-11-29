@@ -496,7 +496,31 @@ impl BrowserServer {
             acts.push(("primary", format!("{p}/view?u={}", pct(url)), self.t("err.retry")));
         }
         acts.push(("quiet", format!("{p}/start"), self.t("err.newtab")));
-        self.notice(framed, "err.title", "err.head", url, &self.t("err.body"), &acts, false, msg, status)
+        // 기술적인 오류 문구 대신, 사용자가 무엇을 하면 되는지 알 수 있게 가장 그럴듯한 원인을 먼저 보여 준다
+        let low = msg.to_lowercase();
+        let cause = if low.contains("unknown service") || low.contains("no reachable intro") {
+            Some("err.cause.service")
+        } else if low.contains("timeout") || low.contains("timed out") {
+            Some("err.cause.timeout")
+        } else if low.contains("tls") || low.contains("certificate") {
+            Some("err.cause.tls")
+        } else if low.contains("too large") {
+            Some("err.cause.toolarge")
+        } else if low.contains("could not reach") || low.contains("socks code") {
+            Some("err.cause.unreachable")
+        } else {
+            None
+        };
+        let body = match cause {
+            Some(k) => format!(
+                r#"<p class="cause"><b>{}:</b> {}</p>{}"#,
+                self.t("err.cause.label"),
+                self.t(k),
+                self.t("err.body")
+            ),
+            None => self.t("err.body"),
+        };
+        self.notice(framed, "err.title", "err.head", url, &body, &acts, false, msg, status)
     }
 
     // ------------------------------------------------------------ 상태
@@ -603,6 +627,7 @@ impl BrowserServer {
 <div class="hero">{GEM}<h1>MOSAIC</h1><p>{}</p></div>
 <form class="search" action="{p}/go" method="get"><input name="q" placeholder="{}" autocomplete="off" aria-label="{}"><button type="submit">{}</button></form>
 <div class="status"><span class="tag">{}</span><span class="tag">{}</span><span class="tag">{}</span><span class="tag">{}</span><span class="tag">{}</span></div>
+<p class="note-line">{}</p>
 {quick}
 <h2 class="sec">{}</h2>
 <div class="modes">
@@ -618,7 +643,8 @@ impl BrowserServer {
             t("start.tag.split"),
             t("start.tag.link"),
             t("start.tag.scripts"),
-            t("start.tag.profile").replace("{p}", &escape_text(&prof)),
+            t("start.tag.level").replace("{p}", &escape_text(&t(&format!("lvl.{prof}")))),
+            t("start.note"),
             t("start.modes"),
             t("start.m.multi"),
             t("start.m.multi.k"),
