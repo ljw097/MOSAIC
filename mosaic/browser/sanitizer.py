@@ -37,6 +37,8 @@ BAD_SCHEMES = ("javascript:", "vbscript:", "livescript:", "file:", "blob:", "fil
 
 _css_url = re.compile(r"""url\(\s*(['"]?)(.*?)\1\s*\)""", re.I | re.S)
 _css_import = re.compile(r"""@import\s+(['"])(.*?)\1""", re.I)
+_css_at_import = re.compile(r"@import", re.I)
+_css_url_open = re.compile(r"(?<![\w-])url\(", re.I)
 _css_bad = re.compile(r"expression\s*\(|behavior\s*:|-moz-binding", re.I)
 
 
@@ -64,7 +66,22 @@ def _clean_url(raw: str, base: str) -> str | None:
     return absu
 
 
+_css_esc = re.compile(r"\\([0-9a-fA-F]{1,6})[ \t\n\r\f]?|\\([^\n0-9a-fA-F])")
+
+
+def _unescape_css_idents(css: str) -> str:
+    """식별자 문자로 풀리는 CSS 이스케이프만 푼다 (u\\72l( → url( ). 따옴표·괄호 등은 그대로 둔다."""
+    def one(m):
+        try:
+            ch = chr(int(m.group(1), 16)) if m.group(1) else m.group(2)
+        except (ValueError, OverflowError):
+            return m.group(0)
+        return ch if ch.isascii() and (ch.isalnum() or ch in "-_@") else m.group(0)
+    return _css_esc.sub(one, css) if "\\" in css else css
+
+
 def rewrite_css(css: str, base: str, rw: Rewriter) -> str:
+    css = _unescape_css_idents(css)
     css = _css_bad.sub("/*blocked*/", css)
 
     def sub(m):
@@ -77,6 +94,14 @@ def rewrite_css(css: str, base: str, rw: Rewriter) -> str:
 
     css = _css_url.sub(sub, css)
     css = _css_import.sub(lambda m: f'@import "{rw.res(u)}"' if (u := _clean_url(m.group(2), base)) else "", css)
+    # 기본 거부: 위에서 재작성되지 않은 @import·url( 는 무력화한다. CSS에서는 EOF에서 끝나는 문자열과
+    # 닫히지 않은 url(...)도 유효하므로, 따옴표·괄호 짝을 요구하는 정규식만으로는 빠져나간다.
+    ok_res = f'"{rw.prefix}/res?'
+    css = _css_at_import.sub(
+        lambda m: m.group(0) if css[m.end():].lstrip().startswith((ok_res, "url(" + ok_res)) else "@blocked-import", css)
+    css = _css_url_open.sub(
+        lambda m: m.group(0) if css[m.end():].startswith((ok_res, '"#', '"data:image/', ")", "'data:image/", "data:image/")) else "blocked-url(",
+        css)
     return css
 
 

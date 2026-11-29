@@ -5,10 +5,6 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 
-[[bin]]
-name = "mosaic-rs"
-path = "src/main.rs"
-
 [dependencies]
 mosaic-core = { path = "../mosaic-core" }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "io-util", "time", "sync", "signal"] }
@@ -18,4 +14,3 @@ zeroize = "1"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 thiserror = "1"
-clap = { version = "4", features = ["derive"] }

@@ -95,12 +95,13 @@ class LinkPool:
         for _ in range(2):
             link = await self.get(node_id)
             if link is None:
-                return False
+                break
             try:
                 await link.send(W.F_PACKET, packet)
                 return True
             except Exception:          # noqa: BLE001
                 link.close()
+        self.node.stats["send_failed"] += 1
         return False
 
 
@@ -152,7 +153,7 @@ class Node:
         self.tasks: list[asyncio.Task] = []
         self.server = None
         self.stats = {"in": 0, "relayed": 0, "delivered": 0, "dropped": 0, "replays": 0, "loops_sent": 0,
-                      "undecryptable": 0, "loops_absorbed": 0, "replay_cache_full": 0}
+                      "undecryptable": 0, "loops_absorbed": 0, "replay_cache_full": 0, "send_failed": 0}
 
     # ------------------------------------------------------------ 수명주기
     def rotate(self) -> bool:
@@ -209,10 +210,21 @@ class Node:
             self._last_stale_refresh = time.time()
             await self.refresh()
 
+    def _log_anomalies(self):
+        """이상 카운터(복호 실패·재전송·드롭·전송 실패)가 늘었으면 기록한다. 패킷 손실을 진단할 수 있게."""
+        keys = ("undecryptable", "replays", "dropped", "send_failed", "replay_cache_full")
+        now = tuple(self.stats[k] for k in keys)
+        if now != getattr(self, "_last_anomalies", (0,) * len(keys)):
+            log.warning("%s: %s (in=%d)", self.name, " ".join(f"{k}={v}" for k, v in zip(keys, now)), self.stats["in"])
+            self._last_anomalies = now
+
     async def _maintenance(self):
-        last_refresh = last_register = 0.0
+        last_refresh = last_register = last_log = 0.0
         while True:
             now = time.time()
+            if now - last_log > 20:
+                self._log_anomalies()
+                last_log = now
             rotated = self.rotate()
             if rotated or now - last_register > 300:
                 await register(self.authorities, self.descriptor())
@@ -240,8 +252,10 @@ class Node:
                 elif ftype == W.F_FORWARD and self.role == "gateway" and mailbox_id is not None:
                     # 클라이언트의 모든 패킷(v2에서 게이트웨이는 Sphinx 홉이 아니다)과 서비스의 SURB 응답.
                     # 게이트웨이가 자기 무작위 지연을 거쳐 첫 홉에 전달한다. 클라이언트 IP는 첫 믹스에 드러나지 않는다.
+                    # 첫 홉을 내 합의가 아직 모를 수 있다 (클라이언트가 더 새 합의를 받았을 때). 버리지 않고 전달 경로로
+                    # 넘긴다: LinkPool이 합의를 즉시 다시 받아 찾고, 그래도 없으면 send_failed로 센다.
                     target, pkt = body[:16], body[16:16 + S.PACKET_LEN]
-                    if target in (self.consensus.nodes if self.consensus else {}):
+                    if len(target) == 16 and len(pkt) == S.PACKET_LEN:
                         delay = rng.expovariate(1 / GATEWAY_MEAN_DELAY)
                         asyncio.get_running_loop().call_later(delay, self._forward, target, pkt)
                 elif ftype == W.F_REGISTER and self.role == "gateway":

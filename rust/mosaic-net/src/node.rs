@@ -85,6 +85,7 @@ pub struct NodeStats {
     pub undecryptable: AtomicU64,
     pub loops_absorbed: AtomicU64,
     pub replay_cache_full: AtomicU64,
+    pub send_failed: AtomicU64,
 }
 
 pub struct Node {
@@ -239,7 +240,13 @@ impl Node {
     async fn maintenance(self: Arc<Self>) {
         let mut last_refresh = Instant::now() - Duration::from_secs(3600);
         let mut last_register = Instant::now();
+        let mut last_log = Instant::now();
+        let mut anomalies = [0u64; 5];
         loop {
+            if last_log.elapsed() > Duration::from_secs(20) {
+                self.log_anomalies(&mut anomalies);
+                last_log = Instant::now();
+            }
             let rotated = self.rotate();
             if rotated || last_register.elapsed() > Duration::from_secs(300) {
                 register(&self.cfg.authorities, &self.descriptor()).await;
@@ -265,16 +272,15 @@ impl Node {
                     // 클라이언트 패킷(v2에서 게이트웨이는 Sphinx 홉이 아니다)과 서비스의 SURB 응답: 자기 지연 후 첫 홉으로
                     let mut target = [0u8; 16];
                     target.copy_from_slice(&body[..16]);
-                    let known = self.consensus().is_some_and(|c| c.nodes.contains_key(&target));
-                    if known {
-                        let pkt = body[16..16 + S::PACKET_LEN].to_vec();
-                        let me = self.clone();
-                        let delay = C::expovariate(1.0 / GATEWAY_MEAN_DELAY);
-                        tokio::spawn(async move {
-                            sleep(Duration::from_secs_f64(delay)).await;
-                            me.forward(target, pkt).await;
-                        });
-                    }
+                    // 첫 홉을 내 합의가 아직 모를 수 있다 (클라이언트가 더 새 합의를 받았을 때). 버리지 않고 전달 경로로
+                    // 넘긴다: send_packet이 합의를 즉시 다시 받아 찾고, 그래도 없으면 send_failed로 센다.
+                    let pkt = body[16..16 + S::PACKET_LEN].to_vec();
+                    let me = self.clone();
+                    let delay = C::expovariate(1.0 / GATEWAY_MEAN_DELAY);
+                    tokio::spawn(async move {
+                        sleep(Duration::from_secs_f64(delay)).await;
+                        me.forward(target, pkt).await;
+                    });
                 }
                 W::F_REGISTER if self.cfg.role == "gateway" => {
                     let id = W::mailbox_id(&body[..32.min(body.len())]); // 비밀값 증명
@@ -408,11 +414,24 @@ impl Node {
             self.refresh_if_stale().await;
         }
         for _ in 0..2 {
-            let Some(link) = self.link_to(&target).await else { return };
+            let Some(link) = self.link_to(&target).await else { break };
             if link.send(W::F_PACKET, &pkt).await.is_ok() {
                 return;
             }
             link.mark_closed();
+        }
+        self.stats.send_failed.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// 이상 카운터(복호 실패·재전송·드롭·전송 실패)가 늘었으면 기록한다. 패킷 손실을 진단할 수 있게.
+    fn log_anomalies(&self, last: &mut [u64; 5]) {
+        let s = &self.stats;
+        let now = [s.undecryptable.load(Ordering::Relaxed), s.replays.load(Ordering::Relaxed), s.dropped.load(Ordering::Relaxed),
+                   s.send_failed.load(Ordering::Relaxed), s.replay_cache_full.load(Ordering::Relaxed)];
+        if now != *last {
+            tracing::warn!("{}: undecryptable={} replays={} dropped={} send_failed={} replay_cache_full={} (input={})",
+                           self.cfg.name, now[0], now[1], now[2], now[3], now[4], s.input.load(Ordering::Relaxed));
+            *last = now;
         }
     }
 

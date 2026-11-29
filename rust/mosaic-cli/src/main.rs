@@ -2,8 +2,10 @@
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use clap::{Parser, Subcommand};
+use mosaic_browser::server::BrowserServer;
 use mosaic_core::crypto as C;
 use mosaic_net::client::{profile, Client};
 use mosaic_net::directory_net::{write_private, Authority, AuthoritySpec, NodeKeys};
@@ -80,6 +82,12 @@ enum Cmd {
         socks: u16,
         #[arg(long)]
         endpoint_file: Vec<PathBuf>,
+        #[arg(long, default_value_t = 8118)]
+        browser_port: u16,
+        #[arg(long = "no-browser", action = clap::ArgAction::SetFalse)]
+        browser: bool,
+        #[arg(long, default_value = "en", value_parser = ["en", "ko"])]
+        lang: String,
     },
     /// Publish a local server as a .mosaic native service (no exit, end-to-end)
     Serve {
@@ -127,7 +135,29 @@ enum Cmd {
         upstream_proxy: Option<String>,
         #[arg(long, default_value_t = 9050)]
         socks: u16,
+        #[arg(long, default_value_t = 8118)]
+        browser_port: u16,
+        #[arg(long = "no-browser", action = clap::ArgAction::SetFalse)]
+        browser: bool,
+        #[arg(long, default_value = "en", value_parser = ["en", "ko"])]
+        lang: String,
     },
+}
+
+/// SOCKS5 + (선택) 브라우저 서버를 띄운다. 브라우저 서버는 로컬 SOCKS를 거쳐 믹스넷에 나간다.
+async fn client_stack(c: Arc<Client>, socks_port: u16, browser: bool, browser_port: u16, lang: &str) -> Result<(), NetError> {
+    let l = TcpListener::bind(("127.0.0.1", socks_port)).await?;
+    let sp = l.local_addr()?.port();
+    println!("[mosaic] SOCKS5 (socks5h) on 127.0.0.1:{sp}");
+    tokio::spawn(socks::serve(c.clone(), l));
+    if browser {
+        let bl = TcpListener::bind(("127.0.0.1", browser_port)).await?;
+        let port = bl.local_addr()?.port();
+        let b = BrowserServer::new(("127.0.0.1".into(), sp), "127.0.0.1", port, Some(c), lang);
+        println!("[mosaic] browser: {}", b.url());
+        tokio::spawn(b.serve(bl));
+    }
+    Ok(())
 }
 
 fn hostport(s: &str) -> Result<(String, u16), NetError> {
@@ -219,15 +249,13 @@ async fn run(cli: Cli) -> Result<(), NetError> {
             println!("[mosaic] {role} node {} on {h}:{p}", hex::encode(n.node_id()));
             forever().await;
         }
-        Cmd::Client { authority, threshold, profile: pr, socks: sp, endpoint_file } => {
+        Cmd::Client { authority, threshold, profile: pr, socks: sp, endpoint_file, browser_port, browser, lang } => {
             let c = Client::start(auths(&authority)?, threshold, profile(&pr)).await?;
             for f in endpoint_file {
                 let v: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(f)?).map_err(|_| NetError::Proto("endpoint file"))?;
                 c.add_endpoint(mosaic_core::directory::EndpointDescriptor::from_json(&v)?);
             }
-            let l = TcpListener::bind(("127.0.0.1", sp)).await?;
-            println!("[mosaic] SOCKS5 (socks5h) on 127.0.0.1:{}", l.local_addr()?.port());
-            tokio::spawn(socks::serve(c, l));
+            client_stack(c, sp, browser, browser_port, &lang).await?;
             forever().await;
         }
         Cmd::Serve { key, target, authority, threshold, profile: pr } => {
@@ -255,7 +283,7 @@ async fn run(cli: Cli) -> Result<(), NetError> {
                       'Mosaic-Endpoint: /.well-known/mosaic.json'.");
             forever().await;
         }
-        Cmd::Testnet { base_port, gateways, mixes, exits, allow_private, upstream_proxy, socks: sp } => {
+        Cmd::Testnet { base_port, gateways, mixes, exits, allow_private, upstream_proxy, socks: sp, browser_port, browser, lang } => {
             let tn = testnet::start(testnet::TestnetConfig {
                 base_port, gateways, mixes_per_layer: mixes, exits, allow_private,
                 upstream_proxy: upstream_proxy.as_deref().map(hostport).transpose()?, ..Default::default()
@@ -273,9 +301,7 @@ async fn run(cli: Cli) -> Result<(), NetError> {
             let c = Client::start(tn.authorities.clone(), tn.threshold, profile("interactive")).await?;
             c.add_endpoint(ep.descriptor());
             println!("[mosaic] demo multi-entry endpoint: http://{}/  (entry ports {:?})", ep.domain, ep.ports);
-            let l = TcpListener::bind(("127.0.0.1", sp)).await?;
-            println!("[mosaic] SOCKS5 (socks5h) on 127.0.0.1:{}", l.local_addr()?.port());
-            tokio::spawn(socks::serve(c, l));
+            client_stack(c, sp, browser, browser_port, &lang).await?;
             let _keep = (tn, svc, ep);
             forever().await;
         }

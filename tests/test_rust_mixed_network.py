@@ -164,9 +164,20 @@ def net(tmp_path_factory):
         n.socks_py, n.socks_rs = _free_port(), _free_port()
         log = n.py(*(["-v"] if os.environ.get("MIXED_VERBOSE") else []), "client", *common, "--socks", str(n.socks_py), "--no-browser", name="client-py")
         n.wait_for(log, r"SOCKS5", 90)
-        log = n.rs("client", *common, "--socks", str(n.socks_rs), name="client-rs")
+        log = n.rs("client", *common, "--socks", str(n.socks_rs), "--no-browser", name="client-rs")
         n.wait_for(log, r"SOCKS5", 90)
-        time.sleep(3)   # 서비스 기술자 게시·SURB 준비
+        # 워밍업: 새로 띄운 망은 노드들의 합의가 수렴하는 첫 1~2분 동안 패킷을 잃을 수 있다.
+        # 두 클라이언트가 각각 한 번 왕복에 성공한 뒤에 검증을 시작한다 (정상 상태의 호환성을 보는 테스트이므로).
+        for sp in (n.socks_py, n.socks_rs):
+            end = time.time() + 150
+            while True:
+                try:
+                    _socks_http(sp, "127.0.0.1", n.web_port, timeout=30)
+                    break
+                except (AssertionError, OSError):
+                    if time.time() > end:
+                        raise
+                    time.sleep(2)
         yield n
     finally:
         n.close()

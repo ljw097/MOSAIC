@@ -60,11 +60,13 @@ impl Cell {
 }
 
 pub fn pack_surb_sets(sets: &[Vec<Surb>], epoch: u32) -> Vec<u8> {
-    let size = sets.first().map_or(0, Vec::len);
-    let mut v = vec![sets.len() as u8, size as u8];
+    // 형식상 모든 묶음의 크기가 같아야 한다. 크기가 다르면 가장 작은 크기에 맞춘다 (깨진 바이트를 만들지 않게).
+    let size = sets.iter().map(Vec::len).min().unwrap_or(0).min(16);
+    let count = sets.len().min(255);
+    let mut v = vec![count as u8, size as u8];
     v.extend_from_slice(&epoch.to_be_bytes());
-    for st in sets {
-        for s in st {
+    for st in &sets[..count] {
+        for s in &st[..size] {
             v.extend_from_slice(&s.pack());
         }
     }

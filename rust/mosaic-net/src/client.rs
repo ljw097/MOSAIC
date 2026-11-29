@@ -773,6 +773,35 @@ impl Client {
         let _ = lane.queue_tx.send((W::F_FORWARD, body));
     }
 
+    /// 한 사이트(격리 키)만 새 출구로. 다른 사이트에는 영향을 주지 않는다.
+    pub fn new_route(&self, isolation: &str) {
+        if let Ok(mut m) = self.exit_for.lock() {
+            m.remove(isolation);
+        }
+    }
+
+    pub fn open_streams(&self) -> usize {
+        self.streams.lock().map(|m| m.len()).unwrap_or(0)
+    }
+
+    pub fn endpoint_domains(&self) -> Vec<String> {
+        let mut v: Vec<String> = self.endpoints.lock().map(|m| m.keys().cloned().collect()).unwrap_or_default();
+        v.sort();
+        v
+    }
+
+    pub fn stats_json(&self) -> serde_json::Value {
+        let s = &self.stats;
+        let g = |a: &AtomicU64| a.load(Ordering::Relaxed);
+        serde_json::json!({
+            "sent_real": g(&s.sent_real), "sent_cover": g(&s.sent_cover), "sent_loop": g(&s.sent_loop),
+            "loops_back": g(&s.loops_back), "recv_real": g(&s.recv_real), "recv_dummy": g(&s.recv_dummy),
+            "messages_split": g(&s.messages_split), "fragments_sent": g(&s.fragments_sent),
+            "messages_reassembled": g(&s.messages_reassembled), "streams_opened": g(&s.streams_opened),
+            "paths_clamped": g(&s.paths_clamped),
+        })
+    }
+
     pub fn new_identity(&self) {
         if let Ok(mut m) = self.exit_for.lock() {
             m.clear();

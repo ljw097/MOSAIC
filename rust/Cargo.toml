@@ -1,12 +1,12 @@
 [workspace]
 resolver = "2"
-members = ["mosaic-core", "mosaic-net"]
+members = ["mosaic-core", "mosaic-net", "mosaic-browser", "mosaic-cli"]
 
 [workspace.package]
 version = "0.1.0"
 edition = "2021"
 license = "Apache-2.0"
-rust-version = "1.80"
+rust-version = "1.82"
 
 [profile.release]
 lto = "thin"

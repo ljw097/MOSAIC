@@ -1,7 +1,6 @@
 """MOSAIC SOCKS5를 경유하는 HTTP/1.1 클라이언트. 모든 사용자가 같은 지문을 갖도록 헤더를 통일한다."""
 from __future__ import annotations
 
-import gzip
 import http.client
 import socket
 import ssl
@@ -173,6 +172,29 @@ class CookieJar:
             self.jars.clear()
 
 
+def _inflate(data: bytes, wbits: int) -> bytes:
+    d = zlib.decompressobj(wbits)
+    out = d.decompress(data, MAX_BODY + 1)
+    if len(out) > MAX_BODY or d.unconsumed_tail:
+        raise FetchError("decompressed response too large")
+    return out
+
+
+def decompress(enc: str, data: bytes) -> bytes:
+    """압축 해제. 출력도 MAX_BODY로 제한한다 (압축 폭탄: 수십 KB가 수 GB로 풀리는 응답)."""
+    try:
+        if enc in ("gzip", "x-gzip"):
+            return _inflate(data, 16 + zlib.MAX_WBITS)
+        if enc == "deflate":
+            try:
+                return _inflate(data, zlib.MAX_WBITS)
+            except zlib.error:
+                return _inflate(data, -zlib.MAX_WBITS)
+    except zlib.error as e:
+        raise FetchError(f"decompression failed: {e}") from e
+    return data
+
+
 def _secure_transport(sp, secure_hosts) -> bool:
     """출구가 내용을 볼 수 없는 연결인가: TLS, .mosaic(E2E), 다중 입구 엔드포인트(E2E)."""
     h = sp.hostname or ""
@@ -294,17 +316,7 @@ def fetch(proxy: tuple[str, int], url: str, isolation: str, jar: CookieJar | Non
         if jar is not None:
             jar.store(top, sp.hostname, [v for k, v in hdrs if k.lower() == "set-cookie"],
                       secure=_secure_transport(sp, secure_hosts), path=sp.path or "/")
-        enc = r.getheader("Content-Encoding", "").lower()
-        try:
-            if enc == "gzip":
-                data = gzip.decompress(data)
-            elif enc == "deflate":
-                try:
-                    data = zlib.decompress(data)
-                except zlib.error:
-                    data = zlib.decompress(data, -15)
-        except Exception as e:      # noqa: BLE001
-            raise FetchError(f"decompression failed: {e}") from e
+        data = decompress(r.getheader("Content-Encoding", "").lower().strip(), data)
         if r.status in (301, 302, 303, 307, 308) and r.getheader("Location"):
             from urllib.parse import urljoin
             url = urljoin(url, r.getheader("Location"))

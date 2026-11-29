@@ -79,3 +79,17 @@ def test_secure_cookies_never_sent_over_http():
     assert jar.header("ex.co.kr", "other.co.kr") == ""
     jar.store("ex.com", "ex.com", ["pref=; Max-Age=0"], secure=True)          # 삭제
     assert jar.header("ex.com", "ex.com") == "sid=1"
+
+
+def test_decompression_bomb_is_bounded():
+    """압축 폭탄: 30 KB gzip이 30 MB로 풀리는 응답은 상한(MAX_BODY)에서 거부된다."""
+    import gzip
+
+    import pytest
+
+    from mosaic.browser.fetcher import MAX_BODY, FetchError, decompress
+    assert decompress("gzip", gzip.compress(b"hello")) == b"hello"
+    bomb = gzip.compress(b"\0" * (MAX_BODY + (5 << 20)))
+    assert len(bomb) < 100_000
+    with pytest.raises(FetchError):
+        decompress("gzip", bomb)
