@@ -1,4 +1,4 @@
-//! `mosaic-rs`: Rust 구현 MOSAIC 노드/권한 서버/클라이언트/서비스/엔드포인트. 플래그는 Python `mosaic` CLI와 호환된다.
+//! `mosaic`: Rust 구현 MOSAIC 노드/권한 서버/클라이언트/서비스/엔드포인트. 플래그는 Python `mosaic` CLI와 호환된다.
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
@@ -19,7 +19,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 
 #[derive(Parser)]
-#[command(name = "mosaic-rs", version, about = "MOSAIC anonymity network (Rust implementation)")]
+#[command(name = "mosaic", version, about = "MOSAIC anonymity network (Rust implementation)")]
 struct Cli {
     #[arg(short, long)]
     verbose: bool,
@@ -212,7 +212,7 @@ async fn demo_web(title: &'static str, lead: &'static str) -> Result<(String, u1
                 }
                 let body = format!("<!doctype html><html lang=en><meta charset=utf-8><title>MOSAIC demo</title>\
                     <body style='font:16px system-ui;max-width:640px;margin:40px auto'><h1>{title}</h1><p>{lead}</p>\
-                    <p>Served by the Rust implementation (mosaic-rs).</p></body></html>");
+                    <p>Served by the Rust implementation (mosaic).</p></body></html>");
                 let resp = format!("HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nConnection: close\r\n\
                     Content-Length: {}\r\n\r\n{body}", body.len());
                 let _ = s.write_all(resp.as_bytes()).await;

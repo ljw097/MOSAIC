@@ -1,12 +1,12 @@
 [package]
 name = "mosaic-cli"
-description = "mosaic-rs: MOSAIC node, authority, client + browser, .mosaic service host, endpoint, testnet"
+description = "mosaic: MOSAIC node, authority, client + browser, .mosaic service host, endpoint, testnet"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 
 [[bin]]
-name = "mosaic-rs"
+name = "mosaic"
 path = "src/main.rs"
 
 [dependencies]

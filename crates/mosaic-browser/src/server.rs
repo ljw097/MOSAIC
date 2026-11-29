@@ -39,12 +39,12 @@ const PASS_TYPES: &[&str] = &["image/", "font/", "audio/", "video/", "text/plain
     "application/x-font", "application/vnd.ms-fontobject"];
 const WELL_KNOWN: &str = "/.well-known/mosaic.json";
 
-const SHELL_HTML: &str = include_str!("../../../mosaic/browser/static/shell.html");
+const SHELL_HTML: &str = include_str!("../static/shell.html");
 const STATIC: &[(&str, &str, &str)] = &[
-    ("shell.css", "text/css; charset=utf-8", include_str!("../../../mosaic/browser/static/shell.css")),
-    ("shell.js", "text/javascript; charset=utf-8", include_str!("../../../mosaic/browser/static/shell.js")),
-    ("i18n.js", "text/javascript; charset=utf-8", include_str!("../../../mosaic/browser/static/i18n.js")),
-    ("page.css", "text/css; charset=utf-8", include_str!("../../../mosaic/browser/static/page.css")),
+    ("shell.css", "text/css; charset=utf-8", include_str!("../static/shell.css")),
+    ("shell.js", "text/javascript; charset=utf-8", include_str!("../static/shell.js")),
+    ("i18n.js", "text/javascript; charset=utf-8", include_str!("../static/i18n.js")),
+    ("page.css", "text/css; charset=utf-8", include_str!("../static/page.css")),
 ];
 
 const GEM: &str = r#"<svg viewBox="0 0 16 16"><path d="M8 1.5l6.5 6.5L8 14.5 1.5 8z" fill="none" stroke="currentColor" stroke-width="1.4"/><path d="M8 5.2L10.8 8 8 10.8 5.2 8z" fill="currentColor"/></svg>"#;
@@ -297,7 +297,7 @@ impl BrowserServer {
             "/api/lang" if post => match LANGS.iter().find(|l| **l == qv("l")) {
                 Some(l) => {
                     if let Ok(mut g) = self.lang.write() {
-                        *g = l;
+                        *g = *l;
                     }
                     Resp::text(204, "")
                 }

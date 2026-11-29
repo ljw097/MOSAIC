@@ -4,7 +4,7 @@
 - Python 클라이언트와 Rust 클라이언트가 출구를 통해 웹 서버에 도달하고 (양방향 바이트 검증),
 - Rust가 호스팅한 .mosaic 서비스에 Python 클라이언트가, Python이 호스팅한 서비스에 Rust 클라이언트가 도달한다.
 모든 경로의 패킷은 두 구현의 노드를 번갈아 지나므로, 와이어 형식·키 교환·Sphinx·조각·E2E가 실제로 호환됨을 보인다.
-`rust/target/release/mosaic-rs`가 없으면 건너뛴다.
+저장소 루트의 `target/release/mosaic`이 없으면 건너뛴다 (`cargo build --release`).
 """
 import hashlib
 import os
@@ -20,8 +20,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import pytest
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
-RS = pathlib.Path(os.environ.get("MOSAIC_RS", ROOT / "rust/target/release/mosaic-rs"))
-pytestmark = pytest.mark.skipif(not RS.exists(), reason="mosaic-rs binary not built")
+RS = pathlib.Path(os.environ.get("MOSAIC_RS", ROOT.parents[1] / "target/release/mosaic"))
+pytestmark = pytest.mark.skipif(not RS.exists(), reason="mosaic binary not built (cargo build --release)")
 
 BLOB = os.urandom(300_000)
 
