@@ -7,7 +7,7 @@ name = "mosaic-anon"
 version = "0.1.0"
 description = "MOSAIC: Sphinx mixnet with cover traffic, post-quantum hybrid links, and a script-free anonymous browser"
 requires-python = ">=3.11"
-dependencies = ["cryptography>=47"]
+dependencies = ["cryptography>=47", "publicsuffixlist>=1.0"]
 
 [project.optional-dependencies]
 test = ["pytest>=8"]

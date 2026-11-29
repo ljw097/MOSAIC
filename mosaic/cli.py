@@ -104,7 +104,11 @@ def cmd_authority(args):
             with os.fdopen(fd, "w") as f:
                 f.write(sk.hex())
         h, p = _hostport(args.listen)
-        a = Authority(sk, h, p)
+        allow = None
+        if args.allowlist:
+            with open(args.allowlist) as f:
+                allow = {bytes.fromhex(x.split("#")[0].strip()) for x in f if x.split("#")[0].strip()}
+        a = Authority(sk, h, p, max_per_subnet=args.max_per_subnet, allowlist=allow)
         await a.start()
         print(f"[mosaic] authority spec: {args.public_host or h}:{p}:{a.pk.hex()}", flush=True)
         await _forever()
@@ -121,7 +125,7 @@ def cmd_node(args):
                               upstream_proxy=_hostport(args.upstream_proxy) if args.upstream_proxy else None)
         n = Node(keys, args.role, h, p, parse_authorities(args.authority), args.threshold,
                  loop_rate=args.loop_rate, downstream_rate=args.downstream_rate, exit_service=svc,
-                 public_host=args.public_host)
+                 public_host=args.public_host, family=args.family)
         await n.start()
         print(f"[mosaic] {args.role} node {keys.node_id.hex()} on {h}:{p}", flush=True)
         await _forever()
@@ -264,6 +268,8 @@ def main(argv=None):
     a.add_argument("--key", required=True)
     a.add_argument("--listen", default="0.0.0.0:7000")
     a.add_argument("--public-host")
+    a.add_argument("--max-per-subnet", type=int, default=2, help="공인 /24(/48) 대역당 노드 수 상한 (0=제한 없음)")
+    a.add_argument("--allowlist", help="허가된 노드 identity 공개키(hex) 목록 파일. 지정하면 목록 밖 노드는 거부")
     a.set_defaults(fn=cmd_authority)
 
     def add_auth(p):
@@ -286,6 +292,7 @@ def main(argv=None):
     n.add_argument("--key", required=True)
     n.add_argument("--listen", default="0.0.0.0:7100")
     n.add_argument("--public-host")
+    n.add_argument("--family", default="", help="운영자 패밀리 이름. 같은 운영자의 노드에는 같은 값을 쓴다")
     n.add_argument("--loop-rate", type=float, default=1.0)
     n.add_argument("--downstream-rate", type=float, default=100.0)
     n.add_argument("--allow-private", action="store_true", help="출구: 사설 주소 허용 (테스트용)")
@@ -318,8 +325,8 @@ def main(argv=None):
     t = sub.add_parser("testnet", help="로컬 테스트망 + 클라이언트 + 브라우저를 한 번에 실행")
     t.add_argument("--base-port", type=int, default=17000)
     t.add_argument("--gateways", type=int, default=3)
-    t.add_argument("--mixes", type=int, default=4, help="계층당 믹스 수 (마름모 폭 이상 권장)")
-    t.add_argument("--exits", type=int, default=2)
+    t.add_argument("--mixes", type=int, default=5, help="계층당 믹스 수 (마름모 폭 n 이상 권장)")
+    t.add_argument("--exits", type=int, default=5, help="출구 수 (다중 입구 경로의 폭)")
     t.add_argument("--allow-private", action="store_true")
     t.add_argument("--upstream-proxy", default=None)
     add_client(t)

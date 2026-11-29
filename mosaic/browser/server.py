@@ -55,8 +55,7 @@ SECURITY_HEADERS = {
 # PDF는 뺐다: 외부 뷰어로 열면 MOSAIC 밖에서 인터넷에 접속할 수 있으므로 다운로드 확인을 거친다
 PASS_TYPES = ("image/", "font/", "audio/", "video/", "text/plain", "application/font",
               "application/x-font", "application/vnd.ms-fontobject")
-MULTI_SUFFIX = {"co.kr", "or.kr", "go.kr", "ac.kr", "ne.kr", "re.kr", "co.uk", "org.uk", "ac.uk", "co.jp",
-                "ne.jp", "or.jp", "com.au", "net.au", "com.cn", "com.br", "co.in", "github.io"}
+from .psl import site_of  # noqa: E402,F401  (PSL 기반 eTLD+1)
 
 
 def is_secure(url: str, endpoints=()) -> bool:
@@ -66,17 +65,6 @@ def is_secure(url: str, endpoints=()) -> bool:
     host = sp.hostname or ""
     return sp.scheme == "https" or host.endswith(".mosaic") or host in endpoints
 
-
-def site_of(host: str) -> str:
-    import ipaddress
-    try:
-        return str(ipaddress.ip_address(host.strip("[]")))
-    except ValueError:
-        pass
-    labels = (host or "").lower().rstrip(".").split(".")
-    if len(labels) >= 3 and ".".join(labels[-2:]) in MULTI_SUFFIX:
-        return ".".join(labels[-3:])
-    return ".".join(labels[-2:])
 
 
 STYLE = """

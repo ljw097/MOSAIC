@@ -94,7 +94,7 @@ def test_server_reassembles_from_distinct_exits(monkeypatch):
         assert seen_by_exits
         r = P.Reassembler()
         msgs = [m for f in seen_by_exits if (m := r.add(P.parse(f))) is not None]
-        assert msgs and all(m[0] in (E.T_INIT, E.T_UP) and SECRET not in m for m in msgs)
+        assert msgs and all(m[0] in (E.T_INIT, E.T_UP, E.T_UP2) and SECRET not in m for m in msgs)
         assert all(SECRET not in f for f in seen_by_exits)
 
     asyncio.run(run())

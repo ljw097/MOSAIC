@@ -184,49 +184,85 @@ class _Pending:
     tried: set = field(default_factory=set)
 
 
-class Reassembler:
-    """조각을 모아 k개가 되면 복원한다. 늦게 도착하는 나머지 조각은 조용히 버린다."""
+MAX_COMBO_TRIES = 32       # 메시지당 k-조합 복원 시도 상한 (위조 조각으로 조합 폭발을 일으키는 CPU 고갈 방지)
 
-    def __init__(self, ttl: float = 180, max_pending: int = 20_000):
-        self.ttl, self.max_pending = ttl, max_pending
+
+class Reassembler:
+    """조각을 모아 k개가 되면 복원한다. 늦게 도착하는 나머지 조각은 조용히 버린다.
+
+    메모리·CPU 상한은 모두 '거부(fail-closed)'로 지킨다: 강제 정리 뒤에도 꽉 차 있으면 새 메시지를 받지 않는다
+    (2차 외부 감사 MOSAIC-04). 대기 메시지 수, 대기 조각 총 바이트, 완료 기록 수, 조합 시도 수가 모두 제한된다."""
+
+    def __init__(self, ttl: float = 180, max_pending: int = 20_000, max_bytes: int = 64 * 1024 * 1024,
+                 max_done: int = 200_000):
+        self.ttl, self.max_pending, self.max_bytes, self.max_done = ttl, max_pending, max_bytes, max_done
         self.pending: dict[bytes, _Pending] = {}
         self.done: dict[bytes, float] = {}
-        self.stats = {"fragments": 0, "messages": 0, "late": 0, "bad": 0}
+        self.bytes = 0
+        self.stats = {"fragments": 0, "messages": 0, "late": 0, "bad": 0, "rejected": 0}
+
+    def _full(self, extra: int) -> bool:
+        return len(self.pending) >= self.max_pending or self.bytes + extra > self.max_bytes
 
     def add(self, f: Fragment) -> bytes | None:
         self.stats["fragments"] += 1
         if f.msg_id in self.done:
             self.stats["late"] += 1
             return None
+        size = len(f.piece) + len(f.key_share)
         p = self.pending.get(f.msg_id)
         if p is None:
-            if len(self.pending) >= self.max_pending:
+            if self._full(size):
                 self.gc(force=True)
+                if self._full(size):           # 정리 뒤에도 꽉 찼다 → 거부 (상한을 넘겨 늘어나지 않는다)
+                    self.stats["rejected"] += 1
+                    return None
             p = self.pending[f.msg_id] = _Pending()
+        elif self.bytes + size > self.max_bytes:
+            self.stats["rejected"] += 1
+            return None
         first = next(iter(p.frags.values()), None)
         if first and (first.k, first.n, first.total) != (f.k, f.n, f.total):
             self.stats["bad"] += 1
             return None
-        p.frags.setdefault(f.idx, f)
+        if f.idx in p.frags:
+            return None
+        p.frags[f.idx] = f
+        self.bytes += size
         if len(p.frags) < f.k:
             return None
         for combo in itertools.combinations(sorted(p.frags), f.k):
             if combo in p.tried:
                 continue
+            if len(p.tried) >= MAX_COMBO_TRIES:
+                self._drop(f.msg_id)             # 위조 조각이 너무 많다: 이 메시지는 포기하고,
+                self.done[f.msg_id] = time.time()  # 이후 조각도 받지 않는다 (다시 시도가 시작되지 않게)
+                self.stats["bad"] += 1
+                return None
             p.tried.add(combo)
             try:
                 msg = combine([p.frags[i] for i in combo])
             except ValueError:
                 self.stats["bad"] += 1
                 continue
-            del self.pending[f.msg_id]
+            self._drop(f.msg_id)
             self.done[f.msg_id] = time.time()
+            if len(self.done) > self.max_done:
+                self.gc()
+                while len(self.done) > self.max_done:
+                    self.done.pop(next(iter(self.done)))
             self.stats["messages"] += 1
             return msg
         return None
 
+    def _drop(self, msg_id: bytes):
+        p = self.pending.pop(msg_id, None)
+        if p:
+            self.bytes -= sum(len(x.piece) + len(x.key_share) for x in p.frags.values())
+
     def gc(self, force: bool = False):
         now = time.time()
         ttl = self.ttl / 4 if force else self.ttl
-        self.pending = {k: v for k, v in self.pending.items() if now - v.t < ttl}
+        for k in [k for k, v in self.pending.items() if now - v.t >= ttl]:
+            self._drop(k)
         self.done = {k: t for k, t in self.done.items() if now - t < self.ttl * 2}

@@ -78,50 +78,95 @@ class Response:
 
 
 @dataclass
+class _Cookie:
+    value: str
+    secure: bool
+    host_only: bool
+    expires: float | None          # None = 세션 쿠키 (메모리에만 있으므로 셸을 닫으면 어차피 사라진다)
+
+
+@dataclass
 class CookieJar:
-    """최상위 사이트별로 분리된 메모리 쿠키 저장소 (first-party isolation). 디스크에 남지 않는다."""
-    jars: dict[str, dict[str, dict[str, str]]] = field(default_factory=dict)
+    """최상위 사이트별로 분리된 메모리 쿠키 저장소 (first-party isolation). 디스크에 남지 않는다.
+    RFC 6265bis의 Domain·Path·Expires·Max-Age·Secure 규칙을 따른다. 공개 접미사 판정은 PSL을 쓴다."""
+    jars: dict[str, dict[tuple[str, str, str], _Cookie]] = field(default_factory=dict)   # top → (domain, path, name)
     lock: threading.Lock = field(default_factory=threading.Lock)
 
-    def header(self, top: str, host: str, secure: bool = True) -> str:
+    @staticmethod
+    def _domain_match(host: str, domain: str, host_only: bool) -> bool:
+        return host == domain or (not host_only and host.endswith("." + domain))
+
+    @staticmethod
+    def _path_match(req: str, cpath: str) -> bool:
+        return req == cpath or (req.startswith(cpath) and (cpath.endswith("/") or req[len(cpath):len(cpath) + 1] == "/"))
+
+    def header(self, top: str, host: str, secure: bool = True, path: str = "/") -> str:
         """secure=False(평문 HTTP)이면 Secure 쿠키는 보내지 않는다. 출구가 세션 쿠키를 훔쳐보지 못하게."""
+        from .psl import normalize
+        host, now = normalize(host), time.time()
         with self.lock:
             j = self.jars.get(top, {})
-            out = {}
-            for dom, cookies in j.items():
-                if host == dom or host.endswith("." + dom):
-                    out.update({k: v for k, (v, sec) in cookies.items() if secure or not sec})
-            return "; ".join(f"{k}={v}" for k, v in out.items())
+            for key in [k for k, c in j.items() if c.expires is not None and c.expires <= now]:
+                del j[key]
+            hits = [(k, c) for k, c in j.items()
+                    if self._domain_match(host, k[0], c.host_only) and self._path_match(path or "/", k[1])
+                    and (secure or not c.secure)]
+            hits.sort(key=lambda kc: -len(kc[0][1]))         # 경로가 긴 것 먼저 (RFC 6265 5.4)
+            return "; ".join(f"{k[2]}={c.value}" for k, c in hits)
 
-    def store(self, top: str, host: str, set_cookies: list[str], secure: bool = True):
-        from .server import MULTI_SUFFIX
+    def store(self, top: str, host: str, set_cookies: list[str], secure: bool = True, path: str = "/"):
+        from email.utils import parsedate_to_datetime
+
+        from .psl import is_ip, is_public_suffix, normalize
+        host, now = normalize(host), time.time()
         with self.lock:
             j = self.jars.setdefault(top, {})
             for sc in set_cookies:
                 parts = [p.strip() for p in sc.split(";")]
                 if "=" not in parts[0]:
                     continue
-                name, value = parts[0].split("=", 1)
-                name = name.strip()
-                attrs = {p.split("=", 1)[0].strip().lower(): (p.split("=", 1)[1].strip() if "=" in p else "")
-                         for p in parts[1:]}
+                name, value = (x.strip() for x in parts[0].split("=", 1))
+                if not name:
+                    continue
+                attrs = {}
+                for p in parts[1:]:
+                    k, _, v = p.partition("=")
+                    attrs[k.strip().lower()] = v.strip()
                 is_secure = "secure" in attrs or name.startswith(("__Secure-", "__Host-"))
                 if is_secure and not secure:
-                    continue                       # 평문 응답이 Secure 쿠키를 심는 것은 거부 (RFC 6265bis)
-                dom = host
-                d = attrs.get("domain", "").lstrip(".").lower()
-                # 공개 접미사(co.kr, com 등)에는 쿠키를 걸 수 없다
-                if d and (host == d or host.endswith("." + d)) and "." in d and d not in MULTI_SUFFIX \
-                        and not name.startswith("__Host-"):
-                    dom = d
+                    continue                       # 평문 응답이 Secure 쿠키를 심는 것은 거부
+                # Domain: 공개 접미사(co.nz, com, github.io…)에 거는 쿠키는 버린다. 호스트와 같으면 호스트 전용.
+                d = normalize(attrs.get("domain", "").lstrip("."))
+                host_only = True
+                domain = host
+                if d and not name.startswith("__Host-"):
+                    if is_public_suffix(d):
+                        if d != host:
+                            continue
+                    elif is_ip(host) or not (host == d or host.endswith("." + d)):
+                        continue                   # 다른 도메인이나 IP에 대한 Domain 지정은 무효
+                    else:
+                        domain, host_only = d, False
+                cpath = attrs.get("path", "")
+                if not cpath.startswith("/"):
+                    cpath = path.rsplit("/", 1)[0] or "/" if path else "/"
+                if name.startswith("__Host-") and cpath != "/":
+                    continue
+                expires = None
                 try:
-                    expired = "max-age" in attrs and int(attrs["max-age"]) <= 0
-                except ValueError:
-                    expired = False
-                if expired:
-                    j.get(dom, {}).pop(name, None)
-                else:
-                    j.setdefault(dom, {})[name] = (value, is_secure)
+                    if "max-age" in attrs:
+                        expires = now + int(attrs["max-age"])
+                    elif "expires" in attrs:
+                        expires = parsedate_to_datetime(attrs["expires"]).timestamp()
+                except (ValueError, TypeError, OverflowError):
+                    expires = None
+                key = (domain, cpath, name)
+                if expires is not None and expires <= now:
+                    j.pop(key, None)               # 삭제 요청
+                    continue
+                j[key] = _Cookie(value, is_secure, host_only, expires)
+                if len(j) > 3000:                  # 사이트당 상한
+                    j.pop(next(iter(j)))
 
     def clear(self):
         with self.lock:
@@ -219,7 +264,7 @@ def fetch(proxy: tuple[str, int], url: str, isolation: str, jar: CookieJar | Non
         if extra:
             headers.update(extra)
         if jar is not None:
-            c = jar.header(top, sp.hostname, secure=_secure_transport(sp, secure_hosts))
+            c = jar.header(top, sp.hostname, secure=_secure_transport(sp, secure_hosts), path=sp.path or "/")
             if c:
                 headers["Cookie"] = c
         path = (sp.path or "/") + (f"?{sp.query}" if sp.query else "")
@@ -248,7 +293,7 @@ def fetch(proxy: tuple[str, int], url: str, isolation: str, jar: CookieJar | Non
         hdrs = r.getheaders()
         if jar is not None:
             jar.store(top, sp.hostname, [v for k, v in hdrs if k.lower() == "set-cookie"],
-                      secure=_secure_transport(sp, secure_hosts))
+                      secure=_secure_transport(sp, secure_hosts), path=sp.path or "/")
         enc = r.getheader("Content-Encoding", "").lower()
         try:
             if enc == "gzip":

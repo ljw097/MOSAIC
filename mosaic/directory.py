@@ -11,6 +11,7 @@
 from __future__ import annotations
 
 import asyncio
+import ipaddress
 import json
 import logging
 import time
@@ -94,6 +95,7 @@ class Descriptor:
     sig: bytes = b""
     layer: int = -1           # 합의에서 계산 (서명 대상 아님)
     sphinx_epochs: dict = field(default_factory=dict)    # epoch → 그 epoch의 Sphinx 공개키 (로테이션)
+    family: str = ""          # 운영자 패밀리 (자기 신고). 같은 운영자의 노드들은 한 메시지에서 독립으로 치지 않는다
 
     def body(self) -> dict:
         b = {
@@ -102,9 +104,25 @@ class Descriptor:
             "link_pk": self.link_pk.hex(), "mlkem_pk": self.mlkem_pk.hex(),
             "published": self.published, "exit_policy": self.exit_policy,
         }
+        if self.family:
+            b["family"] = self.family
         if self.sphinx_epochs:
             b["sphinx_epochs"] = {str(e): pk.hex() for e, pk in sorted(self.sphinx_epochs.items())}
         return b
+
+    def independence_group(self) -> str:
+        """한 메시지의 조각들이 '서로 독립'으로 칠 수 있는 단위. 같은 패밀리(운영자 신고)거나, 같은 공인 IPv4 /16 ·
+        IPv6 /32 대역이면 한 그룹이다 (Tor의 패밀리·/16 규칙). 사설·루프백 주소(테스트망)는 노드마다 따로 본다."""
+        if self.family:
+            return "fam:" + self.family
+        try:
+            ip = ipaddress.ip_address(self.host)
+            if ip.is_global:
+                net = ipaddress.ip_network(f"{ip}/{16 if ip.version == 4 else 32}", strict=False)
+                return "net:" + str(net)
+        except ValueError:
+            pass
+        return "node:" + self.node_id.hex()
 
     def sphinx_key(self, epoch: int | None = None) -> bytes:
         """패킷을 만들 시점의 epoch 키. 로테이션을 하지 않는 노드면 고정 키."""
@@ -121,14 +139,15 @@ class Descriptor:
                    bytes.fromhex(d["identity_pk"]), bytes.fromhex(d["sphinx_pk"]),
                    bytes.fromhex(d["link_pk"]), bytes.fromhex(d["mlkem_pk"]), int(d["published"]),
                    d.get("exit_policy", {}), bytes.fromhex(d.get("sig", "")), -1,
-                   {int(e): bytes.fromhex(pk) for e, pk in d.get("sphinx_epochs", {}).items()})
+                   {int(e): bytes.fromhex(pk) for e, pk in d.get("sphinx_epochs", {}).items()},
+                   str(d.get("family", ""))[:64])
 
     @classmethod
     def create(cls, keys: NodeKeys, role: str, host: str, port: int, exit_policy: dict | None = None,
-               sphinx_epochs: dict | None = None) -> "Descriptor":
+               sphinx_epochs: dict | None = None, family: str = "") -> "Descriptor":
         cur = (sphinx_epochs or {}).get(current_epoch(), keys.sphinx_pk)
         d = cls(keys.node_id, role, host, port, keys.identity_pk, cur, keys.link_pk, keys.mlkem_pk,
-                int(time.time()), exit_policy or {}, sphinx_epochs=dict(sphinx_epochs or {}))
+                int(time.time()), exit_policy or {}, sphinx_epochs=dict(sphinx_epochs or {}), family=family[:64])
         d.sig = C.ed_sign(keys.identity_sk, b"MOSAIC-desc" + canonical(d.body()))
         return d
 
@@ -230,13 +249,39 @@ class ServiceDescriptor:
 
 
 # ---------------------------------------------------------------- 권한 서버
+def _subnet(host: str) -> str | None:
+    """권한 서버 등록 제한용 대역: 공인 IPv4 /24, IPv6 /48. 사설·루프백(테스트망)은 제한하지 않는다."""
+    try:
+        ip = ipaddress.ip_address(host)
+    except ValueError:
+        return None
+    if not ip.is_global:
+        return None
+    return str(ipaddress.ip_network(f"{ip}/{24 if ip.version == 4 else 48}", strict=False))
+
+
 class Authority:
-    def __init__(self, sk: bytes, host: str, port: int):
+    """Sybil 대응: 같은 대역(/24, /48)에서 등록할 수 있는 노드 수를 제한하고, 선택적으로 허가 목록(identity 공개키)만
+    받는다. 이것만으로 Sybil을 막을 수는 없다 (공격자는 여러 대역을 빌릴 수 있다). 운영망에는 운영자 검증과
+    대역폭 측정이 더 필요하다."""
+
+    def __init__(self, sk: bytes, host: str, port: int, max_per_subnet: int = 2,
+                 allowlist: set[bytes] | None = None):
         self.sk, self.pk = sk, C.ed25519.Ed25519PrivateKey.from_private_bytes(sk).public_key().public_bytes_raw()
         self.host, self.port = host, port
         self.descs: dict[bytes, Descriptor] = {}
         self.services: dict[str, ServiceDescriptor] = {}
         self.server: asyncio.base_events.Server | None = None
+        self.max_per_subnet, self.allowlist = max_per_subnet, allowlist
+
+    def admit(self, d: "Descriptor") -> bool:
+        if self.allowlist is not None and d.identity_pk not in self.allowlist:
+            return False
+        net = _subnet(d.host)
+        if net is None or self.max_per_subnet <= 0:
+            return True
+        others = sum(1 for x in self.descs.values() if x.node_id != d.node_id and _subnet(x.host) == net)
+        return others < self.max_per_subnet
 
     async def start(self):
         self.server = await asyncio.start_server(self._handle, self.host, self.port)
@@ -250,7 +295,7 @@ class Authority:
             req = json.loads(line)
             if req.get("op") == "register":
                 d = Descriptor.from_json(req["descriptor"])
-                ok = d.verify() and abs(time.time() - d.published) < 600
+                ok = d.verify() and abs(time.time() - d.published) < 600 and self.admit(d)
                 if ok:
                     old = self.descs.get(d.node_id)
                     if old is None or old.published <= d.published:
@@ -348,6 +393,11 @@ class Consensus:
 
 
 def build_consensus(documents: list[dict], authority_pks: list[bytes], threshold: int) -> Consensus:
+    """권한 서버 문서들을 기술자 단위로 투표해 합의를 만든다.
+
+    - 문서 하나·기술자 하나의 형식 오류가 전체를 멈추지 않는다 (레코드마다 격리, 2차 외부 감사 MOSAIC-05).
+    - 한 권한 서버는 같은 기술자에 한 표만 던진다. 전에는 같은 기술자를 문서에 두 번 넣으면 두 표로 세져서,
+      악성 권한 서버 하나가 혼자 임계값을 넘겨 가짜 노드를 넣을 수 있었다."""
     votes: Counter[str] = Counter()
     seen: dict[str, Descriptor] = {}
     epochs: Counter[int] = Counter()
@@ -355,27 +405,43 @@ def build_consensus(documents: list[dict], authority_pks: list[bytes], threshold
     voted: set[str] = set()
     services: dict[str, ServiceDescriptor] = {}
     for doc in documents:
-        a = doc.get("authority", "")
-        if a not in trusted or a in voted:
-            continue
-        if not C.ed_verify(bytes.fromhex(a), bytes.fromhex(doc.get("sig", "")),
-                           b"MOSAIC-consensus" + canonical(doc["doc"])):
-            log.warning("bad consensus signature from %s", a[:16])
+        try:
+            a = str(doc.get("authority", ""))
+            body = doc["doc"]
+            if a not in trusted or a in voted or not isinstance(body, dict):
+                continue
+            if not C.ed_verify(bytes.fromhex(a), bytes.fromhex(str(doc.get("sig", ""))),
+                               b"MOSAIC-consensus" + canonical(body)):
+                log.warning("bad consensus signature from %s", a[:16])
+                continue
+            epoch = int(body["epoch"])
+            descs, svcs = body.get("descriptors", []), body.get("services", [])
+            if not isinstance(descs, list) or not isinstance(svcs, list):
+                continue
+        except Exception as e:     # noqa: BLE001
+            log.warning("malformed consensus document ignored: %s", e)
             continue
         voted.add(a)
-        epochs[doc["doc"]["epoch"]] += 1
-        for sj in doc["doc"].get("services", []):
+        epochs[epoch] += 1
+        for sj in svcs:
             try:
                 sd = ServiceDescriptor.from_json(sj)
+                if sd.verify() and (sd.address not in services or services[sd.address].published < sd.published):
+                    services[sd.address] = sd
             except Exception:     # noqa: BLE001
                 continue
-            if sd.verify() and (sd.address not in services or services[sd.address].published < sd.published):
-                services[sd.address] = sd
-        for dj in doc["doc"]["descriptors"]:
-            d = Descriptor.from_json(dj)
-            if not d.verify():
+        mine: set[str] = set()      # 이 권한 서버가 이미 표를 던진 기술자
+        for dj in descs:
+            try:
+                d = Descriptor.from_json(dj)
+                if not d.verify():
+                    continue
+                dg = d.digest()
+            except Exception:     # noqa: BLE001
+                continue            # 잘못된 기술자 하나는 건너뛰고 나머지를 계속 처리한다
+            if dg in mine:
                 continue
-            dg = d.digest()
+            mine.add(dg)
             votes[dg] += 1
             seen[dg] = d
     if len(voted) < threshold:

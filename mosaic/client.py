@@ -29,7 +29,7 @@ import collections
 import json
 import logging
 import os
-import random
+from .rand import rng
 import time
 from dataclasses import dataclass
 
@@ -77,15 +77,50 @@ class StreamError(Exception):
     pass
 
 
-def disjoint_paths(consensus: Consensus, n: int, rng=random) -> list[list[Descriptor]]:
-    """n개의 믹스 경로(L1, L2, L3)를 고른다. 계층마다 노드를 비복원 추출하므로, 노드가 충분하면
-    어떤 믹스도 두 경로에 동시에 나타나지 않는다. 부족하면 최대한 고르게 돌려 쓴다."""
-    cols = []
+def _pick_groups(nodes: list[Descriptor], rng) -> list[list[Descriptor]]:
+    groups: dict[str, list[Descriptor]] = {}
+    for d in nodes:
+        groups.setdefault(d.independence_group(), []).append(d)
+    out = list(groups.values())
+    rng.shuffle(out)
+    return out
+
+
+def independent_capacity(consensus: Consensus, finals: list[Descriptor] | None = None) -> int:
+    """한 메시지에 서로 독립인 경로를 몇 개까지 만들 수 있나: 각 믹스 계층(과 출구 목록)의 독립 그룹 수의 최솟값."""
+    caps = [len({d.independence_group() for d in consensus.layer(l)}) for l in range(3)]
+    if finals is not None:
+        caps.append(len({d.independence_group() for d in finals}))
+    return max(1, min(caps))
+
+
+def disjoint_paths(consensus: Consensus, n: int, rng=rng) -> list[list[Descriptor]]:
+    """n개의 믹스 경로(L1, L2, L3)를 고른다.
+    - 계층마다 서로 다른 독립 그룹(운영자 패밀리 / 공인 /16 / 노드)에서 하나씩 뽑는다. 한 운영자가 노드를 여럿
+      돌려도 메시지당 조각을 계층마다 하나 이상 보지 못한다.
+    - 한 경로 안에서도 같은 그룹이 두 번 나오지 않게 한다 (Tor의 패밀리 규칙).
+    호출자는 n을 independent_capacity 이하로 줄여서 부른다. 그래도 부족하면(단일 경로 커버 등) 돌려 쓴다."""
+    paths: list[list[Descriptor]] = [[] for _ in range(n)]
+    used_in_path: list[set[str]] = [set() for _ in range(n)]
     for layer in range(3):
-        nodes = list(consensus.layer(layer))
-        rng.shuffle(nodes)
-        cols.append([nodes[i % len(nodes)] for i in range(n)])
-    return [[cols[l][i] for l in range(3)] for i in range(n)]
+        groups = _pick_groups(list(consensus.layer(layer)), rng)
+        free = list(range(len(groups)))
+        for i in range(n):
+            gi = next((g for g in free if groups[g][0].independence_group() not in used_in_path[i]), None)
+            if gi is None:
+                gi = free[0] if free else i % len(groups)
+            if gi in free:
+                free.remove(gi)
+            d = rng.choice(groups[gi])
+            paths[i].append(d)
+            used_in_path[i].add(d.independence_group())
+    return paths
+
+
+def independent_finals(nodes: list[Descriptor], n: int, rng=rng) -> list[Descriptor]:
+    """조각마다 서로 다른 독립 그룹의 노드(다중 입구의 출구 등)."""
+    groups = _pick_groups(list(nodes), rng)
+    return [rng.choice(groups[i % len(groups)]) for i in range(n)]
 
 
 @dataclass
@@ -124,6 +159,7 @@ class MStream:
     def __init__(self, client: "MosaicClient", dest, sid: bytes, e2e: E.ClientSession | None = None):
         self.c, self.dest, self.sid = client, dest, sid
         self.e2e = e2e
+        self.e2e_pending: list[bytes] = []
         self.overhead = E.OVERHEAD if e2e else 0
         self.cap = dest.cap if isinstance(dest, EndpointDest) else P.FRAG_CAP
         self.up_seq = 0
@@ -242,7 +278,8 @@ class MosaicClient:
         self.endpoints: dict[str, "EndpointDescriptor"] = {}     # 도메인 → 다중 입구 엔드포인트
         self.stats = {"sent_real": 0, "sent_cover": 0, "sent_loop": 0, "loops_back": 0,
                       "recv_real": 0, "recv_dummy": 0, "loop_rtt_ms": 0.0,
-                      "messages_split": 0, "fragments_sent": 0, "messages_reassembled": 0, "streams_opened": 0}
+                      "messages_split": 0, "fragments_sent": 0, "messages_reassembled": 0, "streams_opened": 0,
+                      "paths_clamped": 0}
 
     # 호환용
     @property
@@ -288,7 +325,7 @@ class MosaicClient:
         if self.gateway_ids:
             gws = [g for g in gws if g.node_id in self.gateway_ids] or gws
         # 가드처럼 소수를 오래 유지한다 (많이 쓸수록 IP를 아는 노드가 늘어난다)
-        return random.sample(gws, min(self.profile.gateways, len(gws)))
+        return rng.sample(gws, min(self.profile.gateways, len(gws)))
 
     async def _connect(self, lane: Lane):
         g = lane.gateway
@@ -345,10 +382,10 @@ class MosaicClient:
 
     # ------------------------------------------------------------ 경로
     def _delay(self) -> int:
-        return int(random.expovariate(1 / self.profile.mean_delay_ms)) if self.profile.mean_delay_ms > 0 else 0
+        return int(rng.expovariate(1 / self.profile.mean_delay_ms)) if self.profile.mean_delay_ms > 0 else 0
 
     def _lanes_for(self, n: int) -> list[Lane]:
-        off = random.randrange(len(self.lanes))
+        off = rng.randrange(len(self.lanes))
         return [self.lanes[(off + i) % len(self.lanes)] for i in range(n)]
 
     def _fresh(self, d: Descriptor) -> Descriptor:
@@ -368,19 +405,26 @@ class MosaicClient:
         dest가 출구(Descriptor)면 모든 조각이 그 출구에서 모인다. ServiceDest면 서비스의 intro
         게이트웨이들로 나뉘어 들어가고 서비스 자신이 모은다 (출구 없음)."""
         p = self.profile
-        k = random.randint(*p.split_k)
+        k = rng.randint(*p.split_k)
         cap = dest.cap if isinstance(dest, EndpointDest) else P.FRAG_CAP
-        k = max(k, -(-(len(msg) + P.TAG_LEN) // cap))      # 너무 크면 k를 키운다
-        n = min(P.MAX_N, k + random.randint(*p.split_extra))
+        need = -(-(len(msg) + P.TAG_LEN) // cap)           # 크기상 필요한 최소 k
+        k = max(k, need)
+        n = min(P.MAX_N, k + rng.randint(*p.split_extra))
+        # 경로 독립성: 독립 그룹이 n보다 적으면 노드를 재사용하지 않고 n을 줄인다 (2차 외부 감사).
+        # 가능하면 여유 조각 하나(n-k ≥ 1)는 남긴다.
+        avail = independent_capacity(self.consensus,
+                                     self.consensus.by_role("exit") if isinstance(dest, EndpointDest) else None)
+        if n > avail:
+            self.stats["paths_clamped"] += 1
+            n = max(avail, need)
+            k = max(need, min(k, n - 1)) if n > 1 else 1
         frags = P.split(msg, k, n, cap=cap)
         paths = disjoint_paths(self.consensus, n)
         lanes = self._lanes_for(n)
         finals: list[bytes] = []
         if isinstance(dest, EndpointDest):
             # 오른쪽 꼭짓점을 출구가 아니라 서버로: 조각마다 서로 다른 출구와 서로 다른 입구 포트
-            exits = self.consensus.by_role("exit")
-            random.shuffle(exits)
-            ex_for = [exits[i % len(exits)] for i in range(n)]
+            ex_for = independent_finals(self.consensus.by_role("exit"), n)
         for i, (frag, mixes, lane) in enumerate(zip(frags, paths, lanes)):
             if isinstance(dest, EndpointDest):
                 from .endpoint import entry_header
@@ -413,7 +457,7 @@ class MosaicClient:
 
     def _make_surb_set(self, stream: MStream, epoch: int | None = None) -> list[S.SURB]:
         """응답 하나용 SURB n개. 경로가 서로 겹치지 않고 게이트웨이도 나눠 쓴다 (응답 마름모)."""
-        n = self.profile.reply_n
+        n = min(self.profile.reply_n, independent_capacity(self.consensus))
         epoch = self.surb_epoch() if epoch is None else epoch
         out = []
         for mixes, lane in zip(disjoint_paths(self.consensus, n), self._lanes_for(n)):
@@ -437,7 +481,7 @@ class MosaicClient:
 
     async def _payload_loop(self, lane: Lane):
         while True:
-            await asyncio.sleep(random.expovariate(self.profile.rate_payload))
+            await asyncio.sleep(rng.expovariate(self.profile.rate_payload))
             try:
                 ftype, pkt = lane.queue.get_nowait()
                 self.stats["sent_real"] += 1
@@ -452,11 +496,11 @@ class MosaicClient:
             if rate <= 0:
                 await asyncio.sleep(1)
                 continue
-            await asyncio.sleep(random.expovariate(rate))
+            await asyncio.sleep(rng.expovariate(rate))
             await fn(lane)
 
     async def _send_drop(self, lane: Lane):
-        x = random.choice(self.consensus.by_role("exit"))
+        x = rng.choice(self.consensus.by_role("exit"))
         body = K.Cell(K.C_DROP, os.urandom(16), 0, b"").pack()
         self.stats["sent_cover"] += 1
         await self._transmit(lane, self._forward_packet(
@@ -507,13 +551,31 @@ class MosaicClient:
         msg = self.reasm.add(frag)
         if msg is None:
             return
+        self.stats["messages_reassembled"] += 1
+        self._deliver_msg(stream, msg)
+
+    def _deliver_msg(self, stream: MStream, msg: bytes):
         try:
             if stream.e2e is not None:
-                msg = stream.e2e.open(msg)
+                was = stream.e2e.ratcheted
+                try:
+                    msg = stream.e2e.open(msg)
+                except E.E2EPending:
+                    # 래칫 응답보다 먼저 온 DOWN2 (Poisson 재정렬). 래칫 뒤에 다시 연다. 상한을 둔다.
+                    if len(stream.e2e_pending) < 64:
+                        stream.e2e_pending.append(msg)
+                    return
+                if not was and stream.e2e.ratcheted:
+                    pending, stream.e2e_pending = stream.e2e_pending, []
+                    cell = K.Cell.unpack(msg)
+                    if cell.session == stream.sid:
+                        stream._on_cell(cell)
+                    for m in pending:
+                        self._deliver_msg(stream, m)
+                    return
             cell = K.Cell.unpack(msg)
         except (ValueError, E.E2EError):
             return
-        self.stats["messages_reassembled"] += 1
         if cell.session == stream.sid:
             stream._on_cell(cell)
 
@@ -547,7 +609,7 @@ class MosaicClient:
         exits = self.consensus.by_role("exit")
         d = self.exit_for.get(isolation)
         if d is None or d not in exits:
-            d = self.exit_for[isolation] = random.choice(exits)
+            d = self.exit_for[isolation] = rng.choice(exits)
         return d
 
     def set_profile(self, name: str) -> None:

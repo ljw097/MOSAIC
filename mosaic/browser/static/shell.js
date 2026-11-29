@@ -558,6 +558,7 @@
       ["row.profile", T("lvl." + s.profile)], ["row.gateways", s.gateways.join(", ")], ["row.split_fwd", s.split_forward],
       ["row.split_reply", s.split_reply], ["row.nodes", s.nodes], ["row.streams", s.open_streams],
       ["row.endpoints", s.endpoints.length], ["row.dummies", s.stats.recv_dummy.toLocaleString()],
+      ["row.clamped", (s.stats.paths_clamped || 0).toLocaleString()],
     ];
     $("rows").innerHTML = rows.map(([k, v]) => `<dt>${esc(T(k))}</dt><dd>${esc(v)}</dd>`).join("");
   }

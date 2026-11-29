@@ -132,7 +132,7 @@ def test_mosaic_service_without_exit(monkeypatch):
             if f and (m := r.add(f)) is not None:
                 recovered.append(m)
         assert recovered, "게이트웨이가 정방향 조각을 모아 복원하는 데까지는 성공해야 한다"
-        assert all(m[0] in (E.T_INIT, E.T_UP) and SECRET not in m for m in recovered)
+        assert all(m[0] in (E.T_INIT, E.T_UP, E.T_UP2) and SECRET not in m for m in recovered)
 
     asyncio.run(run())
 

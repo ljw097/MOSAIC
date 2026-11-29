@@ -25,7 +25,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
-import random
+from .rand import rng
 import struct
 import time
 from dataclasses import dataclass
@@ -248,4 +248,4 @@ class EndpointHost(E2EReceiver):
             await links[self._rr].send(W.F_FORWARD, first_hop + packet)
         except Exception:      # noqa: BLE001
             links[self._rr].close()
-            await random.choice(links).send(W.F_FORWARD, first_hop + packet)
+            await rng.choice(links).send(W.F_FORWARD, first_hop + packet)
