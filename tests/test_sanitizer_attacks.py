@@ -88,3 +88,18 @@ def test_blocked_counters():
 def test_internal_svg_references_kept():
     out = sanitize_html('<svg><use href="#icon"/><rect fill="url(#g)"/></svg>', "https://s.example/", Rewriter("/T", "s"), "")
     assert 'href="#icon"' in out and "url(#g)" in out
+
+
+def test_css_eof_terminated_import_and_url_are_neutralized():
+    """CSS에서는 EOF로 끝나는 문자열과 닫히지 않은 url(...)도 유효하다. 짝을 요구하는 정규식만으로는 빠져나가므로,
+    재작성되지 않은 @import·url( 는 기본 거부로 무력화한다 (Rust 정화기 퍼징에서 발견)."""
+    from mosaic.browser.sanitizer import Rewriter, rewrite_css
+    rw = Rewriter("/T", "ex.com")
+    for css in ["@import 'https://evil.example/x", "@import url(https://evil.example/u.css",
+                "b{background:url(https://evil.example/y", "a{background:u\\72l(https://evil.example/z)}",
+                "@\\69mport 'https://evil.example/e.css';"]:
+        out = rewrite_css(css, "https://ex.com/", rw)
+        live = re.findall(r"(?i)(?<![\w-])(?:@import\s*(?:url\()?|url\()\s*['\"]?([^'\")\s]*)", out)
+        assert all(u.startswith("/T/") for u in live), out
+    doc = sanitize_html("<style>@import 'https://evil.example/x", "https://ex.com/", rw, "")
+    assert "@import 'https" not in doc

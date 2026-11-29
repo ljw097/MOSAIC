@@ -145,7 +145,10 @@ class Descriptor:
     @classmethod
     def create(cls, keys: NodeKeys, role: str, host: str, port: int, exit_policy: dict | None = None,
                sphinx_epochs: dict | None = None, family: str = "") -> "Descriptor":
-        cur = (sphinx_epochs or {}).get(current_epoch(), keys.sphinx_pk)
+        from .sphinx import BUNDLE_LEN
+        # 실제 노드는 epoch 키 묶음(X25519 ‖ ML-KEM)을 게시한다. 묶음이 없을 때(테스트용 기술자)의 대체값.
+        fallback = (keys.sphinx_pk + keys.mlkem_pk)[:BUNDLE_LEN]
+        cur = (sphinx_epochs or {}).get(current_epoch(), fallback)
         d = cls(keys.node_id, role, host, port, keys.identity_pk, cur, keys.link_pk, keys.mlkem_pk,
                 int(time.time()), exit_policy or {}, sphinx_epochs=dict(sphinx_epochs or {}), family=family[:64])
         d.sig = C.ed_sign(keys.identity_sk, b"MOSAIC-desc" + canonical(d.body()))
@@ -156,9 +159,10 @@ class Descriptor:
             return False
         if self.node_id != C.h(b"node-id", self.identity_pk, n=16):
             return False
-        if len(self.sphinx_pk) != 32 or len(self.link_pk) != 32 or len(self.mlkem_pk) != C.MLKEM_PK_LEN:
+        from .sphinx import BUNDLE_LEN
+        if len(self.sphinx_pk) != BUNDLE_LEN or len(self.link_pk) != 32 or len(self.mlkem_pk) != C.MLKEM_PK_LEN:
             return False
-        if len(self.sphinx_epochs) > 4 or any(len(pk) != 32 for pk in self.sphinx_epochs.values()):
+        if len(self.sphinx_epochs) > 4 or any(len(pk) != BUNDLE_LEN for pk in self.sphinx_epochs.values()):
             return False
         return C.ed_verify(self.identity_pk, self.sig, b"MOSAIC-desc" + canonical(self.body()))
 

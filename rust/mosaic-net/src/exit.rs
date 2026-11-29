@@ -1,0 +1,503 @@
+//! 출구 서비스(일반 인터넷) / 백엔드 세션(.mosaic 서비스·엔드포인트). `mosaic/exit.py`와 같은 셀 프로토콜.
+
+use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::net::SocketAddr;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use mosaic_core::cells::{self as K, Cell};
+use mosaic_core::directory::is_global;
+use mosaic_core::sphinx::{self as S, Surb};
+use mosaic_core::split::{self as P, Reassembler};
+use mosaic_core::wire as W;
+use serde_json::Value;
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+use tokio::net::tcp::OwnedWriteHalf;
+use tokio::net::TcpStream;
+use tokio::sync::{mpsc, Notify};
+use tokio::time::{sleep, timeout};
+
+use crate::e2e_rx::E2eReceiver;
+use crate::link::{self, LinkTx};
+use crate::{current_epoch, NetError};
+
+/// (호스트, 포트, 링크 지문)
+type EndpointKey = (String, u16, Vec<u8>);
+
+pub const SESSION_IDLE: Duration = Duration::from_secs(300);
+pub const MAX_UP_BUFFER: usize = 512;
+pub const MAX_SESSIONS: usize = 10_000;
+pub const BLOCKED_PORTS: [u16; 3] = [25, 465, 587];
+
+pub type PacketSink = mpsc::Sender<([u8; 16], Vec<u8>)>;
+
+pub enum Mode {
+    /// 일반 인터넷 출구. upstream: 테스트 환경용 HTTP CONNECT 프록시.
+    Exit { allow_private: bool, upstream: Option<(String, u16)> },
+    /// .mosaic 서비스·엔드포인트: 요청된 host와 무관하게 로컬 백엔드로만 연결 (가상 포트별 매핑).
+    Backend { default: Option<(String, u16)>, port_map: HashMap<u16, (String, u16)> },
+}
+
+struct SessionState {
+    surb_sets: VecDeque<(u32, Vec<Surb>)>,
+    reply_k: usize,
+    next_up: u32,
+    pending: BTreeMap<u32, Cell>,
+    next_down: u32,
+    writer: Option<OwnedWriteHalf>,
+    connecting: bool,
+    pending_data: Vec<u8>,
+    close_after_connect: bool,
+    last: Instant,
+    closed: bool,
+}
+
+struct Session {
+    sid: [u8; 16],
+    st: tokio::sync::Mutex<SessionState>,
+    surb_notify: Notify,
+}
+
+pub struct ExitService {
+    mode: Mode,
+    sink: PacketSink,
+    /// 응답 셀을 E2E로 감싸는 수신기 (Backend 모드).
+    pub e2e: Option<Arc<Mutex<E2eReceiver>>>,
+    sessions: Mutex<HashMap<[u8; 16], Arc<Session>>>,
+    closed_ids: Mutex<HashMap<[u8; 16], Instant>>,
+    reasm: Mutex<Reassembler>,
+    endpoint_links: tokio::sync::Mutex<HashMap<EndpointKey, Arc<LinkTx>>>,
+    pub fragments_seen: std::sync::atomic::AtomicU64,
+    pub endpoint_relayed: std::sync::atomic::AtomicU64,
+}
+
+impl ExitService {
+    /// e2e: Backend 모드(.mosaic 서비스·엔드포인트)에서 응답 셀을 E2E로 감쌀 수신기.
+    pub fn new(mode: Mode, sink: PacketSink, e2e: Option<Arc<Mutex<E2eReceiver>>>) -> Arc<Self> {
+        let me = Arc::new(Self {
+            mode,
+            sink,
+            e2e,
+            sessions: Mutex::new(HashMap::new()),
+            closed_ids: Mutex::new(HashMap::new()),
+            reasm: Mutex::new(Reassembler::default()),
+            endpoint_links: tokio::sync::Mutex::new(HashMap::new()),
+            fragments_seen: 0.into(),
+            endpoint_relayed: 0.into(),
+        });
+        let weak = Arc::downgrade(&me);
+        tokio::spawn(async move {
+            loop {
+                sleep(Duration::from_secs(30)).await;
+                let Some(me) = weak.upgrade() else { break };
+                me.gc();
+            }
+        });
+        me
+    }
+
+    pub fn policy(&self) -> Value {
+        match &self.mode {
+            Mode::Exit { allow_private, .. } => serde_json::json!({"reject_private": !allow_private, "reject_ports": BLOCKED_PORTS}),
+            Mode::Backend { .. } => serde_json::json!({}),
+        }
+    }
+
+    pub fn session_count(&self) -> usize {
+        self.sessions.lock().map(|s| s.len()).unwrap_or(0)
+    }
+
+    fn gc(&self) {
+        let now = Instant::now();
+        if let Ok(mut c) = self.closed_ids.lock() {
+            c.retain(|_, t| now.duration_since(*t) < Duration::from_secs(3600));
+        }
+        if let Ok(mut r) = self.reasm.lock() {
+            r.gc(false);
+        }
+        let idle: Vec<Arc<Session>> = self
+            .sessions
+            .lock()
+            .map(|s| s.values().cloned().collect())
+            .unwrap_or_default();
+        for s in idle {
+            if let Ok(st) = s.st.try_lock() {
+                if st.last.elapsed() > SESSION_IDLE {
+                    drop(st);
+                    self.teardown(&s.sid);
+                }
+            }
+        }
+    }
+
+    // ------------------------------------------------------------ 상향
+    pub fn on_payload(self: &Arc<Self>, payload: &[u8]) {
+        let Ok(body) = S::check_integrity(payload) else { return };
+        let Some(frag) = P::parse(body) else { return }; // 분할되지 않은 페이로드 = 드롭 커버
+        self.fragments_seen.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let msg = match self.reasm.lock() {
+            Ok(mut r) => r.add(frag),
+            Err(_) => None,
+        };
+        if let Some(msg) = msg {
+            if let Ok(cell) = Cell::unpack(&msg) {
+                self.on_cell(cell);
+            }
+        }
+    }
+
+    pub fn on_cell(self: &Arc<Self>, cell: Cell) {
+        if cell.kind == K::C_DROP {
+            return;
+        }
+        if self.closed_ids.lock().map(|c| c.contains_key(&cell.session)).unwrap_or(true) {
+            return;
+        }
+        let sess = {
+            let Ok(mut map) = self.sessions.lock() else { return };
+            if let Some(s) = map.get(&cell.session) {
+                s.clone()
+            } else {
+                if map.len() >= MAX_SESSIONS {
+                    return;
+                }
+                let s = Arc::new(Session {
+                    sid: cell.session,
+                    st: tokio::sync::Mutex::new(SessionState {
+                        surb_sets: VecDeque::new(),
+                        reply_k: 2,
+                        next_up: 0,
+                        pending: BTreeMap::new(),
+                        next_down: 0,
+                        writer: None,
+                        connecting: false,
+                        pending_data: vec![],
+                        close_after_connect: false,
+                        last: Instant::now(),
+                        closed: false,
+                    }),
+                    surb_notify: Notify::new(),
+                });
+                map.insert(cell.session, s.clone());
+                s
+            }
+        };
+        let me = self.clone();
+        tokio::spawn(async move { me.ingest(sess, cell).await });
+    }
+
+    async fn ingest(self: Arc<Self>, s: Arc<Session>, cell: Cell) {
+        let mut ready = vec![];
+        {
+            let mut st = s.st.lock().await;
+            st.last = Instant::now();
+            if cell.seq < st.next_up || st.pending.len() > MAX_UP_BUFFER {
+                return;
+            }
+            st.pending.insert(cell.seq, cell);
+            while let Some(c) = { let n = st.next_up; st.pending.remove(&n) } {
+                st.next_up += 1;
+                ready.push(c);
+            }
+        }
+        for c in ready {
+            self.handle(&s, c).await;
+        }
+    }
+
+    async fn handle(self: &Arc<Self>, s: &Arc<Session>, c: Cell) {
+        let mut st = s.st.lock().await;
+        match c.kind {
+            K::C_SURBS => {
+                if let Ok((sets, epoch)) = K::unpack_surb_sets(&c.data) {
+                    st.surb_sets.extend(sets.into_iter().map(|x| (epoch, x)));
+                    s.surb_notify.notify_waiters();
+                }
+            }
+            K::C_OPEN => {
+                if st.writer.is_none() && !st.connecting {
+                    st.connecting = true;
+                    let me = self.clone();
+                    let s2 = s.clone();
+                    tokio::spawn(async move { me.open(s2, c.data).await });
+                }
+            }
+            K::C_DATA => {
+                if let Some(w) = st.writer.as_mut() {
+                    let _ = w.write_all(&c.data).await;
+                } else if st.pending_data.len() < 1 << 20 {
+                    st.pending_data.extend_from_slice(&c.data);
+                }
+            }
+            K::C_CLOSE => {
+                if let Some(w) = st.writer.as_mut() {
+                    let _ = w.shutdown().await;
+                } else {
+                    st.close_after_connect = true;
+                }
+            }
+            _ => {}
+        }
+    }
+
+    async fn connect_target(&self, host: &str, port: u16) -> Result<TcpStream, NetError> {
+        match &self.mode {
+            Mode::Backend { default, port_map } => {
+                let (h, p) = port_map.get(&port).or(default.as_ref()).ok_or(NetError::Proto("no backend for port"))?;
+                Ok(timeout(Duration::from_secs(20), TcpStream::connect((h.as_str(), *p))).await.map_err(|_| NetError::Timeout)??)
+            }
+            Mode::Exit { allow_private, upstream } => {
+                if BLOCKED_PORTS.contains(&port) || port == 0 {
+                    return Err(NetError::Proto("exit policy rejects port"));
+                }
+                let loopback = host == "127.0.0.1" || host == "::1" || host == "localhost";
+                if let (Some((ph, pp)), false) = (upstream, *allow_private && loopback) {
+                    return via_proxy(ph, *pp, host, port).await;
+                }
+                let addrs: Vec<SocketAddr> = tokio::net::lookup_host((host, port)).await?.collect();
+                let addr = *addrs.first().ok_or(NetError::Proto("no address"))?;
+                if !*allow_private && !is_global(&addr.ip()) {
+                    return Err(NetError::Proto("exit policy rejects destination"));
+                }
+                // 해석한 주소로 바로 연결 (DNS 재바인딩 TOCTOU 없음)
+                Ok(timeout(Duration::from_secs(20), TcpStream::connect(addr)).await.map_err(|_| NetError::Timeout)??)
+            }
+        }
+    }
+
+    async fn open(self: Arc<Self>, s: Arc<Session>, data: Vec<u8>) {
+        let req: Value = serde_json::from_slice(&data).unwrap_or(Value::Null);
+        let host = req.get("host").and_then(Value::as_str).unwrap_or_default().to_string();
+        let port = req.get("port").and_then(Value::as_u64).and_then(|p| u16::try_from(p).ok()).unwrap_or(0);
+        {
+            let mut st = s.st.lock().await;
+            st.reply_k = req.get("reply_k").and_then(Value::as_u64).map_or(2, |k| (k as usize).clamp(1, P::MAX_N));
+        }
+        match self.connect_target(&host, port).await {
+            Ok(stream) => {
+                let (r, w) = stream.into_split();
+                let (pending, close) = {
+                    let mut st = s.st.lock().await;
+                    st.writer = Some(w);
+                    (std::mem::take(&mut st.pending_data), st.close_after_connect)
+                };
+                {
+                    let mut st = s.st.lock().await;
+                    if let Some(w) = st.writer.as_mut() {
+                        if !pending.is_empty() {
+                            let _ = w.write_all(&pending).await;
+                        }
+                        if close {
+                            let _ = w.shutdown().await;
+                        }
+                    }
+                }
+                self.reply(&s, K::D_CONNECTED, vec![]).await;
+                let me = self.clone();
+                tokio::spawn(async move { me.pump(s, r).await });
+            }
+            Err(e) => {
+                let msg = e.to_string();
+                self.reply(&s, K::D_ERROR, msg.as_bytes()[..msg.len().min(200)].to_vec()).await;
+                self.teardown(&s.sid);
+            }
+        }
+    }
+
+    fn fresh_sets(st: &mut SessionState) -> usize {
+        let cur = current_epoch() as u32;
+        while st.surb_sets.front().is_some_and(|(e, _)| *e < cur) {
+            st.surb_sets.pop_front();
+        }
+        st.surb_sets.len()
+    }
+
+    async fn pump(self: Arc<Self>, s: Arc<Session>, mut r: tokio::net::tcp::OwnedReadHalf) {
+        let overhead = if self.e2e.is_some() { mosaic_core::e2e::OVERHEAD } else { 0 };
+        loop {
+            let k_eff = loop {
+                let notified = s.surb_notify.notified();
+                {
+                    let mut st = s.st.lock().await;
+                    if Self::fresh_sets(&mut st) > 1 {
+                        let size = st.surb_sets.front().map_or(1, |x| x.1.len());
+                        break st.reply_k.min(size).max(1);
+                    }
+                }
+                if timeout(SESSION_IDLE, notified).await.is_err() {
+                    self.reply(&s, K::D_CLOSE, vec![]).await;
+                    self.teardown(&s.sid);
+                    return;
+                }
+            };
+            let mut buf = vec![0u8; K::data_max(k_eff, P::FRAG_CAP) - overhead];
+            match r.read(&mut buf).await {
+                Ok(0) | Err(_) => break,
+                Ok(n) => {
+                    buf.truncate(n);
+                    s.st.lock().await.last = Instant::now();
+                    self.reply(&s, K::D_DATA, buf).await;
+                }
+            }
+        }
+        self.reply(&s, K::D_CLOSE, vec![]).await;
+        self.teardown(&s.sid);
+    }
+
+    async fn reply(&self, s: &Arc<Session>, kind: u8, data: Vec<u8>) {
+        let deadline = Instant::now() + Duration::from_secs(30);
+        let (set, seq, reply_k) = loop {
+            let notified = s.surb_notify.notified();
+            {
+                let mut st = s.st.lock().await;
+                if Self::fresh_sets(&mut st) > 0 {
+                    let set = st.surb_sets.pop_front().map(|x| x.1).unwrap_or_default();
+                    let seq = st.next_down;
+                    st.next_down += 1;
+                    break (set, seq, st.reply_k);
+                }
+            }
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() || timeout(left, notified).await.is_err() {
+                return;
+            }
+        };
+        let mut msg = Cell { kind, session: s.sid, seq, data }.pack();
+        if let Some(rx) = &self.e2e {
+            match rx.lock().ok().and_then(|mut r| r.wrap(&s.sid, &msg)) {
+                Some(m) => msg = m,
+                None => return,
+            }
+        }
+        let k = reply_k.min(set.len()).max(1);
+        let Ok(frags) = P::split(&msg, k, set.len(), P::FRAG_CAP) else { return };
+        for (f, surb) in frags.iter().zip(set.iter()) {
+            if let Ok((first, pkt)) = S::use_surb(surb, &f.pack()) {
+                let _ = self.sink.send((first, pkt)).await;
+            }
+        }
+    }
+
+    fn teardown(&self, sid: &[u8; 16]) {
+        let s = self.sessions.lock().ok().and_then(|mut m| m.remove(sid));
+        if let Ok(mut c) = self.closed_ids.lock() {
+            c.insert(*sid, Instant::now());
+        }
+        if let Some(s) = s {
+            tokio::spawn(async move {
+                let mut st = s.st.lock().await;
+                st.closed = true;
+                if let Some(mut w) = st.writer.take() {
+                    let _ = w.shutdown().await;
+                }
+            });
+        }
+    }
+
+    pub fn has_session(&self, sid: &[u8; 16]) -> bool {
+        self.sessions.lock().map(|m| m.contains_key(sid)).unwrap_or(false)
+    }
+
+    // ------------------------------------------------------------ 다중 입구 엔드포인트로 조각 중계
+    pub fn on_endpoint_payload(self: &Arc<Self>, payload: &[u8]) {
+        let Ok(body) = S::check_integrity(payload) else { return };
+        let Some((host, port, fp, frag)) = parse_entry(body) else { return };
+        let me = self.clone();
+        tokio::spawn(async move { me.to_endpoint(host, port, fp, frag).await });
+    }
+
+    async fn to_endpoint(self: Arc<Self>, host: String, port: u16, fp: Vec<u8>, frag: Vec<u8>) {
+        let key = (host.clone(), port, fp.clone());
+        let link = {
+            let mut map = self.endpoint_links.lock().await;
+            match map.get(&key).filter(|l| !l.is_closed()) {
+                Some(l) => Some(l.clone()),
+                None => {
+                    let res = async {
+                        let stream = self.connect_target(&host, port).await?;
+                        link::connect_pinned(stream, &fp).await
+                    }
+                    .await;
+                    match res {
+                        Ok((tx, mut rx)) => {
+                            map.insert(key, tx.clone());
+                            let sink = self.sink.clone();
+                            let tx2 = tx.clone();
+                            tokio::spawn(async move {
+                                while let Ok((t, body)) = rx.recv().await {
+                                    if t == W::F_FORWARD && body.len() >= 16 + S::PACKET_LEN {
+                                        let mut first = [0u8; 16];
+                                        first.copy_from_slice(&body[..16]);
+                                        let _ = sink.send((first, body[16..16 + S::PACKET_LEN].to_vec())).await;
+                                    }
+                                }
+                                tx2.mark_closed();
+                            });
+                            Some(tx)
+                        }
+                        Err(e) => {
+                            tracing::info!("endpoint {host}:{port} unreachable: {e}");
+                            None
+                        }
+                    }
+                }
+            }
+        };
+        if let Some(l) = link {
+            if l.send(W::F_ENDPOINT_FRAG, &frag).await.is_ok() {
+                self.endpoint_relayed.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            }
+        }
+    }
+}
+
+/// 입구 헤더: 0xED ‖ port(2) ‖ hlen(1) ‖ host ‖ link_fp(32) ‖ fragment
+pub fn parse_entry(body: &[u8]) -> Option<(String, u16, Vec<u8>, Vec<u8>)> {
+    if body.len() < 4 || body[0] != 0xED {
+        return None;
+    }
+    let port = u16::from_be_bytes([body[1], body[2]]);
+    let hl = body[3] as usize;
+    let off = 4 + hl;
+    if body.len() < off + 32 {
+        return None;
+    }
+    let host = String::from_utf8(body[4..off].to_vec()).ok()?;
+    let fp = body[off..off + 32].to_vec();
+    let rest = &body[off + 32..];
+    let f = P::parse(rest)?;
+    let flen = P::FRAG_HDR_LEN + f.piece.len();
+    Some((host, port, fp, rest[..flen].to_vec()))
+}
+
+pub fn entry_header(host: &str, port: u16, fp: &[u8]) -> Vec<u8> {
+    let mut v = vec![0xED];
+    v.extend_from_slice(&port.to_be_bytes());
+    v.push(host.len() as u8);
+    v.extend_from_slice(host.as_bytes());
+    v.extend_from_slice(fp);
+    v
+}
+
+pub fn piece_cap(host: &str) -> usize {
+    P::FRAG_CAP.saturating_sub(4 + host.len() + 32)
+}
+
+async fn via_proxy(ph: &str, pp: u16, host: &str, port: u16) -> Result<TcpStream, NetError> {
+    let mut s = timeout(Duration::from_secs(20), TcpStream::connect((ph, pp))).await.map_err(|_| NetError::Timeout)??;
+    s.write_all(format!("CONNECT {host}:{port} HTTP/1.1\r\nHost: {host}:{port}\r\n\r\n").as_bytes()).await?;
+    let mut r = BufReader::new(&mut s);
+    let mut status = String::new();
+    r.read_line(&mut status).await?;
+    if !status.contains(" 200") {
+        return Err(NetError::Other(format!("upstream proxy: {}", status.trim())));
+    }
+    loop {
+        let mut l = String::new();
+        if r.read_line(&mut l).await? == 0 || l == "\r\n" || l == "\n" {
+            break;
+        }
+    }
+    Ok(s)
+}
+

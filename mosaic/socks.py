@@ -100,3 +100,9 @@ class SocksServer:
                 break
             w.write(data)
             await w.drain()
+        # 원격이 닫혔음을 로컬 앱에 알린다 (반쯤 닫기). 그러지 않으면 EOF까지 읽는 앱은 영원히 기다린다.
+        try:
+            if w.can_write_eof():
+                w.write_eof()
+        except (OSError, RuntimeError):
+            pass

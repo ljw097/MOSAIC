@@ -7,8 +7,8 @@ from mosaic import sphinx as S
 
 
 def _path(n):
-    keys = [C.x25519_keygen() for _ in range(n)]
-    hops = [S.Hop(os.urandom(16), pk) for _, pk in keys]
+    keys = [S.keygen() for _ in range(n)]
+    hops = [S.Hop(os.urandom(16), k.pub) for k in keys]
     routes = [S.Routing(S.RELAY, 10 * i, hops[i + 1].node_id, b"") for i in range(n - 1)]
     routes.append(S.Routing(S.DELIVER_EXIT, 0, b"\x07" * 16, b"final"))
     return keys, hops, routes
@@ -19,7 +19,7 @@ def test_forward_all_lengths(n):
     keys, hops, routes = _path(n)
     pkt, _ = S.create_packet(hops, routes, b"secret message")
     seen = [pkt]
-    for i, (sk, _) in enumerate(keys):
+    for i, sk in enumerate(keys):
         assert len(pkt) == S.PACKET_LEN
         p = S.process_packet(sk, pkt)
         assert p.routing.flag == routes[i].flag
@@ -41,7 +41,7 @@ def test_surb_roundtrip():
     surb = S.SURB.unpack(surb.pack())
     first, pkt = S.use_surb(surb, b"anonymous reply")
     assert first == hops[0].node_id
-    for k, _ in keys:
+    for k in keys:
         p = S.process_packet(k, pkt)
         pkt = p.packet or pkt
     assert S.open_surb_reply(sk, p.payload).rstrip(b"\0") == b"anonymous reply"
@@ -53,7 +53,7 @@ def test_header_tamper_detected():
     bad = bytearray(pkt)
     bad[100] ^= 1
     with pytest.raises(S.SphinxError):
-        S.process_packet(keys[0][0], bytes(bad))
+        S.process_packet(keys[0], bytes(bad))
 
 
 def test_payload_tagging_detected():
@@ -62,7 +62,7 @@ def test_payload_tagging_detected():
     bad = bytearray(pkt)
     bad[S.HEADER_LEN + 500] ^= 1       # 페이로드 한 비트 변조
     pkt = bytes(bad)
-    for k, _ in keys:
+    for k in keys:
         p = S.process_packet(k, pkt)
         pkt = p.packet or pkt
     with pytest.raises(S.SphinxError):
@@ -73,7 +73,7 @@ def test_wrong_key_rejected():
     keys, hops, routes = _path(2)
     pkt, _ = S.create_packet(hops, routes, b"x")
     with pytest.raises(S.SphinxError):
-        S.process_packet(C.x25519_keygen()[0], pkt)
+        S.process_packet(S.keygen(), pkt)
 
 
 def test_lioness_roundtrip():

@@ -20,12 +20,12 @@ from collections import deque
 
 from . import sphinx as S
 from . import wire as W
-from . import crypto as C
 from . import directory as D
 from .directory import Consensus, Descriptor, NodeKeys, fetch_consensus, register
 
 log = logging.getLogger("mosaic.node")
 MAX_DELAY_MS = 30_000
+GATEWAY_MEAN_DELAY = 0.02       # 게이트웨이가 클라이언트 패킷을 첫 믹스로 넘기기 전 평균 지연(초, 지수분포)
 MAILBOX_LIMIT = 4096
 MAILBOX_TTL = 600
 MAX_MAILBOXES = 100_000
@@ -78,6 +78,10 @@ class LinkPool:
                 return link
             d = self.node.consensus.nodes.get(node_id) if self.node.consensus else None
             if d is None:
+                # 내 합의가 상대 노드 등록 전에 받은 부분본일 수 있다 → 즉시 다시 받아 한 번 더 찾는다 (속도 제한)
+                await self.node.refresh_if_stale()
+                d = self.node.consensus.nodes.get(node_id) if self.node.consensus else None
+            if d is None:
                 return None
             try:
                 link = await W.connect(d.host, d.port, d.link_pk, d.mlkem_pk)
@@ -91,12 +95,13 @@ class LinkPool:
         for _ in range(2):
             link = await self.get(node_id)
             if link is None:
-                return False
+                break
             try:
                 await link.send(W.F_PACKET, packet)
                 return True
             except Exception:          # noqa: BLE001
                 link.close()
+        self.node.stats["send_failed"] += 1
         return False
 
 
@@ -124,7 +129,7 @@ class Mailbox:
 class Node:
     def __init__(self, keys: NodeKeys, role: str, host: str, port: int,
                  authorities: list[tuple[str, int, bytes]], threshold: int,
-                 loop_rate: float = 1.0, downstream_rate: float = 100.0, exit_service=None,
+                 loop_rate: float = 1.0, downstream_rate: float = 30.0, exit_service=None,
                  public_host: str | None = None, name: str | None = None, family: str = ""):
         self.keys, self.role, self.host, self.port = keys, role, host, port
         self.public_host = public_host or host
@@ -139,6 +144,8 @@ class Node:
         self.replays: dict[int, ReplayCache] = {}
         self.rotate()
         self.pool = LinkPool(self)
+        self._last_stale_refresh = 0.0
+        self._stale_lock = asyncio.Lock()
         self.mailboxes: dict[bytes, Mailbox] = {}
         self.exit_service = exit_service
         if exit_service is not None:
@@ -146,7 +153,7 @@ class Node:
         self.tasks: list[asyncio.Task] = []
         self.server = None
         self.stats = {"in": 0, "relayed": 0, "delivered": 0, "dropped": 0, "replays": 0, "loops_sent": 0,
-                      "undecryptable": 0, "loops_absorbed": 0, "replay_cache_full": 0}
+                      "undecryptable": 0, "loops_absorbed": 0, "replay_cache_full": 0, "send_failed": 0}
 
     # ------------------------------------------------------------ 수명주기
     def rotate(self) -> bool:
@@ -155,7 +162,8 @@ class Node:
         changed = False
         for x in (e, e + 1):
             if x not in self.epoch_keys:
-                self.epoch_keys[x] = C.x25519_keygen()
+                k = S.keygen()                   # X25519 + ML-KEM-768 (패킷 포맷 v2)
+                self.epoch_keys[x] = (k, k.pub)
                 self.replays[x] = ReplayCache()
                 changed = True
         for x in [x for x in self.epoch_keys if x < e - 1]:
@@ -194,10 +202,29 @@ class Node:
         except Exception as e:      # noqa: BLE001
             log.warning("%s: consensus fetch failed: %s", self.name, e)
 
+    async def refresh_if_stale(self):
+        """알 수 없는 다음 홉을 만났을 때. 2초에 한 번까지만 합의를 다시 받는다."""
+        async with self._stale_lock:
+            if time.time() - self._last_stale_refresh < 2.0:
+                return
+            self._last_stale_refresh = time.time()
+            await self.refresh()
+
+    def _log_anomalies(self):
+        """이상 카운터(복호 실패·재전송·드롭·전송 실패)가 늘었으면 기록한다. 패킷 손실을 진단할 수 있게."""
+        keys = ("undecryptable", "replays", "dropped", "send_failed", "replay_cache_full")
+        now = tuple(self.stats[k] for k in keys)
+        if now != getattr(self, "_last_anomalies", (0,) * len(keys)):
+            log.warning("%s: %s (in=%d)", self.name, " ".join(f"{k}={v}" for k, v in zip(keys, now)), self.stats["in"])
+            self._last_anomalies = now
+
     async def _maintenance(self):
-        last_refresh = last_register = 0.0
+        last_refresh = last_register = last_log = 0.0
         while True:
             now = time.time()
+            if now - last_log > 20:
+                self._log_anomalies()
+                last_log = now
             rotated = self.rotate()
             if rotated or now - last_register > 300:
                 await register(self.authorities, self.descriptor())
@@ -223,10 +250,14 @@ class Node:
                 if ftype == W.F_PACKET:
                     self.on_packet(body[: S.PACKET_LEN])
                 elif ftype == W.F_FORWARD and self.role == "gateway" and mailbox_id is not None:
-                    # 네이티브 서비스가 SURB로 응답할 때: 서비스 IP가 믹스에 드러나지 않게 게이트웨이가 대신 보낸다
+                    # 클라이언트의 모든 패킷(v2에서 게이트웨이는 Sphinx 홉이 아니다)과 서비스의 SURB 응답.
+                    # 게이트웨이가 자기 무작위 지연을 거쳐 첫 홉에 전달한다. 클라이언트 IP는 첫 믹스에 드러나지 않는다.
+                    # 첫 홉을 내 합의가 아직 모를 수 있다 (클라이언트가 더 새 합의를 받았을 때). 버리지 않고 전달 경로로
+                    # 넘긴다: LinkPool이 합의를 즉시 다시 받아 찾고, 그래도 없으면 send_failed로 센다.
                     target, pkt = body[:16], body[16:16 + S.PACKET_LEN]
-                    self.stats["relayed"] += 1
-                    asyncio.create_task(self.pool.send(target, pkt))
+                    if len(target) == 16 and len(pkt) == S.PACKET_LEN:
+                        delay = rng.expovariate(1 / GATEWAY_MEAN_DELAY)
+                        asyncio.get_running_loop().call_later(delay, self._forward, target, pkt)
                 elif ftype == W.F_REGISTER and self.role == "gateway":
                     # 비밀값 증명: 공개된 우편함 id(예: 서비스 intro)만으로는 남의 우편함을 가로챌 수 없다
                     mailbox_id = W.mailbox_id(body[:32])

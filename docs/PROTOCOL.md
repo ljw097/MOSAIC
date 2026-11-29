@@ -13,44 +13,58 @@
 | 서명 | Ed25519 (노드 신원, 권한 서버) |
 | 키 유도 | 키 있는 BLAKE2b (`kdf(s, label)`), HKDF-SHA256 |
 
-## 2. Sphinx 패킷
+## 2. 패킷 포맷 v2: 하이브리드 포스트-양자 Sphinx
 
 ```
-PACKET (2432B) = alpha(32) ‖ beta(320) ‖ gamma(32) ‖ payload(2048)
-beta  = MAX_HOPS(5) × [routing(32) ‖ mac(32)]
+PACKET (14080B) = E_0(1120) ‖ beta(4 × 1184 = 4736) ‖ gamma(32) ‖ payload(8192)
+E      = e(32, 일회용 X25519 공개키) ‖ ct(1088, ML-KEM-768 암호문)
+beta의 홉 단위 = routing(32) ‖ gamma_next(32) ‖ E_next(1120)
 routing = flag(1) ‖ delay_ms(4, BE) ‖ target(16) ‖ extra(11)
+노드 공개키 묶음(BUNDLE, 1216B) = X25519 pk(32) ‖ ML-KEM-768 ek(1184)   (epoch마다 새로)
 ```
 
-flag 값: `RELAY=1`, `DELIVER_EXIT=2`, `DELIVER_MAILBOX=3`, `FINAL_DROP=4`
+flag 값: `RELAY=1`, `DELIVER_EXIT=2`, `DELIVER_MAILBOX=3`, `FINAL_DROP=4`, `DELIVER_ENDPOINT=5`
+
+**홉 비밀 (하이브리드 KEM 결합)**
+```
+송신자: e ← 무작위, dh = X25519(e, X_i), (ss, ct) = ML-KEM.Encaps(K_i)
+노드:   dh = X25519(x_i, e),            ss = ML-KEM.Decaps(k_i, ct)
+s_i = HKDF-SHA256(dh ‖ ss, info = "MOSAIC sphinx v2" ‖ e ‖ H(ct), 32)
+rho, mu, pi, tag = kdf(s_i, label)
+```
+X25519와 ML-KEM을 **둘 다** 깨야 홉 비밀이 나온다. 홉마다 e와 ct가 독립이라 블라인딩 체인이 없다.
 
 **생성 (송신자)**
-1. 무작위 x를 뽑는다. `alpha_0 = X25519(x, G)`.
-2. 홉 i의 공유비밀은 `s_i = X25519(b_{i-1}, … X25519(b_0, X25519(x, PK_i)))`이다.
-   여기서 `b_j = H("blind", alpha_j, s_j)`, `alpha_{j+1} = X25519(b_j, alpha_j)`.
-3. `rho, mu, pi, tag`는 모두 `kdf(s_i, label)`로 유도한다.
-4. 필러(filler)와 beta, gamma는 Danezis–Goldberg 방식으로, 뒤 홉부터 앞 홉 순서로 만든다.
+1. 경로의 홉마다 위 방식으로 `(E_i, s_i)`를 만든다.
+2. 필러: `phi_0 = ε`, `phi_{i+1} = (phi_i ‖ 0^1184) ⊕ ChaCha20(rho_i)[len(beta)+1184−|phi_i|−1184 : ]`.
+3. 마지막 홉: `beta_{n−1} = (routing_{n−1} ‖ rand) ⊕ ChaCha20(rho_{n−1}) ‖ phi_{n−1}`, `gamma = HMAC(mu, beta)`.
+4. 뒤에서 앞으로: `beta_i = (routing_i ‖ gamma_{i+1} ‖ E_{i+1} ‖ beta_{i+1}[:len−1184]) ⊕ ChaCha20(rho_i)`.
 5. 페이로드는 `0^16 ‖ body`이다. 마지막 홉부터 앞 홉 순서로 `LIONESS_enc(pi_i)`를 적용한다.
 
 **처리 (노드)**
-1. `s = X25519(sk, alpha)`. `HMAC(mu, beta) == gamma`인지 확인한다.
-2. `tag`가 재전송 캐시에 있으면 폐기한다.
-3. `B = (beta ‖ 0^64) ⊕ ChaCha20(rho)`. 다음 헤더는 `alpha' = X25519(b, alpha)`, `beta' = B[64:]`, `gamma' = B[32:64]`.
-4. `payload' = LIONESS_dec(pi, payload)`.
-5. RELAY이면 `delay_ms`만큼 붙잡아 둔 뒤 `target`으로 보낸다.
+1. `s = decap(E_0)`. `HMAC(mu, beta) == gamma`인지 확인한다 (E를 바꿔 끼우면 s가 달라져 실패한다).
+2. 그 epoch 키의 재전송 캐시에 `tag`가 있으면 폐기하고, 캐시가 가득 찼으면 처리하지 않는다.
+3. `B = (beta ‖ 0^1184) ⊕ ChaCha20(rho)`. `routing = B[0:32]`, `gamma' = B[32:64]`, `E' = B[64:1184]`, `beta' = B[1184:]`.
+4. `payload' = LIONESS_dec(pi, payload)`. RELAY이면 `delay_ms`만큼 붙잡아 둔 뒤 `E' ‖ beta' ‖ gamma' ‖ payload'`를 보낸다.
 
-**SURB**는 `first_hop(16) ‖ header(384) ‖ k0(32)`로 이루어진다. 응답자는 `LIONESS_enc(k0, 0^16‖body)`를
+**게이트웨이는 Sphinx 홉이 아니다.** 클라이언트는 L1부터 시작하는 패킷을 만들어 게이트웨이에 맡긴다
+(`F_FORWARD = L1 id ‖ packet`). 게이트웨이는 평균 20ms 지수분포 지연을 거쳐 전달한다. 게이트웨이는 이미
+클라이언트를 알기 때문에 KEM 층을 하나 더 씌워도 얻는 것이 없고, 그 대신 헤더가 1184B 줄어든다 (MAX_HOPS = 4).
+
+**SURB**는 `first_hop(16) ‖ header(5888) ‖ k0(32)` = 5936B다. 응답자는 `LIONESS_enc(k0, 0^16‖body)`를
 헤더 뒤에 붙여 보낸다. 각 홉은 dec를 적용한다. SURB를 만든 쪽은 홉 키로 enc를 거꾸로 적용한 다음
 `k0`로 dec 하고 무결성 접두어를 확인한다.
 
 ## 3. 링크 계층
 
 ```
-I → R : "MOSAIC/1" ‖ e_I(32) ‖ ML-KEM.Encaps(K_R).ct(1088)
+I → R : "MOSAIC/2" ‖ e_I(32) ‖ ML-KEM.Encaps(K_R).ct(1088)
 R → I : e_R(32) ‖ HMAC(k_c, "responder-confirm")
 k_ir ‖ k_ri ‖ k_c = HKDF(DH(e_I,S_R) ‖ ss_kem ‖ DH(e_I,e_R), "MOSAIC link v1" ‖ H(transcript))
 ```
 
-이후 모든 프레임은 평문 2456B(`type(1) ‖ body ‖ zero-pad`), 암호문 2472B로 길이가 고정된다.
+이후 모든 프레임은 평문 14104B(`type(1) ‖ body ‖ zero-pad`), 암호문 14120B로 길이가 고정된다.
+`MOSAIC/2`(패킷 포맷 v2)와 다른 버전의 노드와는 링크를 맺지 않는다.
 
 | type | 의미 |
 |---|---|

@@ -238,7 +238,10 @@ class ExitService:
                 while self._fresh_sets(s) <= 1:    # 마지막 묶음 하나는 CLOSE용으로 남긴다
                     s.surb_event.clear()
                     await asyncio.wait_for(s.surb_event.wait(), SESSION_IDLE)
-                data = await r.read(K.data_max(s.reply_k) - self.reply_overhead)
+                # 실제로 쓸 SURB 묶음 크기에 맞춘다: 작은 망에서는 클라이언트가 묶음을 reply_k보다 작게 만들 수 있다.
+                # (전에는 reply_k 기준으로 읽어, 더 작은 묶음으로 나누다 split()이 실패하고 응답이 멈췄다)
+                k_eff = max(1, min(s.reply_k, len(s.surb_sets[0][1])))
+                data = await r.read(K.data_max(k_eff) - self.reply_overhead)
                 if not data:
                     break
                 s.last = time.time()
