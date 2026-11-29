@@ -441,7 +441,7 @@ impl ExitService {
                             Some(tx)
                         }
                         Err(e) => {
-                            tracing::info!("endpoint {host}:{port} unreachable: {e}");
+                            tracing::debug!("an endpoint entry port was unreachable: {e}"); // 목적지는 기록하지 않는다
                             None
                         }
                     }

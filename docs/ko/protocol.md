@@ -1,16 +1,22 @@
-# MOSAIC 프로토콜 명세 v1 (초안)
+# MOSAIC 프로토콜 명세
+
+[English](../en/protocol.md) · **한국어**
+
+상태: 초안. 패킷 포맷 v2, 링크 프로토콜 `MOSAIC/2`. Rust 구현(`crates/`)과 Python 참조 구현(`reference/python/`)은 이 문서대로
+바이트 단위로 호환된다. `reference/python/tests/test_rust_interop.py`의 상호운용 테스트가 이 문서의 실행 가능한 형태다.
+영어판이 정본이며, 두 판이 다르면 영어판을 따른다.
 
 ## 1. 암호 프리미티브
 
 | 용도 | 알고리즘 |
 |---|---|
-| Sphinx 키 합의·블라인딩 | X25519 (클램핑된 스칼라 곱의 교환법칙 이용) |
+| Sphinx 홉 키 합의 | X25519 ‖ ML-KEM-768 → HKDF-SHA256 (하이브리드 KEM, §2) |
 | 링크 키 합의 | X25519 (정적+임시) ‖ ML-KEM-768 → HKDF-SHA256 |
 | 헤더 스트림 암호 | ChaCha20 |
 | 헤더 MAC | HMAC-SHA256 |
 | 페이로드 | LIONESS (ChaCha20 + 키 있는 BLAKE2b, 4라운드) |
 | 링크 프레임 | ChaCha20-Poly1305, 방향별 키, 64비트 카운터 nonce |
-| 서명 | Ed25519 (노드 신원, 권한 서버) |
+| 서명 | Ed25519 (노드 신원, 권한 서버, 서비스·엔드포인트 기술자) |
 | 키 유도 | 키 있는 BLAKE2b (`kdf(s, label)`), HKDF-SHA256 |
 
 ## 2. 패킷 포맷 v2: 하이브리드 포스트-양자 Sphinx
@@ -20,7 +26,7 @@ PACKET (14080B) = E_0(1120) ‖ beta(4 × 1184 = 4736) ‖ gamma(32) ‖ payload
 E      = e(32, 일회용 X25519 공개키) ‖ ct(1088, ML-KEM-768 암호문)
 beta의 홉 단위 = routing(32) ‖ gamma_next(32) ‖ E_next(1120)
 routing = flag(1) ‖ delay_ms(4, BE) ‖ target(16) ‖ extra(11)
-노드 공개키 묶음(BUNDLE, 1216B) = X25519 pk(32) ‖ ML-KEM-768 ek(1184)   (epoch마다 새로)
+노드 공개키 묶음(BUNDLE, 1216B) = X25519 pk(32) ‖ ML-KEM-768 ek(1184)   (epoch마다 새로, §8b)
 ```
 
 flag 값: `RELAY=1`, `DELIVER_EXIT=2`, `DELIVER_MAILBOX=3`, `FINAL_DROP=4`, `DELIVER_ENDPOINT=5`
@@ -43,7 +49,7 @@ X25519와 ML-KEM을 **둘 다** 깨야 홉 비밀이 나온다. 홉마다 e와 c
 
 **처리 (노드)**
 1. `s = decap(E_0)`. `HMAC(mu, beta) == gamma`인지 확인한다 (E를 바꿔 끼우면 s가 달라져 실패한다).
-2. 그 epoch 키의 재전송 캐시에 `tag`가 있으면 폐기하고, 캐시가 가득 찼으면 처리하지 않는다.
+2. 그 epoch 키의 재전송 캐시에 `tag`가 있으면 폐기하고, 캐시가 가득 찼으면 처리하지 않는다 (§8c).
 3. `B = (beta ‖ 0^1184) ⊕ ChaCha20(rho)`. `routing = B[0:32]`, `gamma' = B[32:64]`, `E' = B[64:1184]`, `beta' = B[1184:]`.
 4. `payload' = LIONESS_dec(pi, payload)`. RELAY이면 `delay_ms`만큼 붙잡아 둔 뒤 `E' ‖ beta' ‖ gamma' ‖ payload'`를 보낸다.
 
@@ -69,11 +75,11 @@ k_ir ‖ k_ri ‖ k_c = HKDF(DH(e_I,S_R) ‖ ss_kem ‖ DH(e_I,e_R), "MOSAIC lin
 | type | 의미 |
 |---|---|
 | 1 PACKET | Sphinx 패킷 |
-| 2 DELIVER | 게이트웨이 → 클라이언트: `surb_id(8) ‖ payload(2048)` |
+| 2 DELIVER | 게이트웨이 → 클라이언트: `surb_id(8) ‖ payload(8192)` |
 | 3 REGISTER | 클라이언트 → 게이트웨이: `mailbox_secret(32)`. 우편함 id = `H("MOSAIC mailbox", secret)[:16]` (id가 공개돼도 가로챌 수 없음) |
 | 4 DUMMY | 커버 |
+| 5 FORWARD | 클라이언트/서비스 → 게이트웨이: `target(16) ‖ packet` (첫 홉과 패킷. 클라이언트의 모든 패킷과 SURB 응답에 쓴다) |
 | 6 ENDPOINT_FRAG | 출구 → 엔드포인트 입구: 조각 하나 |
-| 5 FORWARD | 클라이언트/서비스 → 게이트웨이: `target(16) ‖ packet` (SURB 응답 대리 전송) |
 
 ## 4. 마름모 분할 계층 (SSMS)
 
@@ -86,26 +92,30 @@ Shamir: a_0 = K, a_1..a_{k-1} ← random(32)
 조각 i (x = i+1, GF(2^8), 기약다항식 0x11B):
     piece_i     = Σ_j x^j · R_j          (Rabin IDA, Vandermonde 행)
     key_share_i = Σ_j x^j · a_j
-FRAGMENT (Sphinx 본문, ≤2032B) = 0xF5 ‖ msg_id(16) ‖ idx(1) ‖ k(1) ‖ n(1) ‖ |C|(2) ‖ key_share(32) ‖ piece_len(2) ‖ piece
+FRAGMENT (Sphinx 본문, ≤8176B) = 0xF5 ‖ msg_id(16) ‖ idx(1) ‖ k(1) ‖ n(1) ‖ |C|(2) ‖ key_share(32) ‖ piece_len(2) ‖ piece
 ```
 
 - 복원: 서로 다른 조각 k개로 Vandermonde 행렬의 역행렬 V⁻¹을 구한다. 그러면 R = V⁻¹·pieces,
-  K = (V⁻¹·key_shares)[0]이다. 그다음 AEAD를 검증한다. 검증에 실패하면 다른 k개 조합으로 다시 시도한다.
-- 조각 하나의 용량은 1976B이고, 메시지 최대 길이는 `k·1976 − 16`이다.
-- 경로 선택: 조각 i는 게이트웨이 `lanes[(off+i) mod G]`를 쓴다. 믹스는 계층마다 무작위로 섞은 목록에서
-  i번째(모자라면 순환)를 쓴다. 출구는 모든 조각이 같다 (마름모의 오른쪽 꼭짓점).
+  K = (V⁻¹·key_shares)[0]이다. 그다음 AEAD를 검증한다. 검증에 실패하면 다른 k개 조합으로 다시 시도한다
+  (메시지당 최대 32회. 다 쓰면 그 메시지는 완료로 표시하고 다시 시도하지 않는다).
+- 조각 하나의 용량은 8120B(8176 − 머리 56B)이고, 메시지 최대 길이는 `k·8120 − 16`이다. 조각 하나에 들어가는
+  메시지는 k = 1, 즉 n개 복제로 보낸다.
+- 경로 선택: 조각 i는 게이트웨이 `lanes[(off+i) mod G]`를 쓴다. 계층마다 노드를 **독립 그룹**(§9)으로 묶고, 한
+  메시지의 조각은 서로 다른 그룹을 지난다. 한 경로 안에서도 그룹이 겹치지 않는다. 그룹이 n보다 적으면 노드를
+  재사용하지 않고 n을 줄인다(`paths_clamped`). 목적지가 서비스나 엔드포인트가 아니면 모든 조각이 같은 출구로 간다
+  (마름모의 오른쪽 꼭짓점).
 - 응답: 클라이언트는 SURB **묶음**(경로가 서로 겹치지 않는 SURB n개)을 건넨다. 출구는 응답 셀 하나를
   `reply_k`-of-n으로 나눠 묶음 안의 SURB에 하나씩 싣는다.
 
 ## 5. 종단 셀 (클라이언트 ↔ 출구)
 
-분할 전 평문 셀 = `type(1) ‖ session(16) ‖ seq(4) ‖ len(2) ‖ data(≤ k·1976 − 39)`
+분할 전 평문 셀 = `type(1) ‖ session(16) ‖ seq(4) ‖ len(2) ‖ data(≤ k·8120 − 39)`
 
-- 상향: `OPEN{json host,port,reply_k}`, `DATA`, `CLOSE`, `SURBS{묶음 수(1) ‖ 묶음 크기 n(1) ‖ SURB(432)…}`, `DROP` (드롭 커버는 분할하지 않음)
+- 상향: `OPEN{json host,port,reply_k}`, `DATA`, `CLOSE`, `SURBS{묶음 수(1) ‖ 묶음 크기 n(1) ‖ epoch(4) ‖ SURB(5936)…}`, `DROP` (드롭 커버는 분할하지 않음)
 - 하향: `CONNECTED`, `DATA`, `CLOSE`, `ERROR`
 - 방향마다 seq를 따로 매긴다. Poisson 지연 때문에 순서가 뒤바뀌므로 받는 쪽이 재정렬한다.
 - 흐름 제어: 출구는 SURB 묶음이 있을 때만 TCP에서 읽는다. 그래서 클라이언트가 미리 건넨 묶음 수가 곧 하향 혼잡 창이다.
-  창은 4개에서 시작해 D_DATA를 하나 받을 때마다 1씩 늘어난다 (최대 `window`, 슬로 스타트).
+  창은 4개에서 시작해 D_DATA를 하나 받을 때마다 1씩 늘어난다 (프로파일의 `window`까지, 슬로 스타트).
 
 ## 6. 네이티브 서비스 (.mosaic)
 
@@ -115,7 +125,7 @@ FRAGMENT (Sphinx 본문, ≤2032B) = 0xF5 ‖ msg_id(16) ‖ idx(1) ‖ k(1) ‖
   직접 검증하므로 권한 서버를 믿을 필요가 없다. 조회도 합의 문서 전체를 받는 방식이라 어떤 서비스를 찾는지 드러나지 않는다.
 - 정방향: 조각 i는 `client G_i → L1 → L2 → L3 → intro_gateway_(i mod m)`로 간다. 최종 지시는
   `DELIVER_MAILBOX(intro mailbox)`이다. 서비스가 조각을 모아 SSMS를 풀고 E2E를 연다.
-- E2E (`mosaic/e2e.py`):
+- E2E:
   ```
   INIT   = 0xE1 ‖ conn(16) ‖ nonce(12) ‖ e_c(32) ‖ ML-KEM ct(1088) ‖ AEAD(k_up, ts(8) ‖ ek_c(1184) ‖ cell)
   UP     = 0xE2 ‖ conn ‖ nonce ‖ AEAD(k_up, cell)                  (래칫 전)
@@ -142,7 +152,7 @@ FRAGMENT (Sphinx 본문, ≤2032B) = 0xF5 ‖ msg_id(16) ‖ idx(1) ‖ k(1) ‖
   ```
   0xED ‖ port(2) ‖ hlen(1) ‖ host ‖ link_fp(32) ‖ FRAGMENT
   ```
-  조각 용량은 `1976 − (36 + |host|)`로 줄어든다.
+  조각 용량은 `8120 − (36 + |host|)`로 줄어든다.
 - 출구 → 입구 링크: 응답자가 먼저 정적 공개키 묶음(32+1184B)을 보낸다. 출구는 `link_fp`로 검증한 뒤 일반
   하이브리드 핸드셰이크를 한다. 프레임 `F_ENDPOINT_FRAG(6)`로 조각 하나를 넘긴다. 출구 정책(사설 주소, 포트)은 그대로 적용된다.
 - 서버는 조각을 모아 SSMS를 풀고, E2E(§6과 같은 INIT/UP/DOWN)를 연 뒤 가상 포트별 백엔드로 연결한다.
@@ -182,7 +192,7 @@ epoch 키마다 캐시가 하나 있고 키와 함께 생기고 지워진다. �
 ## 9. 디렉터리
 
 - 기술자: `{node_id = H(identity_pk)[:16], role, host, port, identity/sphinx/link/mlkem 공개키,
-  published, exit_policy}`를 Ed25519로 서명한다.
+  sphinx_epochs, published, exit_policy, family}`를 Ed25519로 서명한다.
 - 권한 서버는 TTL 안의 기술자 목록과 epoch에 서명해 배포한다.
 - **합의 주기 (valid_after).** 시간을 길이 P의 주기로 나눈다 (기본 300초, `MOSAIC_CONSENSUS_PERIOD`,
   epoch 키가 epoch의 1/4 안에 퍼지도록 `EPOCH_LEN/8` 이하, 최소 1초). 주기 k의 문서
@@ -199,5 +209,5 @@ epoch 키마다 캐시가 하나 있고 키와 함께 생기고 지워진다. �
 - 믹스 계층은 `H("layer", epoch, node_id)` 순서로 정렬한 뒤 라운드로빈으로 배정한다.
 - 한 권한 서버는 같은 기술자에 한 표만 던진다. 형식이 깨진 문서나 기술자는 그것만 건너뛴다.
 - 권한 서버는 공인 /24(IPv6 /48) 대역당 노드 수를 제한하고(기본 2), 허가 목록 모드를 지원한다.
-- 기술자의 `family`(서명됨)와 공인 /16 대역으로 **독립 그룹**을 정한다. 한 메시지의 조각은 계층마다 다른 그룹을
+- 기술자의 `family`(서명됨), 공인 /16(IPv6 /32) 대역, 노드 자신 순으로 **독립 그룹**을 정한다. 한 메시지의 조각은 계층마다 다른 그룹을
   지나고, 한 경로 안에서도 그룹이 겹치지 않는다. 그룹 수가 n보다 적으면 n을 줄인다.

@@ -1,53 +1,111 @@
 # Changelog
 
+All notable changes. The release workflow uses the section of the tagged version as the release notes.
+
+## 0.2.0 — 2026-11-29
+
+Rust is now the implementation you run; the project is packaged for production use and documented in four
+languages.
+
+### Changed
+- **Rust is the primary implementation.** The Cargo workspace moved to the repository root (`crates/`) and the
+  binary is now called **`mosaic`** (was `mosaic-rs`). The Python implementation moved to `reference/python/` as the
+  reference implementation and interop oracle; its CLI is now `mosaic-py`.
+- Browser shell assets and UI translations are owned by `mosaic-browser` (`static/`, `i18n/*.json`); both
+  implementations ship the same files.
+- Minimum Rust version is 1.88 (required by dependencies; verified in CI).
+
+### Added — operations
+- **Config files**: `--config FILE` (TOML, keys are flag names, per-command tables); command-line flags override.
+- **`mosaic init <authority|node|client|serve|endpoint>`** creates keys (0600) and a commented config, and prints
+  the next command.
+- **Prometheus metrics** and `/healthz` for nodes and authorities (`--metrics`).
+- Clean shutdown on SIGTERM; JSON logs (`--log-format json`), `-q`, `RUST_LOG`; warning for key files readable by
+  others.
+- **Container image** (54 MB, distroless, non-root), **hardened systemd units** (`deploy/systemd`), compose example.
+- **CI** (fmt, clippy, tests, MSRV, macOS/Windows builds, interop and mixed network with the reference, image) and
+  **tag-driven releases** (Linux x86_64/aarch64, macOS x86_64/aarch64, Windows, `SHA256SUMS`, ghcr.io image).
+
+### Added — usability
+- `mosaic demo` (alias `testnet`) opens the browser automatically; `mosaic status` and `mosaic open` for the
+  running client; a clear startup summary.
+- **Compatibility mode** in the Rust client: `--chromium` (`--chromium-path`, `--allow-js`) launches Chromium locked
+  to MOSAIC with DNS, WebRTC and QUIC leaks blocked.
+- Browser: works on phone-width screens; status panel fixed; loop round-trip time shown again; one name for the
+  security level everywhere (Fast / Balanced / Maximum); error pages lead with the likely cause; the start page
+  explains what running without JavaScript means; the About dialog shows the real version.
+- Every command option has help text.
+
+### Security and privacy
+- Exit nodes no longer log the destination of failed endpoint connections; clients log destinations only at debug
+  level (they were written to the user's journal).
+- systemd units run as a dedicated `mosaic` user with a strict sandbox.
+
+### Documentation
+- New structure under `docs/`: English (canonical) and Korean for getting started, user guide, operator guide,
+  configuration reference, hosting standard, why MOSAIC, threat model, protocol, architecture and FAQ; getting
+  started in Japanese and Simplified Chinese; READMEs in all four languages; `SECURITY.md`, `CONTRIBUTING.md`.
+- Protocol specification corrected to packet format v2 sizes (fragment capacity 8120 B, DELIVER payload 8192 B,
+  SURB 5936 B).
+
 ## 0.1.1 — 2026-11-29
 
-### 고친 것: 새로 띄운 망에서의 패킷 손실 (근본 원인)
-- **원인**: 노드와 클라이언트가 각자 "받은 순간의" 노드 목록을 썼다. 노드가 합류하는 동안 클라이언트가 고른 다음 홉을
-  믹스가 아직 몰라 패킷을 버렸다. 또 권한 서버가 같은 노드의 서로 다른 순간의 기술자를 실으면 다이제스트 투표가 갈려
-  노드가 합의에서 잠시 빠질 수 있었다. 게이트웨이 수정과 즉시 갱신은 이 창을 줄였을 뿐 없애지 못했다.
-- **해결: 주기 고정 합의 (`valid_after`).** 권한 서버의 주기 k 문서 = 노드마다 주기 시작 전에 등록된 마지막 기술자.
-  언제 받아도 같으므로 같은 주기의 모든 참여자가 같은 목록을 본다. 노드는 주기 경계 직후 새 문서를 받고, 지난 주기의
-  문서로 모르는 홉을 만나면 즉시 새 문서를 받는다 (두 구현 모두). 자세한 규칙은 PROTOCOL.md §9.
-- **검증**: 워밍업 없이 띄운 혼합 망에서 요청 실패·드롭·루프 손실 0 (구성 6회), 트래픽이 흐르는 중에 믹스 6대를
-  합류시켜도 0 (3회). 혼합 망 테스트는 워밍업을 없앴고, 모든 노드·클라이언트 로그에 손실이 없는지 검사하는 테스트를 더했다.
-- 운영 기본 합의 주기 300초 (`MOSAIC_CONSENSUS_PERIOD`). 로컬 테스트망은 2초.
+### Fixed: packet loss in newly started networks (root cause)
+- **Cause**: every node and client used the node list as of the moment it fetched it. While nodes were joining, a
+  mix could not know a next hop the client had chosen and dropped the packet. Authorities carrying descriptors of the
+  same node from different moments could also split the digest vote and drop the node briefly. The earlier gateway
+  fix and immediate refresh only narrowed this window.
+- **Fix: period-fixed consensus (`valid_after`).** An authority's document for period k contains, for each node,
+  the last descriptor registered before the period started. It is the same whenever fetched, so everyone in a
+  period sees the same list. Nodes fetch the new document right after each boundary and, when they meet an unknown
+  hop with a previous-period document, fetch immediately (both implementations). See protocol §9.
+- **Verification**: a mixed network started without warm-up had 0 request failures, drops and lost loops (6 runs);
+  6 mixes joining under live traffic: 0 (3 runs). The mixed network test no longer warms up and fails on any lost
+  packet in any log.
+- Default consensus period 300 s (`MOSAIC_CONSENSUS_PERIOD`); local test networks use 2 s.
 
 ## 0.1.0 — 2026-11-29
 
-첫 공개 릴리스. 연구용 프로토타입이며 독립 감사를 받지 않았다. 왜 쓰는지와 쓰지 말아야 할 경우는 [docs/WHY.md](docs/WHY.md).
+First public release. Research prototype, not independently audited.
 
-### 프로토콜
-- **패킷 포맷 v2: 하이브리드 PQ Sphinx.** 홉마다 X25519 + ML-KEM-768. 홉 비밀 `s = HKDF(dh ‖ ss, "MOSAIC sphinx v2" ‖ e ‖ H(ct))`.
-  패킷 14 080 B, 최대 4홉. 게이트웨이는 Sphinx 홉이 아니고 `F_FORWARD`로 받은 패킷을 자기 지연 후 첫 홉에 넘긴다.
-  링크 매직 `MOSAIC/2` (v1과 호환되지 않음).
-- 링크: X25519 + ML-KEM-768 하이브리드 핸드셰이크, 고정 길이 AEAD 프레임.
-- 마름모(◇) 분할: 메시지마다 k-of-n (Rabin IDA + Shamir 키), 서로 노드를 공유하지 않는 경로. 작은 메시지는 k=1 복제.
-- Loopix 방식 Poisson 커버 트래픽(λ_P/λ_L/λ_D), 노드 루프, 게이트웨이 하향 더미.
-- SURB 응답 (k-of-n), SURB 묶음에 epoch 표기, epoch 경계 전 사전 공급.
-- epoch별 Sphinx 키 로테이션과, 키 수명에 묶인 재전송 캐시 (가득 차면 처리 거부).
-- `.mosaic` 네이티브 서비스(출구 없음, E2E 하이브리드 래칫)와 다중 입구 엔드포인트(서버가 여러 출구의 조각을 직접 합침).
-- 다중 권한 서버 k-of-n 합의, 대역별 등록 상한, 독립 그룹(패밀리 → /16 → 노드) 기반 경로 선택.
+### Protocol
+- **Packet format v2: hybrid PQ Sphinx.** X25519 + ML-KEM-768 per hop;
+  `s = HKDF(dh ‖ ss, "MOSAIC sphinx v2" ‖ e ‖ H(ct))`. 14 080-byte packets, up to 4 hops. The gateway is not a Sphinx
+  hop: it forwards `F_FORWARD` packets to the first hop after its own delay. Link magic `MOSAIC/2` (incompatible
+  with v1).
+- Links: X25519 + ML-KEM-768 hybrid handshake, fixed-size AEAD frames.
+- Diamond (◇) splitting: k-of-n per message (Rabin IDA + Shamir-shared key) over node-disjoint paths; small messages
+  replicated with k = 1.
+- Loopix-style Poisson cover traffic (λ_P/λ_L/λ_D), node loops, gateway downstream dummies.
+- k-of-n SURB replies, SURB sets tagged with their epoch, pre-roll before epoch boundaries.
+- Per-epoch Sphinx key rotation; replay caches tied to key lifetime (fail-closed when full).
+- `.mosaic` native services (no exit, E2E hybrid ratchet) and multi-entry endpoints (the server reassembles fragments
+  from several exits).
+- Multi-authority k-of-n consensus, per-network registration limits, path selection over independence groups
+  (family → /16 → node).
 
-### 구현
-- **Rust 구현** (`rust/`): `mosaic-core`(sans-io, `forbid(unsafe_code)`, zeroize), `mosaic-net`(노드·권한 서버·클라이언트·SOCKS5·
-  서비스·엔드포인트·테스트망), `mosaic-browser`(정화기·페처·셸), `mosaic-cli`(`mosaic-rs`). Python CLI와 같은 플래그.
-- Python 참조 구현과 **바이트 단위 상호운용** (상호운용 벡터 14종 + 두 구현을 섞은 실제 망 테스트).
-- 속성 기반 퍼징: 네트워크 파서 무패닉, Sphinx·조각·E2E·링크 프레임 변조 거부, 정화기 공격 조각 퍼징(브라우저 동등 재파싱 오라클).
-- **MOSAIC Hosting Standard (MHS-1)** ([docs/HOSTING_STANDARD.md](docs/HOSTING_STANDARD.md))와 적합성 검사기 `mosaic-rs check`.
+### Implementation
+- **Rust implementation**: `mosaic-core` (sans-I/O, `forbid(unsafe_code)`, zeroize), `mosaic-net` (node, authority,
+  client, SOCKS5, service, endpoint, test network), `mosaic-browser` (sanitizer, fetcher, shell), `mosaic-cli`.
+- **Byte-for-byte interop** with the Python reference (14 interop vectors plus a network mixing both).
+- Property-based fuzzing: network parsers never panic; tampering with Sphinx packets, fragments, E2E messages or
+  link frames is rejected; the sanitizer is fuzzed with attack fragments against a browser-equivalent re-parse.
+- **MOSAIC Hosting Standard (MHS-1)** and the conformance checker.
 
-### 브라우저
-- 스크립트 미실행(정화 + CSP), 사이트(eTLD+1, PSL)별 출구·쿠키 격리, 통일 헤더, HTTPS 전용, 다운로드 경고, `Mosaic-Endpoint` 자동 발견.
-- 탭·주소창·상태 패널을 갖춘 셸 UI. 기본 영어, 한국어 지원.
+### Browser
+- No script execution (sanitizer + CSP), per-site (eTLD+1, PSL) exits and cookies, uniform headers, HTTPS-only,
+  download warnings, automatic `Mosaic-Endpoint` discovery.
+- Shell UI with tabs, address bar and network panel; English by default, Korean available.
 
-### 이번 릴리스 직전에 고친 보안·안정성 문제
-- 게이트웨이가 자기 합의에 아직 없는 첫 홉으로 가는 클라이언트 패킷을 조용히 버리던 문제 (두 구현 모두). 이제 합의를 즉시 다시 받아 전달하고, 실패는 집계해 기록한다.
-- 정화기: EOF에서 끝나는 `@import` 문자열과 닫히지 않은 `url(`가 재작성되지 않던 문제. 남은 `@import`/`url(`은 기본 거부. Python 정화기는 CSS 이스케이프(`u\72l(`)도 푼다.
-- 페처: gzip/deflate 압축 해제 결과에 상한 (압축 폭탄).
-- Python SOCKS5: 원격이 닫혀도 로컬 연결을 반쯤 닫지 않아, EOF까지 읽는 앱이 멈추던 문제.
-- Rust 노드: 첫 기술자에 epoch 키가 빠져 초기 합의를 받은 클라이언트가 쓸 수 없는 키로 암호화하던 문제.
+### Fixed just before this release
+- Gateways silently dropped client packets whose first hop was missing from their own consensus (both
+  implementations); they now refresh and forward, and count failures.
+- Sanitizer: EOF-terminated `@import` strings and unterminated `url(` escaped rewriting; any remaining
+  `@import`/`url(` is now blocked by default. The Python sanitizer also decodes CSS escapes (`u\72l(`).
+- Fetcher: decompressed output capped (decompression bombs).
+- Python SOCKS5: half-close wasn't propagated, so apps reading to EOF hung.
+- Rust nodes registered their first descriptor without epoch keys.
 
-### 알려진 한계
-- 독립 보안 감사 없음, 공개 운영 망 없음(익명 집합이 작다).
-- 디렉터리 서명은 Ed25519 (ML-DSA는 로드맵).
-- 새로 띄운 망은 노드 합의가 수렴하는 첫 1~2분 동안 일부 패킷을 잃을 수 있다. (0.1.1에서 해결)
+### Known limits
+- No independent audit; no public network (small anonymity set).
+- Directory signatures are Ed25519 (ML-DSA on the roadmap).

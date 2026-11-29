@@ -1,7 +1,7 @@
-"""Rust 구현(rust/mosaic-core)과 Python 참조 구현의 바이트 단위 상호운용 검증.
+"""Rust 구현(crates/mosaic-core)과 Python 참조 구현의 바이트 단위 상호운용 검증.
 
 두 구현이 서로가 만든 패킷·조각·E2E 메시지·링크 프레임·서명을 처리할 수 있어야 한다. 언어가 다른 두 구현이
-같은 결과를 내면, 명세(docs/PROTOCOL.md)를 정확히 구현했다는 가장 강한 근거가 된다.
+같은 결과를 내면, 명세(docs/en/protocol.md)를 정확히 구현했다는 가장 강한 근거가 된다.
 Rust 도구가 없으면 건너뛴다: 저장소 루트에서 `cargo build --release -p mosaic-core --bin mosaic-interop`.
 """
 import json

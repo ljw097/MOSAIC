@@ -684,7 +684,7 @@
       body = `<h2>${esc(T("sc.title"))}</h2><dl class="shortcuts">` +
         rows.map(([keys, label]) => `<dt>${kb(keys)}</dt><dd>${esc(T(label))}</dd>`).join("") + `</dl>`;
     } else {
-      body = `<div class="about-head">${ICON.gem}<div><h2>${esc(T("about.title"))}</h2><span>v0.1 · ${esc(T("lang.name"))}</span></div></div>` +
+      body = `<div class="about-head">${ICON.gem}<div><h2>${esc(T("about.title"))}</h2><span>${status && status.version ? "v" + esc(status.version) + " · " : ""}${esc(T("lang.name"))}</span></div></div>` +
         `<p>${esc(T("about.body"))}</p><ul>${T("about.list").map((x) => `<li>${esc(x)}</li>`).join("")}</ul>` +
         `<p class="warnline">${esc(T("about.warn"))}</p>`;
     }

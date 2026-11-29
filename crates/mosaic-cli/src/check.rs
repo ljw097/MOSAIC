@@ -1,4 +1,4 @@
-//! MHS-1 적합성 검사기 (`mosaic check`). docs/HOSTING_STANDARD.md의 기계 검사 가능한 요구사항을 확인한다.
+//! MHS-1 적합성 검사기 (`mosaic check`). docs/en/hosting-standard.md의 기계 검사 가능한 요구사항을 확인한다.
 //!
 //! 운영자가 자기 백엔드에 직접 붙어 검사한다 (자기 서버이므로 믹스넷을 거칠 필요가 없다). 결과는 규칙 번호와 함께
 //! FAIL(MUST 위반) / WARN(SHOULD 위반) / PASS로 나온다. FAIL이 하나라도 있으면 종료 코드 1.

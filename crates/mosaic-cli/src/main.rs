@@ -57,18 +57,22 @@ enum Cmd {
     /// Run a local demo network, a demo .mosaic service and endpoint, and the browser
     #[command(alias = "testnet")]
     Demo {
+        /// First port of the demo network's nodes
         #[arg(long, default_value_t = 17000)]
         base_port: u16,
+        /// Number of gateways
         #[arg(long, default_value_t = 3)]
         gateways: usize,
         /// Mixes per layer
         #[arg(long, default_value_t = 5)]
         mixes: usize,
+        /// Number of exits
         #[arg(long, default_value_t = 5)]
         exits: usize,
         /// Let exits reach private/loopback addresses (testing)
         #[arg(long)]
         allow_private: bool,
+        /// Exits send outbound connections through this HTTP CONNECT proxy, host:port
         #[arg(long)]
         upstream_proxy: Option<String>,
         #[command(flatten)]
@@ -79,8 +83,10 @@ enum Cmd {
         /// Directory authority, host:port:pubkey (repeat)
         #[arg(long, required = true)]
         authority: Vec<String>,
+        /// How many authorities must agree on a node
         #[arg(long, default_value_t = 1)]
         threshold: usize,
+        /// Security level: interactive (Fast), balanced, paranoid (Maximum)
         #[arg(long, default_value = "interactive", value_parser = PROFILES)]
         profile: String,
         /// Trusted endpoint descriptor JSON (repeat)
@@ -124,14 +130,19 @@ enum Cmd {
     },
     /// Run a directory authority
     Authority {
+        /// Authority signing key file (created if missing, mode 0600)
         #[arg(long)]
         key: PathBuf,
+        /// Address to listen on, host:port
         #[arg(long, default_value = "0.0.0.0:7000")]
         listen: String,
+        /// Host name or IP that nodes and clients use to reach this authority (printed in the spec)
         #[arg(long)]
         public_host: Option<String>,
+        /// Maximum nodes per public /24 (IPv6 /48); 0 = unlimited
         #[arg(long, default_value_t = 2)]
         max_per_subnet: usize,
+        /// File of allowed node identity public keys (hex, one per line); other nodes are refused
         #[arg(long)]
         allowlist: Option<PathBuf>,
         /// Serve Prometheus metrics on this address (e.g. 127.0.0.1:9100)
@@ -140,26 +151,37 @@ enum Cmd {
     },
     /// Run a gateway, mix or exit node
     Node {
+        /// Node role
         #[arg(long, value_parser = ["gateway", "mix", "exit"])]
         role: String,
+        /// Node key file (created if missing, mode 0600)
         #[arg(long)]
         key: PathBuf,
+        /// Address to listen on, host:port
         #[arg(long, default_value = "0.0.0.0:7100")]
         listen: String,
+        /// Host name or IP that other nodes and clients connect to
         #[arg(long)]
         public_host: Option<String>,
+        /// Directory authority, host:port:pubkey (repeat)
         #[arg(long, required = true)]
         authority: Vec<String>,
+        /// How many authorities must agree on a node
         #[arg(long, default_value_t = 1)]
         threshold: usize,
+        /// Operator family; use the same value on every node you run
         #[arg(long, default_value = "")]
         family: String,
+        /// Node loop cover packets per second
         #[arg(long, default_value_t = 1.0)]
         loop_rate: f64,
+        /// Gateway: packets per second sent to each client (real or dummy)
         #[arg(long, default_value_t = 30.0)]
         downstream_rate: f64,
+        /// Exit: allow private and loopback destinations (test networks only)
         #[arg(long)]
         allow_private: bool,
+        /// Exit: send outbound connections through this HTTP CONNECT proxy, host:port
         #[arg(long)]
         upstream_proxy: Option<String>,
         /// Serve Prometheus metrics on this address (e.g. 127.0.0.1:9101)
@@ -168,33 +190,43 @@ enum Cmd {
     },
     /// Publish a local web server as a .mosaic service (no exit, end-to-end encrypted)
     Serve {
+        /// Service key file; it IS the .mosaic address (created if missing, mode 0600)
         #[arg(long)]
         key: PathBuf,
         /// Backend, host:port (loopback)
         #[arg(long)]
         target: String,
+        /// Directory authority, host:port:pubkey (repeat)
         #[arg(long, required = true)]
         authority: Vec<String>,
+        /// How many authorities must agree on a node
         #[arg(long, default_value_t = 1)]
         threshold: usize,
+        /// Security level of the service's own client
         #[arg(long, default_value = "interactive", value_parser = PROFILES)]
         profile: String,
     },
     /// Run a public server as a multi-entry endpoint
     Endpoint {
+        /// Endpoint key file (created if missing, mode 0600)
         #[arg(long)]
         key: PathBuf,
+        /// Your public domain
         #[arg(long)]
         domain: String,
+        /// Address the entry ports listen on
         #[arg(long, default_value = "0.0.0.0")]
         listen: String,
+        /// Host name or IP that exits connect to
         #[arg(long)]
         public_host: String,
+        /// Entry ports, comma-separated (3 or more recommended)
         #[arg(long, default_value = "7001,7002,7003")]
         ports: String,
         /// virtual-port=host:port (repeat)
         #[arg(long, required = true)]
         backend: Vec<String>,
+        /// Write the signed .well-known/mosaic.json document here
         #[arg(long)]
         well_known_out: Option<PathBuf>,
     },
@@ -222,8 +254,10 @@ enum Cmd {
 
 #[derive(clap::Args)]
 struct UiArgs {
+    /// Local SOCKS5 port (127.0.0.1)
     #[arg(long, default_value_t = 9050)]
     socks: u16,
+    /// Local browser port (127.0.0.1)
     #[arg(long, default_value_t = 8118)]
     browser_port: u16,
     /// Do not start the browser server (SOCKS5 only)
@@ -235,6 +269,7 @@ struct UiArgs {
     /// Do not open the browser automatically
     #[arg(long)]
     no_open: bool,
+    /// Browser UI language
     #[arg(long, default_value = "en", value_parser = LANG_CODES.to_vec())]
     lang: String,
     /// Compatibility mode: launch Chromium/Chrome locked to MOSAIC (DNS, WebRTC and QUIC leaks blocked)
@@ -299,9 +334,21 @@ fn client_banner(title: &str, c: &Client, r: &Running, opened: bool, extra: Vec<
         ));
     }
     rows.push(("SOCKS5", format!("socks5h://{}   (for other apps)", r.socks)));
-    rows.push(("Profile", format!("{pr} · {} gateway(s) · {} nodes", c.lanes.len(), c.consensus().nodes.len())));
+    rows.push((
+        "Security",
+        format!("{} ({pr}) · {} gateway(s) · {} nodes", level_name(pr), c.lanes.len(), c.consensus().nodes.len()),
+    ));
     rows.extend(extra);
     banner(title, &rows, "Status: mosaic status    Stop: Ctrl+C");
+}
+
+/// 사용자에게 보이는 보안 수준 이름 (브라우저 UI와 같은 이름)
+fn level_name(profile: &str) -> &'static str {
+    match profile {
+        "balanced" => "Balanced",
+        "paranoid" => "Maximum",
+        _ => "Fast",
+    }
 }
 
 fn hostport(s: &str) -> Result<(String, u16), NetError> {

@@ -79,7 +79,7 @@ async fn handle(client: Arc<Client>, mut s: TcpStream) -> Result<(), NetError> {
     let stream = match client.open_stream(&host, port, &iso).await {
         Ok(st) => st,
         Err(e) => {
-            tracing::info!("open {host}:{port} failed: {e}");
+            tracing::debug!("open {host}:{port} failed: {e}"); // 목적지는 디버그 로그에만 (사용자 저널에 방문 기록을 남기지 않게)
             s.write_all(&[5, 5, 0, 1, 0, 0, 0, 0, 0, 0]).await?;
             return Ok(());
         }

@@ -550,7 +550,7 @@ impl BrowserServer {
             "split_forward": format!("k∈{{{}..{}}}, n=k+{{{}..{}}}", pr.split_k.0, pr.split_k.1, pr.split_extra.0, pr.split_extra.1),
             "split_reply": format!("{}-of-{}", pr.reply_k, pr.reply_n),
             "nodes": cons.nodes.len(), "open_streams": c.open_streams(),
-            "endpoints": c.endpoint_domains(), "services": services, "implementation": "rust",
+            "endpoints": c.endpoint_domains(), "version": env!("CARGO_PKG_VERSION"), "services": services, "implementation": "rust",
         }))
     }
 
@@ -900,7 +900,7 @@ impl BrowserServer {
         let Ok(v) = serde_json::from_slice::<serde_json::Value>(&r.body) else { return };
         let Ok(d) = EndpointDescriptor::from_json(&v) else { return };
         if d.domain == host.trim_end_matches('.') && d.verify() {
-            tracing::info!("endpoint discovered for {host}: {} entry ports", d.ports.len());
+            tracing::debug!("endpoint discovered for {host}: {} entry ports", d.ports.len());
             c.add_endpoint(d);
         }
     }

@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "mosaic-anon"
-version = "0.1.1"
+version = "0.2.0"
 description = "MOSAIC: Sphinx mixnet with cover traffic, post-quantum hybrid links, and a script-free anonymous browser"
 requires-python = ">=3.11"
 dependencies = ["cryptography>=47", "publicsuffixlist>=1.0"]
@@ -19,4 +19,4 @@ mosaic-py = "mosaic.cli:main"
 include = ["mosaic*"]
 
 [tool.setuptools.package-data]
-"mosaic.browser" = ["static/*"]
+"mosaic.browser" = ["static/*", "i18n_data/*"]

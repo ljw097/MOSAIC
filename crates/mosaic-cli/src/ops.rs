@@ -274,9 +274,14 @@ pub fn print_status(s: &Value, state: &Value) {
             ("Browser", state["browser"].as_str().unwrap_or("-").to_string()),
             ("SOCKS5", format!("socks5h://{}", state["socks"].as_str().unwrap_or("-"))),
             (
-                "Profile",
+                "Security",
                 format!(
-                    "{} · reply {}",
+                    "{} ({}) · reply {}",
+                    match s["profile"].as_str().unwrap_or("") {
+                        "balanced" => "Balanced",
+                        "paranoid" => "Maximum",
+                        _ => "Fast",
+                    },
                     s["profile"].as_str().unwrap_or("-"),
                     s["split_reply"].as_str().unwrap_or("-")
                 ),

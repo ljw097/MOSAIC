@@ -1,0 +1,238 @@
+# MOSAIC protocol specification
+
+**English** · [한국어](../ko/protocol.md)
+
+Status: draft. Packet format v2, link protocol `MOSAIC/2`. The Rust implementation (`crates/`) and the Python
+reference implementation (`reference/python/`) are byte-for-byte interoperable with this document; the interop
+tests in `reference/python/tests/test_rust_interop.py` are the executable form of it.
+
+Contents: [1. Primitives](#1-cryptographic-primitives) · [2. Packets](#2-packet-format-v2-hybrid-post-quantum-sphinx) ·
+[3. Links](#3-link-layer) · [4. Splitting](#4-diamond-split-layer-ssms) · [5. Cells](#5-end-to-end-cells-client--exit) ·
+[6. Services](#6-native-services-mosaic) · [6b. Endpoints](#6b-multi-entry-endpoints-public-servers) ·
+[7. HTTPS-only](#7-browser-https-only-policy) · [8. Scheduling](#8-traffic-scheduling) ·
+[8b. Key rotation](#8b-sphinx-key-rotation-epochs) · [8c. Replay cache](#8c-replay-cache) · [9. Directory](#9-directory)
+
+## 1. Cryptographic primitives
+
+| Purpose | Algorithm |
+|---|---|
+| Sphinx per-hop key agreement | X25519 ‖ ML-KEM-768 → HKDF-SHA256 (hybrid KEM, §2) |
+| Link key agreement | X25519 (static + ephemeral) ‖ ML-KEM-768 → HKDF-SHA256 |
+| Header stream cipher | ChaCha20 |
+| Header MAC | HMAC-SHA256 |
+| Payload | LIONESS (ChaCha20 + keyed BLAKE2b, 4 rounds) |
+| Link frames | ChaCha20-Poly1305, one key per direction, 64-bit counter nonce |
+| Signatures | Ed25519 (node identity, authorities, service and endpoint descriptors) |
+| Key derivation | keyed BLAKE2b (`kdf(s, label)`), HKDF-SHA256 |
+
+## 2. Packet format v2: hybrid post-quantum Sphinx
+
+```
+PACKET (14080 B) = E_0(1120) ‖ beta(4 × 1184 = 4736) ‖ gamma(32) ‖ payload(8192)
+E       = e(32, one-time X25519 public key) ‖ ct(1088, ML-KEM-768 ciphertext)
+one hop of beta = routing(32) ‖ gamma_next(32) ‖ E_next(1120)
+routing = flag(1) ‖ delay_ms(4, big-endian) ‖ target(16) ‖ extra(11)
+node key bundle (BUNDLE, 1216 B) = X25519 pk(32) ‖ ML-KEM-768 ek(1184)      (new every epoch, §8b)
+```
+
+Flags: `RELAY=1`, `DELIVER_EXIT=2`, `DELIVER_MAILBOX=3`, `FINAL_DROP=4`, `DELIVER_ENDPOINT=5`.
+
+**Hop secret (hybrid KEM combiner)**
+```
+sender: e ← random, dh = X25519(e, X_i), (ss, ct) = ML-KEM.Encaps(K_i)
+node:   dh = X25519(x_i, e),             ss = ML-KEM.Decaps(k_i, ct)
+s_i = HKDF-SHA256(dh ‖ ss, info = "MOSAIC sphinx v2" ‖ e ‖ H(ct), 32)
+rho, mu, pi, tag = kdf(s_i, label)
+```
+An attacker must break **both** X25519 and ML-KEM to learn a hop secret. Every hop has its own independent `e`
+and `ct`, so there is no blinding chain to attack.
+
+**Creation (sender)**
+1. For each hop on the path, produce `(E_i, s_i)` as above.
+2. Filler: `phi_0 = ε`, `phi_{i+1} = (phi_i ‖ 0^1184) ⊕ ChaCha20(rho_i)[len(beta)+1184−|phi_i|−1184 :]`.
+3. Last hop: `beta_{n−1} = (routing_{n−1} ‖ rand) ⊕ ChaCha20(rho_{n−1}) ‖ phi_{n−1}`, `gamma = HMAC(mu, beta)`.
+4. Back to front: `beta_i = (routing_i ‖ gamma_{i+1} ‖ E_{i+1} ‖ beta_{i+1}[:len−1184]) ⊕ ChaCha20(rho_i)`.
+5. The payload is `0^16 ‖ body`. Apply `LIONESS_enc(pi_i)` from the last hop back to the first.
+
+**Processing (node)**
+1. `s = decap(E_0)`. Check `HMAC(mu, beta) == gamma` (swapping `E` changes `s`, so the check fails).
+2. If `tag` is in the replay cache of that epoch key, drop the packet. If the cache is full, refuse it (§8c).
+3. `B = (beta ‖ 0^1184) ⊕ ChaCha20(rho)`; `routing = B[0:32]`, `gamma' = B[32:64]`, `E' = B[64:1184]`, `beta' = B[1184:]`.
+4. `payload' = LIONESS_dec(pi, payload)`. For `RELAY`, hold the packet for `delay_ms`, then send `E' ‖ beta' ‖ gamma' ‖ payload'`.
+
+**The gateway is not a Sphinx hop.** The client builds a packet that starts at the first mix layer (L1) and hands it
+to its gateway (`F_FORWARD = L1 id ‖ packet`). The gateway forwards it after an exponentially distributed delay
+(mean 20 ms). The gateway already knows the client, so an extra KEM layer for it would add nothing and would cost
+1184 B of header; this is why `MAX_HOPS = 4`.
+
+**SURB** = `first_hop(16) ‖ header(5888) ‖ k0(32)` = 5936 B. The responder sends the header followed by
+`LIONESS_enc(k0, 0^16 ‖ body)`. Every hop applies `dec`. The creator of the SURB re-applies `enc` with the hop keys
+in reverse, then `dec` with `k0`, and checks the integrity prefix.
+
+## 3. Link layer
+
+```
+I → R : "MOSAIC/2" ‖ e_I(32) ‖ ML-KEM.Encaps(K_R).ct(1088)
+R → I : e_R(32) ‖ HMAC(k_c, "responder-confirm")
+k_ir ‖ k_ri ‖ k_c = HKDF(DH(e_I, S_R) ‖ ss_kem ‖ DH(e_I, e_R), "MOSAIC link v1" ‖ H(transcript))
+```
+
+After the handshake every frame has a fixed size: plaintext 14104 B (`type(1) ‖ body ‖ zero padding`),
+ciphertext 14120 B. Nodes refuse links with any version other than `MOSAIC/2`.
+
+| type | Meaning |
+|---|---|
+| 1 PACKET | A Sphinx packet |
+| 2 DELIVER | Gateway → client: `surb_id(8) ‖ payload(8192)` |
+| 3 REGISTER | Client → gateway: `mailbox_secret(32)`. Mailbox id = `H("MOSAIC mailbox", secret)[:16]`, so publishing the id does not let anyone claim the mailbox |
+| 4 DUMMY | Cover |
+| 5 FORWARD | Client/service → gateway: `target(16) ‖ packet` (first hop plus packet; used for all client packets and for SURB replies) |
+| 6 ENDPOINT_FRAG | Exit → endpoint entry port: one fragment |
+
+## 4. Diamond split layer (SSMS)
+
+Every end-to-end cell is split k-of-n before it is put into Sphinx.
+
+```
+K ← random(32);  C = ChaCha20-Poly1305(K, nonce = 0, m, ad = "MOSAIC-split-v1")      (|C| = |m| + 16)
+split C into k rows R_0..R_{k-1} of length l = ceil(|C| / k), zero-padded
+Shamir: a_0 = K, a_1..a_{k-1} ← random(32)
+fragment i (x = i + 1, in GF(2^8) with reduction polynomial 0x11B):
+    piece_i     = Σ_j x^j · R_j          (Rabin IDA, Vandermonde rows)
+    key_share_i = Σ_j x^j · a_j
+FRAGMENT (Sphinx body, ≤ 8176 B) = 0xF5 ‖ msg_id(16) ‖ idx(1) ‖ k(1) ‖ n(1) ‖ |C|(2) ‖ key_share(32) ‖ piece_len(2) ‖ piece
+```
+
+- Reassembly: take any k distinct fragments, invert the Vandermonde matrix: `R = V⁻¹·pieces`,
+  `K = (V⁻¹·key_shares)[0]`, then verify the AEAD. If it fails, try another k-subset (at most 32 tries per message;
+  a message that exhausts them is marked done and never retried).
+- One fragment carries up to 8120 B (8176 − 56 B header); the largest message is `k·8120 − 16` B.
+  Messages that fit in one fragment use k = 1, i.e. n replicas.
+- Path selection: fragment i uses gateway `lanes[(off + i) mod G]`. In each mix layer, nodes are grouped into
+  **independence groups** (§9) and every fragment of a message takes a different group; paths never share a group.
+  If there are fewer groups than n, n is reduced instead of reusing a node (`paths_clamped`). All fragments go to the
+  same exit (the right-hand corner of the diamond) unless the destination is a service or an endpoint.
+- Replies: the client hands over SURB **sets** (n SURBs over disjoint paths). The exit splits each reply cell
+  `reply_k`-of-n and puts one fragment into each SURB of a set.
+
+## 5. End-to-end cells (client ↔ exit)
+
+Plaintext cell before splitting = `type(1) ‖ session(16) ‖ seq(4) ‖ len(2) ‖ data(≤ k·8120 − 39)`
+
+- Upstream: `OPEN {json host, port, reply_k}`, `DATA`, `CLOSE`,
+  `SURBS {count(1) ‖ set size n(1) ‖ epoch(4) ‖ SURB(5936)…}`, `DROP` (drop cover is not split).
+- Downstream: `CONNECTED`, `DATA`, `CLOSE`, `ERROR`.
+- Each direction has its own `seq`. Poisson delays reorder cells, so the receiver reorders them.
+- Flow control: the exit reads from TCP only while it holds SURB sets, so the number of sets the client has
+  supplied is the downstream congestion window. It starts at 4 and grows by one per `D_DATA` received, up to the
+  profile's `window` (slow start).
+
+## 6. Native services (.mosaic)
+
+- Address: `base32(H("mosaic-service", identity_pk)[:20]) + ".mosaic"` — a self-authenticating name.
+- The service descriptor `{address, identity_pk, x25519_pk, mlkem_pk, intros[(gateway_id, mailbox_id)], published}`
+  is signed with Ed25519. Authorities only carry it in the `services` list of the consensus. Clients verify the
+  address and signature themselves, so authorities need not be trusted for it. Lookups download the whole
+  consensus, so nobody learns which service a client looks up.
+- Forward path: fragment i travels `client → G_i → L1 → L2 → L3 → intro_gateway_(i mod m)` with the final
+  instruction `DELIVER_MAILBOX(intro mailbox)`. The service collects fragments, reverses SSMS and opens the E2E layer.
+- E2E:
+  ```
+  INIT   = 0xE1 ‖ conn(16) ‖ nonce(12) ‖ e_c(32) ‖ ML-KEM ct(1088) ‖ AEAD(k_up, ts(8) ‖ ek_c(1184) ‖ cell)
+  UP     = 0xE2 ‖ conn ‖ nonce ‖ AEAD(k_up, cell)                                   (before the ratchet)
+  DOWN_R = 0xE4 ‖ conn ‖ nonce ‖ e_s(32) ‖ ct2(1088) ‖ AEAD(k2_down, cell)           (the service's first reply)
+  UP2    = 0xE5 ‖ conn ‖ nonce ‖ AEAD(k2_up, cell)     DOWN2 = 0xE6 ‖ conn ‖ nonce ‖ AEAD(k2_down, cell)
+  k_up ‖ k_down   = HKDF(X25519(e_c, S) ‖ ss_kem, "MOSAIC e2e v1" ‖ conn ‖ e_c ‖ H(ct) ‖ S)
+  k2_up ‖ k2_down = HKDF(X25519(e_s, e_c) ‖ ML-KEM.Decaps(ek_c, ct2),
+                         "MOSAIC e2e ratchet v1" ‖ conn ‖ e_c ‖ e_s ‖ H(ct2) ‖ k_up ‖ k_down)
+  ```
+  INIT older than 10 minutes is refused. One-time secrets (`e_c`, `ek_c`, `e_s`) are erased right after the
+  ratchet. After UP2 the service refuses UP (old keys). The client buffers up to 64 DOWN2 messages that arrive
+  before DOWN_R and opens them after the ratchet. `conn` must equal the cell's session id. Before INIT arrives,
+  the service buffers UP messages up to 1000 connections, 64 per connection and 16 MB in total.
+- Replies: the service sends SURB packets to its own gateway (`F_FORWARD = target(16) ‖ packet`). The gateway
+  forwards them to the first hop, so no mix learns the service's IP address.
+
+## 6b. Multi-entry endpoints (public servers)
+
+- Descriptor `{domain, host, ports[], identity_pk, x25519_pk, mlkem_pk (E2E), link_fp, published}`, signed with
+  Ed25519. `link_fp = H("MOSAIC link bundle", link_x25519_pk, link_mlkem_pk)`.
+- Discovery: when an HTTPS response carries the `Mosaic-Endpoint` header, the browser fetches
+  `https://<domain>/.well-known/mosaic.json` over HTTPS and checks that `domain` matches and the signature is valid.
+  The domain's TLS certificate vouches for the binding between domain and keys.
+- Forward path: for each message the exits are shuffled; fragment i goes to exit `X_i` and entry port
+  `ports[i mod m]`. The final Sphinx instruction is `DELIVER_ENDPOINT (0x05)` with body
+  ```
+  0xED ‖ port(2) ‖ hlen(1) ‖ host ‖ link_fp(32) ‖ FRAGMENT
+  ```
+  so the fragment capacity drops to `8120 − (36 + |host|)`.
+- Exit → entry link: the responder first sends its static key bundle (32 + 1184 B); the exit checks it against
+  `link_fp` and then runs the normal hybrid handshake. Each `F_ENDPOINT_FRAG (6)` frame carries one fragment.
+  The exit's policy (private addresses, ports) still applies.
+- The server collects fragments, reverses SSMS, opens the E2E layer (the same INIT/UP/DOWN as §6) and connects to
+  the backend of the virtual port.
+- Replies: the server sends SURB packets round-robin over its connected exit links as `F_FORWARD`; the exits
+  forward them to the first hop.
+
+## 7. Browser HTTPS-only policy
+
+On the ordinary internet only `https://` is used. Plain `http://` requires an explicit confirmation (`ok=1`), and
+HTTPS→HTTP redirects and HTTP subresources are blocked. `.mosaic` and registered multi-entry endpoint domains
+allow `http://` because they are inside an E2E tunnel.
+
+## 8. Traffic scheduling
+
+- Client: independently on each gateway link, every `Exp(λ_P)` interval it sends a real message if one is queued,
+  otherwise a DROP cover packet. Separately it sends loops every `Exp(λ_L)` and drops every `Exp(λ_D)`.
+- Gateway: for each client, every `Exp(λ_down)` it sends a message from the mailbox, or a DUMMY if it is empty.
+- Mix and gateway nodes: every `Exp(λ_M)` they send a loop over L1 → L2 → L3 → themselves.
+- The sender draws each hop delay from `Exp(1/μ)`; nodes cap it at 30 s.
+
+## 8b. Sphinx key rotation (epochs)
+
+- `epoch = floor(time / EPOCH_LEN)`, `EPOCH_LEN` = 3600 s by default. Every epoch a node generates a **fresh random**
+  Sphinx key bundle (not derived from a long-term key) and lists the public bundles for the current and the next
+  epoch, signed, in `sphinx_epochs` of its descriptor.
+- Nodes keep only `{e−1, e, e+1}` and erase the rest, together with the replay cache of each epoch. Packets
+  recorded for an erased epoch cannot be decrypted even if the node is seized (forward secrecy).
+- Headers carry no epoch marker. Nodes try their keys starting with the current epoch; the header MAC picks the
+  right one.
+- The `e−1` key is only a **grace period for packets already in flight**. New SURB replies use only sets with
+  `epoch ≥ current`; the SURBS cell carries the epoch it was built for (`count(1) ‖ size(1) ‖ epoch(4) ‖ SURB…`).
+  Exits discard sets from past epochs, and clients count expiry with the same FIFO rule and send fresh sets.
+- In the last quarter of an epoch, clients build SURBs with next-epoch keys (pre-roll). When the epoch changes,
+  every open stream is refilled.
+- Clients look up descriptors on the path in the latest consensus every time they build a packet; descriptors held
+  by a link or stream may be stale.
+
+## 8c. Replay cache
+
+There is one cache per epoch key, created and erased with the key. It remembers the tag (first 16 bytes) of every
+packet processed while the key is alive. When it reaches its limit (default 4 million) new packets are refused
+(fail-closed) rather than forgetting old tags.
+
+## 9. Directory
+
+- Descriptor: `{node_id = H(identity_pk)[:16], role, host, port, identity/sphinx/link/mlkem public keys,
+  sphinx_epochs, published, exit_policy, family}`, signed with Ed25519.
+- Authorities sign and serve a list of descriptors within their TTL, plus the epoch.
+- **Consensus period (`valid_after`).** Time is divided into periods of length P (default 300 s,
+  `MOSAIC_CONSENSUS_PERIOD`, at most `EPOCH_LEN/8` so epoch keys spread within a quarter epoch, at least 1 s).
+  In the document for period k, `{epoch, valid_after = k·P, descriptors, services}`, the descriptors are **for each
+  node, the last descriptor registered before k·P**. That list is the same whenever it is computed, so within a
+  period every node and client uses exactly the same node list. Nodes that join or re-register (e.g. key rotation)
+  mid-period appear from the next period. `services` are not used for routing and are reflected immediately.
+  - Why: if everyone used the list as of the moment they fetched it, a client could pick a next hop that a mix
+    does not know yet while nodes are joining, and the mix would drop the packet. Also, authorities carrying
+    descriptors of the same node from different moments split the digest vote, which could drop the node.
+  - Nodes fetch the new document right after a period starts (maintenance tick ≤ 2 s). Clients fetch after a
+    random delay of up to min(2 s, P/4) past the boundary. A node that meets an unknown next hop while holding a
+    previous-period document fetches the new one immediately and looks again.
+  - Documents without `valid_after` are treated as 0 (compatible with older versions).
+- Clients verify signatures against pinned authority keys. A descriptor is used only if its digest appears in at
+  least `threshold` documents. Each authority gets one vote per descriptor; a malformed document or descriptor is
+  skipped on its own.
+- Mix layers: sort mixes by `H("layer", epoch, node_id)` and assign layers round-robin.
+- Authorities limit nodes per public /24 (IPv6 /48) (default 2) and support an allowlist.
+- **Independence groups** come from the signed `family` of a descriptor, then the public /16 (IPv6 /32), then the
+  node itself. The fragments of one message cross a different group in every layer, and no path repeats a group.
