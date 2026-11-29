@@ -1,0 +1,157 @@
+# Threat model and security analysis
+
+**English** · [한국어](../ko/threat-model.md)
+
+What MOSAIC is designed to hide, from whom, and where it stops. Read this before relying on MOSAIC for anything
+that matters. The short version of the limits: MOSAIC has **not been independently audited** and there is **no
+public network yet**, so the crowd you can hide in is small.
+
+## Adversaries
+
+| Adversary | Can see | Cannot see (design goal) |
+|---|---|---|
+| **Your ISP or local network** | That you connect to MOSAIC gateways; roughly your bandwidth ceiling | Destinations, content, or when you actually communicate (upstream Poisson cover, downstream dummies, all frames the same size) |
+| **Malicious gateway** | Your IP; the number of packets on its own link (you use several gateways, so only part of your traffic) | Destinations and content. It can't tell loop and drop cover from real packets |
+| **Malicious mix** | Previous and next hop; at most one fragment per message (diamond) | Its position on the path, path length, sender, receiver, content. Dropping or delaying fragments doesn't stop delivery until more than n−k are lost |
+| **Many compromised nodes** | The fragments crossing nodes it controls | To gather k fragments of one message it must control k nodes on different paths; even then every fragment is still under Sphinx layers |
+| **Malicious exit** | Destination and (without TLS) content | Your IP, your gateways, your sessions with other sites (each site uses its own exit) |
+| **Destination website** | The exit's IP; uniform HTTP headers | Your IP, JavaScript fingerprints, cookies from other sites |
+| **Global passive observer (state level)** | Timing and volume of every link | Linking sender to receiver for an individual message: exponential per-hop delays (Poisson mixing) and cover traffic blur input/output correlation probabilistically |
+| **Active attacker (delay, block, inject)** | Partly | Replays are caught by the tag cache; header and payload tampering by the MAC and LIONESS. (n−1) attacks and selective blocking are flagged by loop-loss alerts |
+| **"Harvest now, decrypt later" quantum attacker** | Recorded traffic | Link contents, packet routing and service content: links, Sphinx packets and E2E all combine X25519 with ML-KEM-768, so both must be broken |
+
+## Exit capture: how MOSAIC differs from Tor
+
+Ordinary web servers don't speak MOSAIC, so somebody has to open the final TCP connection to them. Tor, Nym and
+I2P outproxies all have this point; no protocol can remove it for servers that don't cooperate. MOSAIC handles it
+in three layers.
+
+| | Tor | MOSAIC (server doesn't speak MOSAIC) | MOSAIC **multi-entry endpoint** | MOSAIC `.mosaic` service |
+|---|---|---|---|---|
+| Where a message is reassembled | Exit | Exit | **The server itself** (several entry ports) | **The service itself** |
+| One exit compromised | Destination, timing, (HTTP) content | Destination, amount of TLS ciphertext | Destination, one fragment per message (E2E ciphertext) | No exit |
+| **All** exits compromised | Same | Same | Fragments combine only to E2E ciphertext; to block a message they must drop n−k+1 fragments | No exit |
+| Exit + entry observed | Sender identified by timing correlation | Poisson mixing, cover and splitting break the correlation (only long-term statistical attacks remain) | Same | Same |
+| Plaintext exposure | If HTTP | **HTTPS-only** by default | E2E (safe even over HTTP) | E2E |
+| Server IP | Public | Public | Public (it is a public server) | Hidden |
+
+When a server supports multi-entry, the exit is no longer "the place where your message comes together". It just
+carries one fragment to one of the server's entry ports. All it learns is "someone (anonymous) sent something
+(one fragment of E2E ciphertext) to shop.example". Only when the server doesn't speak MOSAIC does one exit open the
+connection for you, as in Tor, and even then HTTPS-only and mixing limit the damage.
+
+## Security review log
+
+### Round 2 (internal)
+
+| Severity | Issue | Fix |
+|---|---|---|
+| High | **Mailbox hijack**: the mailbox id published in a service descriptor was enough to REGISTER at the gateway and steal or cut off the service's fragments | Mailbox id = H(secret); REGISTER requires the secret |
+| High | **Sanitizer bypass → direct connection**: `<svg><a xlink:href>`, MathML `href`, attributes like `cite`/`longdesc`, and SVG SMIL (`<set>`/`<animate>`) rewriting links at runtime were missed. A click connected directly, revealing the IP; CSP does not stop navigation | URL attributes are default-deny on every element (proxy path, internal `#`, or removed); SMIL elements are removed; the shell's **navigation guard** blocks again at click/submit time |
+| Medium | Secure cookies were sent over plain HTTP (an exit could steal the session) | Not sent over plaintext; plaintext responses can't set Secure cookies; public-suffix `Domain` refused |
+| Medium | Downloaded files (PDF, office) opened in external programs can connect outside MOSAIC, with no warning; PDFs opened inline | A warning page before saving; subresources never trigger downloads |
+| Availability | A 64 KB read limit on consensus documents broke clients once the network had ~20 nodes | Limit raised to 64 MB |
+| Low | Service E2E sessions accumulated forever; cleaning them up would have allowed replaying a recorded INIT | Sessions are cleaned up with tombstones; INIT carries an authenticated timestamp and expires after 10 minutes |
+| Low | Content iframes had popup permission | Removed (the shell opens new windows as tabs) |
+
+### Round 3 (external static audit)
+
+An external auditor statically analyzed the public repository. Every finding was checked against the code; extra
+problems found along the way were fixed too. All have regression tests in `reference/python/tests/test_audit2.py`.
+
+| ID | Severity | Issue | Fix |
+|---|---|---|---|
+| MOSAIC-02 | High | A hand-maintained public-suffix list missed `co.nz` and others: `attacker.co.nz` and `victim.co.nz` became the same site and `Domain=co.nz` cookies leaked across sites | Site = eTLD+1 from the Mozilla Public Suffix List (built in, never downloaded at runtime); public-suffix `Domain` cookies refused; cookie Path/Expires/Max-Age/`__Host-` per RFC 6265bis |
+| MOSAIC-03 | Medium | Pre-authentication UP queue: the connection limit was checked after insertion and there was no byte limit | Checked before insertion; limits on waiting connections, items per connection and total bytes |
+| MOSAIC-04 | Medium | Reassembler grew past `max_pending` after eviction | Refuse when still full after eviction (fail-closed); byte and completed-set limits |
+| (extra) | Medium | Forged fragments could explode k-subset retries (C(16,8) = 12870 attempts); abandoned messages were retried | At most 32 attempts per message; abandoned messages are marked done |
+| MOSAIC-05 | Low | One well-signed but malformed descriptor aborted the whole consensus computation | Each document and descriptor is isolated |
+| (extra) | **High** | **One** authority listing the same descriptor several times got several votes and could pass the threshold alone, injecting fake nodes | One vote per authority per descriptor |
+| MOSAIC-06 | Medium (design) | Path, gateway and exit selection, delays and splitting used a non-cryptographic PRNG | All security-relevant randomness comes from the OS CSPRNG |
+| M-01 | Medium | The replay cache silently forgot old tags at its size limit, allowing replays while the same epoch key was alive | Cache lifetime = epoch key lifetime; never forgets while the key lives; refuses new packets when full |
+| M-02 | — | No replay protection for E2E UP | Withdrawn by the auditor; cells are de-duplicated by `seq` |
+| Structural | High | Path independence: with fewer nodes than n in a layer, nodes were reused; several nodes of one operator counted as independent | **Independence groups** (operator family, public /16, node); never reuse, reduce n instead (`paths_clamped` shown in the UI) |
+| Structural | High | Sybil: no registration limits | Per-/24 (/48) limit, allowlist mode, signed family. **Not a complete solution** (limit 6 below) |
+| Structural | High | A leaked service long-term key decrypted every recorded session | E2E **hybrid ratchet** with one-time X25519 + ML-KEM keys; only the INIT (the connection request) depends on the long-term key |
+
+### Round 4 (cross-implementation testing and fuzzing, 0.1.0–0.2.0)
+
+Running the Rust implementation and the Python reference side by side in one network, and fuzzing every parser,
+found the following. Each has a regression test.
+
+| Severity | Issue | Fix |
+|---|---|---|
+| High | Every participant used the node list as of the moment it fetched it: while nodes joined, mixes dropped packets for next hops they didn't know yet, and authorities carrying different-moment descriptors could split the vote | **Period-fixed consensus** (`valid_after`): everyone in a period uses the same list ([protocol §9](protocol.md#9-directory)) |
+| High | Gateways silently dropped client packets whose first hop wasn't in their (older) consensus | Refresh and retry; failures are counted and logged |
+| Medium | CSS: EOF-terminated `@import` strings and unterminated `url(` escaped rewriting (valid CSS that loads the URL; CSP was the only barrier) | Default-deny for any `@import`/`url(` not produced by the rewriter; CSS escapes (`u\72l(`) decoded before checking |
+| Medium | Decompression bomb: a 30 KB gzip response expanded without limit | Decompressed output capped at 25 MB |
+| Low | SOCKS proxy (Python) didn't pass on half-close; clients reading to EOF hung | Half-close propagated |
+| Low | Rust nodes registered their first descriptor before generating epoch keys | Keys generated first |
+
+## Known limits, stated honestly
+
+1. **Not audited.** The Rust implementation forbids `unsafe` code, erases key material from memory when it is
+   dropped (`zeroize`), checks integer overflow in release builds and is fuzzed (property tests on every network
+   parser and the sanitizer). It relies on established crates (RustCrypto, dalek, ml-kem, rustls) for constant-time
+   primitives, but MOSAIC's own code has had no side-channel review, and DoS resistance is not yet at production
+   level for a hostile public network.
+2. **Scope of post-quantum protection.** Links, packets (Sphinx v2) and service E2E (ratchet) all combine X25519 with
+   ML-KEM-768. What remains classical are **signatures** (Ed25519: node descriptors, authority consensus, service
+   addresses). A future quantum attacker could forge signatures, but that is an active attack on the directory from
+   that point on; it does not decrypt traffic recorded today. Hybrid ML-DSA signatures are on the roadmap. The cost
+   of PQ packets: 14 KB instead of 2.4 KB.
+3. **Long-term intersection and statistical disclosure.** If you talk to the same party repeatedly for weeks or
+   months, no mixnet fully stops a global observer's statistical attack. More cover (`paranoid`) and staying online
+   only slow it down.
+4. **The interactive profile is a trade-off.** 20 ms mean delay per hop is stronger than Tor but much weaker against
+   correlation than `paranoid`.
+5. **Reliability.** Links are TCP, so packets don't vanish in normal operation. When a node fails or drops packets,
+   the diamond absorbs up to n−k losses per message; beyond that the stream stalls and times out (120 s). There is no
+   cell-level retransmission yet (roadmap).
+6. **Sybil attacks.** Per-network limits, the allowlist and signed families exist, but an attacker can rent many
+   networks and hosting providers, and families are self-declared. A public network needs operator verification,
+   bandwidth measurement and uptime-weighted selection. The client's /16 grouping partly limits packing one hoster.
+7. **Key rotation.** Sphinx keys are fresh every epoch (1 h by default) and erased one epoch later (forward secrecy,
+   with replay caches). Nodes whose clocks are far off drop packets (±1 epoch tolerated).
+8. **Browser compatibility.** The default mode runs no JavaScript, so single-page apps and some logins don't work.
+   `--chromium --allow-js` works but exposes a Chromium fingerprint.
+9. **Your own behavior.** Logging in, typing your real name, or reusing an account can't be hidden by any protocol.
+10. **The two corners of the diamond.** For the ordinary web, the exit must reassemble the message, so it receives
+    every fragment (the right corner); splitting adds no confidentiality at the exit. HTTPS-only and end-to-end TLS
+    carry that. Use `.mosaic` services when you need no exit at all. On the left corner, more gateways also means
+    more nodes that know your IP; the default of 2 is a compromise.
+11. **Cost of splitting.** Bandwidth is about n/k times. When a layer has fewer independence groups than n, n is
+    reduced, so on a small network `paranoid` splitting is narrower than configured (shown in the network panel).
+12. **`.mosaic` services.** With the ratchet a leaked long-term key doesn't expose data, but the INIT (connection
+    request) still decrypts with it. A service's intro gateways know its IP and the volume it receives. Service
+    descriptors are public in the consensus, so the list of services is not hidden (blinded-key directory: roadmap).
+13. **Multi-entry endpoints.** The server must cooperate (open entry ports, publish `.well-known`). If all entries are
+    ports on one IP, an observer in front of the server learns that it receives MOSAIC fragments and how many (not
+    content or senders). Entries on different IPs and data centers make that harder (roadmap: per-entry hosts). The
+    first visit uses the normal exit path (HTTPS) because `.well-known` hasn't been fetched yet; pre-register trusted
+    endpoints with `--endpoint-file`.
+14. **Small network.** Anonymity comes from the crowd. Until a public network with many users and independent
+    operators exists, MOSAIC can't give the protection its design allows.
+
+## Roadmap
+
+- [x] KEM-based hybrid PQ packet format (Sphinx v2: per-hop X25519 + ML-KEM-768)
+- [ ] Hybrid ML-DSA signatures (directory, service addresses)
+- [x] Per-epoch Sphinx key rotation, replay cache expiry, SURB epoch expiry and pre-roll
+- [x] Diamond k-of-n multipath splitting (tolerates n−k lost fragments)
+- [ ] Cell-level ACK and retransmission (SURB-based, for losses beyond n−k)
+- [x] `.mosaic` native services: no exit, hybrid PQ E2E, anonymous in both directions
+- [x] HTTPS-only mode (downgrade and mixed-content blocking)
+- [x] Service E2E forward secrecy (one-time X25519 + ML-KEM hybrid ratchet)
+- [x] Path independence (operator family, public /16 groups); authority per-network limits and allowlist
+- [x] Period-fixed consensus (every participant uses the same node list within a period)
+- [ ] Public-network Sybil resistance: operator verification, bandwidth measurement, uptime weighting
+- [ ] Blinded-key service directory (you can't learn a service exists without its address)
+- [x] Multi-entry endpoints: the server reassembles fragments from different exits (no exit convergence point)
+- [ ] Per-entry IPs/hosts; publishing entry descriptors in DNS (HTTPS RR)
+- [ ] Persistent gateway guards; AS-level path diversity
+- [ ] Authority agreement protocol (one jointly signed document); bandwidth measurement
+- [ ] Pluggable transports (traffic obfuscation) against blocking
+- [x] Rust implementation (memory-safe, `unsafe` forbidden, keys zeroized) with property-based fuzzing
+- [ ] Independent security audit; side-channel review of MOSAIC's own code
+- [ ] Browser: embedded renderer sandbox (WebView), restricted JavaScript policy

@@ -1,0 +1,63 @@
+# MOSAIC server role as a hardened systemd service.
+#
+#   sudo useradd --system --home-dir /var/lib/mosaic --shell /usr/sbin/nologin mosaic
+#   sudo install -d -o mosaic -g mosaic -m 0700 /var/lib/mosaic
+#   sudo -u mosaic mosaic init node --role mix --dir /var/lib/mosaic --public-host <host> --authority <spec> ...
+#   sudo cp mosaic@.service /etc/systemd/system/ && sudo systemctl daemon-reload
+#   sudo systemctl enable --now mosaic@node        # reads /var/lib/mosaic/node.toml
+#
+# The instance name is both the subcommand and the config file name: mosaic@authority, mosaic@node,
+# mosaic@serve, mosaic@endpoint. Keys and configs belong to the `mosaic` user (mode 0600).
+# See docs/en/operator-guide.md.
+
+[Unit]
+Description=MOSAIC %i
+Documentation=https://github.com/ljw097/MOSAIC/tree/main/docs/en/operator-guide.md
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+ExecStart=/usr/local/bin/mosaic --log-format json %i --config /var/lib/mosaic/%i.toml
+Restart=on-failure
+RestartSec=5s
+TimeoutStopSec=15s
+
+User=mosaic
+Group=mosaic
+StateDirectory=mosaic
+StateDirectoryMode=0700
+RuntimeDirectory=mosaic-%i
+Environment=MOSAIC_STATE_DIR=%t/mosaic-%i
+
+# Hardening: no new privileges, read-only system, no device or kernel access.
+NoNewPrivileges=yes
+ProtectSystem=strict
+ReadWritePaths=/var/lib/mosaic
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+ProtectProc=invisible
+ProcSubset=pid
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources
+CapabilityBoundingSet=
+AmbientCapabilities=
+UMask=0077
+LimitNOFILE=65536
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,18 @@
+[workspace]
+resolver = "2"
+members = ["crates/mosaic-core", "crates/mosaic-net", "crates/mosaic-browser", "crates/mosaic-cli"]
+
+[workspace.package]
+version = "0.2.0"
+edition = "2021"
+license = "Apache-2.0"
+rust-version = "1.88"
+
+[profile.release]
+lto = "thin"
+codegen-units = 4
+panic = "abort"
+overflow-checks = true
+
+[profile.dev.package."*"]
+opt-level = 2

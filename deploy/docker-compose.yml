@@ -1,0 +1,30 @@
+# Examples. Run from the repository root:
+#   docker compose -f deploy/docker-compose.yml up demo        # local network + browser on 127.0.0.1:8118
+#   docker compose -f deploy/docker-compose.yml up node        # a real node, config in ./mosaic-data/node.toml
+#
+# Create the node config first (keys stay in the volume, owned by the container user):
+#   docker compose -f deploy/docker-compose.yml run --rm node init node --role mix \
+#       --dir /var/lib/mosaic --public-host <your-public-host> --authority <spec> ...
+#   then edit ./mosaic-data/node.toml so that listen = "0.0.0.0:7100" and key = "/var/lib/mosaic/node.key"
+
+services:
+  demo:
+    build: ..
+    image: mosaic:latest
+    command: ["demo", "--no-open"]
+    network_mode: host          # the demo binds its browser and SOCKS5 to 127.0.0.1 on the host
+    stop_grace_period: 10s
+
+  node:
+    image: mosaic:latest
+    build: ..
+    command: ["node", "--config", "/var/lib/mosaic/node.toml"]
+    ports:
+      - "7100:7100"             # MOSAIC link port (public)
+      - "127.0.0.1:9101:9101"   # Prometheus metrics (keep private); set metrics = "0.0.0.0:9101" in node.toml
+    volumes:
+      - ./mosaic-data:/var/lib/mosaic
+    restart: unless-stopped
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]

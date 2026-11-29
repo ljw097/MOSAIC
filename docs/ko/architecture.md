@@ -1,0 +1,102 @@
+# 구조
+
+[English](../en/architecture.md) · **한국어**
+
+코드가 어떻게 나뉘어 있는지, 요청이 그 안을 어떻게 지나가는지, 어떻게 검증하는지를 설명합니다. 와이어 형식은
+[protocol.md](protocol.md)에 있습니다.
+
+## 저장소 구성
+
+```
+crates/
+  mosaic-core/      프로토콜 로직, 입출력 없음: 암호, PQ Sphinx, 분할, 셀, E2E, 링크 핸드셰이크, 디렉터리
+  mosaic-net/       tokio 위의 네트워킹: 노드, 권한 서버, 클라이언트, SOCKS5, .mosaic 서비스, 엔드포인트, 테스트망
+  mosaic-browser/   브라우저 서버: HTML/CSS 정화기, HTTP 페처(rustls), 쿠키 저장소, 셸 정적 파일, 다국어 문자열
+  mosaic-cli/       실행 파일 `mosaic`: 명령, 설정 파일, init, 지표, status, check(MHS-1)
+reference/python/   참조 구현이자 상호운용 검증기 (pytest. Rust 상호운용과 혼합 망 포함)
+deploy/             systemd 유닛, docker-compose 예시
+docs/               en/(정본), ko/, ja/, zh-CN/, assets/
+Dockerfile, .github/workflows/   컨테이너 이미지, CI, 태그 기반 릴리스
+```
+
+### mosaic-core (입출력 없음)
+
+순수 함수와 상태 기계입니다. 소켓이 없고, 시각은 넘겨받을 때만 씁니다. `#![forbid(unsafe_code)]`, `clippy::unwrap_used` 금지,
+비밀은 `Zeroizing` 버퍼에 둡니다.
+
+| 모듈 | 책임 |
+|---|---|
+| `crypto` | CSPRNG, X25519, ML-KEM-768, Ed25519, 키 있는 BLAKE2b, HKDF, ChaCha20, LIONESS, AEAD |
+| `sphinx` | 홉 키, 패킷 생성과 처리, SURB (§2) |
+| `split` | k-of-n 분할(GF(2^8)의 Rabin IDA + Shamir)과 상한이 있는 재조립기 (§4) |
+| `cells` | 종단 셀과 SURB 묶음 직렬화 (§5) |
+| `e2e` | 하이브리드 래칫을 쓰는 서비스·엔드포인트 E2E 세션 (§6) |
+| `wire` | 링크 핸드셰이크와 고정 길이 프레임 (§3) |
+| `directory` | 기술자, 서명, 정규 JSON, 합의 계산과 투표 (§9) |
+| `bin/mosaic-interop` | Python 상호운용 테스트가 쓰는 JSON-lines 도구 |
+
+### mosaic-net
+
+| 모듈 | 책임 |
+|---|---|
+| `node` | 게이트웨이/믹스/출구: 링크 수락, Sphinx 처리, 재전송 캐시, 우편함, Poisson 하향과 루프 커버, 합의 갱신 |
+| `directory_net` | 권한 서버(주기 스냅숏), 등록, 합의 받기, 노드 키 |
+| `client` | Poisson 일정의 게이트웨이 레인, 독립 그룹 기반 경로 선택, 분할, SURB 공급, 스트림, 재조립 |
+| `socks` | 로컬 SOCKS5 (CONNECT, 사용자명 = 격리 키) |
+| `exit` | 출구와 백엔드 로직: 목적지·백엔드로 TCP 연결, 응답 SURB, 엔드포인트 조각 |
+| `service`, `endpoint`, `e2e_rx` | `.mosaic` 서비스 호스트, 다중 입구 엔드포인트 호스트, E2E 수신기 |
+| `testnet` | `mosaic demo`가 쓰는 프로세스 내 망 |
+
+### mosaic-browser
+
+`server`(셸 경로, API, 보안 헤더), `sanitizer`(html5ever의 WHATWG 토크나이저, WHATWG URL 파서, 기본 거부 방식의 URL·CSS 재작성),
+`fetcher`(SOCKS + rustls, 격리 키별 keep-alive 연결 풀, RFC 6265bis 쿠키, 상한 있는 압축 해제), `psl`(Public Suffix List),
+`i18n`(`i18n/*.json`의 문자열). 셸 자체는 `static/`의 정적 HTML/CSS/JS이고 실행 파일에 들어갑니다. Python 참조 구현도 같은
+파일을 씁니다.
+
+## 웹 요청이 지나는 길
+
+```
+평소 브라우저 ──HTTP──▶ mosaic-browser (127.0.0.1:8118)
+                          │ 정화·재작성, 쿠키, HTTPS 전용
+                          ▼
+                       SOCKS5 (127.0.0.1:9050) ──▶ 클라이언트
+                          │ 셀 → k-of-n 분할 → Sphinx 패킷 n개 (독립 경로마다 하나)
+                          ▼
+   게이트웨이 1 ─┐     L1 ── L2 ── L3     ┌─▶ 출구 ──TCP/TLS──▶ 웹사이트
+   게이트웨이 2 ─┼──▶  (Poisson 지연,     ├─▶ 서비스 (.mosaic, 출구 없음)
+                ┘     서로 다른 그룹)     └─▶ 여러 출구 ──▶ 엔드포인트 입구 포트
+                          ▲
+   응답: SURB 묶음 ───────┘ (reply_k-of-n으로 게이트웨이의 내 우편함에, Poisson 하향)
+```
+
+커버 트래픽(드롭, 루프, 게이트웨이 더미)은 같은 링크에서 같은 패킷 크기로 늘 흐릅니다.
+
+## 검증
+
+| 층 | 위치 | 보이는 것 |
+|---|---|---|
+| 단위 테스트 | `crates/*/src` | 모듈마다 알려진 답과 경계 사례 |
+| 속성 테스트(퍼징) | `crates/mosaic-core/tests/robustness.rs`, `crates/mosaic-browser/src/sanitizer.rs` | 어떤 입력에도 파서가 패닉하지 않음. 패킷·조각·E2E 메시지·프레임을 조금이라도 바꾸면 거부. 정화기 출력을 브라우저처럼 다시 읽어 능동 콘텐츠나 프록시를 거치지 않는 URL이 없음을 확인 |
+| 참조 테스트 | `reference/python/tests` | 프로토콜 동작 전체: 노드 손실 아래의 분할, 서비스, 엔드포인트, 키 로테이션, 감사 회귀 |
+| 상호운용 | `reference/python/tests/test_rust_interop.py` | 모든 형식에서 Rust와 Python이 서로의 바이트를 만들고 받아들임 |
+| 혼합 망 | `reference/python/tests/test_rust_mixed_network.py` | 두 구현의 권한 서버와 노드를 번갈아 섞은 한 망에서 양쪽 클라이언트가 출구와 양쪽이 호스팅한 서비스에 도달. 어디서도 패킷이 사라지지 않음 |
+
+```bash
+cargo test --release                                   # Rust
+cargo build --release -p mosaic-cli -p mosaic-core --bins
+cd reference/python && pip install -e '.[test]' && pytest -q tests   # 참조, 상호운용, 혼합 망
+```
+
+CI(`.github/workflows/ci.yml`)는 포맷 검사, 경고를 오류로 보는 clippy, 모든 테스트, 최소 Rust 버전(1.88) 빌드, macOS·Windows
+빌드, 참조 테스트, 컨테이너 빌드를 돌립니다.
+
+## 릴리스
+
+`vX.Y.Z` 태그를 푸시하면 `.github/workflows/release.yml`이 돕니다. Linux(x86_64, aarch64), macOS(x86_64, aarch64), Windows
+실행 파일을 빌드해 문서·배포 파일과 함께 묶고, 체크섬(`SHA256SUMS`)을 만들어, `CHANGELOG.md`에서 뽑은 릴리스 노트와 함께
+GitHub 릴리스에 올립니다. 컨테이너 이미지는 `ghcr.io`에 올립니다.
+
+```bash
+git tag -a v0.2.0 -m "MOSAIC 0.2.0" && git push origin v0.2.0
+```

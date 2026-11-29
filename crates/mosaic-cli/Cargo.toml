@@ -1,0 +1,24 @@
+[package]
+name = "mosaic-cli"
+description = "mosaic: MOSAIC node, authority, client + browser, .mosaic service host, endpoint, testnet"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "mosaic"
+path = "src/main.rs"
+
+[dependencies]
+mosaic-core = { path = "../mosaic-core" }
+mosaic-net = { path = "../mosaic-net" }
+mosaic-browser = { path = "../mosaic-browser" }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "io-util", "time", "sync", "signal"] }
+serde_json = { version = "1", features = ["preserve_order"] }
+hex = "0.4"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
+clap = { version = "4", features = ["derive"] }
+html5ever = "0.39"
+httparse = "1.10.1"
+toml = { version = "1.2.3", features = ["preserve_order"] }
