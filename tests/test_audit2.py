@@ -201,7 +201,7 @@ def test_authority_subnet_limit_and_allowlist():
     for i in range(5):
         d = Descriptor.create(NodeKeys.generate(), "mix", f"45.33.32.{i + 1}", 7000)
         if a.admit(d):
-            a.descs[d.node_id] = d
+            a.add_descriptor(d, at=0)
     assert len(a.descs) == 2                                 # 같은 /24에서는 2개까지만
     assert a.admit(Descriptor.create(NodeKeys.generate(), "mix", "45.79.1.1", 7000))
     assert a.admit(Descriptor.create(NodeKeys.generate(), "mix", "127.0.0.1", 7000))   # 테스트망 주소는 제한 없음

@@ -346,11 +346,16 @@ class MosaicClient:
     async def _refresh_loop(self):
         from . import directory as D
         while True:
-            # epoch 키 로테이션을 따라가도록 epoch 길이보다 자주 받는다
-            await asyncio.sleep(min(60.0, max(1.0, D.EPOCH_LEN / 4)))
+            # 새 주기가 시작된 직후에 받는다. 노드들도 경계 직후에 받으므로 모두가 같은 목록으로 넘어간다.
+            # 약간의 무작위 지연으로 모든 클라이언트가 같은 순간에 몰리지 않게 한다.
+            p = D.consensus_period()
+            wait = D.period_start() + p - time.time()
+            await asyncio.sleep(max(0.05, min(wait, 60.0)) + rng.uniform(0.05, min(2.0, p / 4)))
+            if not self.consensus.stale() and wait <= 60.0:
+                continue
             try:
                 c = await fetch_consensus(self.authorities, self.threshold)
-                if c.usable():
+                if c.usable() and c.valid_after >= self.consensus.valid_after:
                     self.consensus = c
             except Exception as e:      # noqa: BLE001
                 log.warning("consensus refresh failed: %s", e)

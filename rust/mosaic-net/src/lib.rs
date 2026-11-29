@@ -28,6 +28,28 @@ pub fn set_epoch_len(v: u64) {
     EPOCH_LEN.store(v.max(1), Ordering::Relaxed);
 }
 
+static CONSENSUS_PERIOD: AtomicU64 = AtomicU64::new(0);
+
+/// 합의 주기(초). 권한 서버 문서는 주기마다 고정된다 (주기 시작 전에 등록된 기술자만). 기본 300초,
+/// 환경변수 MOSAIC_CONSENSUS_PERIOD. epoch 키 로테이션이 epoch의 1/4 안에 퍼지도록 epoch_len/8을 넘지 않는다.
+pub fn consensus_period() -> u64 {
+    let mut p = CONSENSUS_PERIOD.load(Ordering::Relaxed);
+    if p == 0 {
+        p = std::env::var("MOSAIC_CONSENSUS_PERIOD").ok().and_then(|v| v.parse().ok()).unwrap_or(300);
+    }
+    p.min(epoch_len() / 8).max(1)
+}
+
+pub fn set_consensus_period(v: u64) {
+    CONSENSUS_PERIOD.store(v.max(1), Ordering::Relaxed);
+}
+
+/// 지금 주기의 시작 시각
+pub fn period_start() -> u64 {
+    let p = consensus_period();
+    mosaic_core::directory::unix_now() / p * p
+}
+
 pub fn current_epoch() -> u64 {
     mosaic_core::directory::unix_now() / epoch_len()
 }

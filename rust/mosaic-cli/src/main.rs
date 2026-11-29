@@ -322,6 +322,9 @@ async fn run(cli: Cli) -> Result<(), NetError> {
             }
         }
         Cmd::Testnet { base_port, gateways, mixes, exits, allow_private, upstream_proxy, socks: sp, browser_port, browser, lang } => {
+            if std::env::var("MOSAIC_CONSENSUS_PERIOD").is_err() {
+                mosaic_net::set_consensus_period(2); // 로컬 테스트망은 몇 초 안에 수렴하도록 짧은 합의 주기
+            }
             let tn = testnet::start(testnet::TestnetConfig {
                 base_port, gateways, mixes_per_layer: mixes, exits, allow_private,
                 upstream_proxy: upstream_proxy.as_deref().map(hostport).transpose()?, ..Default::default()

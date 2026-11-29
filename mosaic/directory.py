@@ -13,6 +13,7 @@ from __future__ import annotations
 import asyncio
 import ipaddress
 import json
+import os
 import logging
 import time
 from collections import Counter
@@ -23,10 +24,24 @@ from . import crypto as C
 log = logging.getLogger("mosaic.directory")
 DESCRIPTOR_TTL = 3600
 EPOCH_LEN = 3600            # Sphinx 키 로테이션 주기 (초). 테스트에서 줄일 수 있다.
+# 합의 주기(초). 권한 서버의 문서는 주기마다 고정된다: 주기 k의 노드 목록 = 주기 시작 전에 등록된 기술자들.
+# 그래서 같은 주기 안에서는 모든 노드와 클라이언트가 똑같은 노드 목록을 본다 (언제 받았는지와 무관하게).
+# 전에는 각자 받은 순간의 목록을 써서, 노드가 합류하는 동안 클라이언트가 고른 다음 홉을 믹스가 모르는 일이 생겼다.
+CONSENSUS_PERIOD = int(os.environ.get("MOSAIC_CONSENSUS_PERIOD", "300"))
 
 
 def current_epoch(now: float | None = None) -> int:
     return int((time.time() if now is None else now) // EPOCH_LEN)
+
+
+def consensus_period() -> int:
+    """실제 합의 주기. epoch 키 로테이션이 epoch의 1/4 안에 퍼지도록 EPOCH_LEN/8을 넘지 않는다."""
+    return max(1, min(CONSENSUS_PERIOD, EPOCH_LEN // 8))
+
+
+def period_start(now: float | None = None) -> int:
+    p = consensus_period()
+    return int((time.time() if now is None else now) // p) * p
 NUM_LAYERS = 3
 ROLES = ("gateway", "mix", "exit")
 
@@ -273,7 +288,10 @@ class Authority:
                  allowlist: set[bytes] | None = None):
         self.sk, self.pk = sk, C.ed25519.Ed25519PrivateKey.from_private_bytes(sk).public_key().public_bytes_raw()
         self.host, self.port = host, port
-        self.descs: dict[bytes, Descriptor] = {}
+        self.descs: dict[bytes, Descriptor] = {}           # 노드별 최신 기술자 (등록 상한 판정용)
+        # 노드별 등록 이력 (등록 시각, 기술자). 주기 문서는 "주기 시작 전 마지막 등록"으로 만든다.
+        self.history: dict[bytes, list[tuple[float, Descriptor]]] = {}
+        self._snap: tuple[int, list[dict]] | None = None
         self.services: dict[str, ServiceDescriptor] = {}
         self.server: asyncio.base_events.Server | None = None
         self.max_per_subnet, self.allowlist = max_per_subnet, allowlist
@@ -303,7 +321,7 @@ class Authority:
                 if ok:
                     old = self.descs.get(d.node_id)
                     if old is None or old.published <= d.published:
-                        self.descs[d.node_id] = d
+                        self.add_descriptor(d)
                 resp = {"ok": ok}
             elif req.get("op") == "publish_service":
                 d = ServiceDescriptor.from_json(req["descriptor"])
@@ -324,14 +342,34 @@ class Authority:
         finally:
             w.close()
 
+    def add_descriptor(self, d: "Descriptor", at: float | None = None) -> None:
+        """검증을 마친 기술자를 등록 이력에 넣는다. at = 등록 시각 (기본: 지금)."""
+        self.descs[d.node_id] = d
+        h = self.history.setdefault(d.node_id, [])
+        h.append((time.time() if at is None else at, d))
+        h.sort(key=lambda x: x[0])
+        del h[:-4]                  # 주기 경계 앞뒤를 덮을 만큼만 남긴다
+        self._snap = None
+
+    def snapshot(self, start: int) -> list[dict]:
+        """주기 start의 노드 목록: 노드마다 start 전에 등록된 마지막 기술자. 언제 계산해도 같은 결과다."""
+        if self._snap is not None and self._snap[0] == start:
+            return self._snap[1]
+        out = []
+        for nid in sorted(self.history):
+            before = [d for t, d in self.history[nid] if t < start]
+            if before and start - before[-1].published < DESCRIPTOR_TTL:
+                out.append(before[-1].to_json())
+        self._snap = (start, out)
+        return out
+
     def signed_document(self) -> dict:
         now = time.time()
-        descs = sorted((d for d in self.descs.values() if now - d.published < DESCRIPTOR_TTL),
-                       key=lambda d: d.node_id)
+        start = period_start(now)
         svcs = sorted((d for d in self.services.values() if now - d.published < SERVICE_TTL),
                       key=lambda d: d.address)
         # 서비스 기술자는 합의 문서에 통째로 싣는다 → 조회해도 권한 서버는 어떤 서비스를 찾는지 모른다
-        doc = {"epoch": int(now // EPOCH_LEN), "descriptors": [d.to_json() for d in descs],
+        doc = {"epoch": int(now // EPOCH_LEN), "valid_after": start, "descriptors": self.snapshot(start),
                "services": [d.to_json() for d in svcs]}
         return {"authority": self.pk.hex(), "doc": doc,
                 "sig": C.ed_sign(self.sk, b"MOSAIC-consensus" + canonical(doc)).hex()}
@@ -379,6 +417,11 @@ class Consensus:
     epoch: int
     nodes: dict[bytes, Descriptor]
     services: dict[str, ServiceDescriptor] = field(default_factory=dict)
+    valid_after: int = 0            # 이 노드 목록이 유효해지는 주기 시작 시각
+
+    def stale(self, now: float | None = None) -> bool:
+        """새 주기가 시작되어 더 새 노드 목록이 있을 수 있는가"""
+        return self.valid_after < period_start(now)
 
     def by_role(self, role: str) -> list[Descriptor]:
         return [d for d in self.nodes.values() if d.role == role]
@@ -405,6 +448,7 @@ def build_consensus(documents: list[dict], authority_pks: list[bytes], threshold
     votes: Counter[str] = Counter()
     seen: dict[str, Descriptor] = {}
     epochs: Counter[int] = Counter()
+    periods: Counter[int] = Counter()
     trusted = {pk.hex() for pk in authority_pks}
     voted: set[str] = set()
     services: dict[str, ServiceDescriptor] = {}
@@ -419,6 +463,7 @@ def build_consensus(documents: list[dict], authority_pks: list[bytes], threshold
                 log.warning("bad consensus signature from %s", a[:16])
                 continue
             epoch = int(body["epoch"])
+            valid_after = int(body.get("valid_after", 0))
             descs, svcs = body.get("descriptors", []), body.get("services", [])
             if not isinstance(descs, list) or not isinstance(svcs, list):
                 continue
@@ -427,6 +472,7 @@ def build_consensus(documents: list[dict], authority_pks: list[bytes], threshold
             continue
         voted.add(a)
         epochs[epoch] += 1
+        periods[valid_after] += 1
         for sj in svcs:
             try:
                 sd = ServiceDescriptor.from_json(sj)
@@ -456,7 +502,7 @@ def build_consensus(documents: list[dict], authority_pks: list[bytes], threshold
             d = seen[dg]
             if d.node_id not in nodes or nodes[d.node_id].published < d.published:
                 nodes[d.node_id] = d
-    c = Consensus(epochs.most_common(1)[0][0], nodes, services)
+    c = Consensus(epochs.most_common(1)[0][0], nodes, services, periods.most_common(1)[0][0])
     c.assign_layers()
     return c
 

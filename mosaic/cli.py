@@ -13,6 +13,7 @@ import sys
 import tempfile
 
 from . import crypto as C
+from . import directory as D
 from .browser.server import BrowserServer
 from .client import PROFILES, MosaicClient
 from .directory import Authority, NodeKeys, parse_authorities
@@ -232,6 +233,9 @@ def cmd_endpoint(args):
 
 def cmd_testnet(args):
     from .testnet import start_testnet
+
+    if "MOSAIC_CONSENSUS_PERIOD" not in os.environ:
+        D.CONSENSUS_PERIOD = 2      # 로컬 테스트망은 몇 초 안에 수렴하도록 짧은 합의 주기를 쓴다
 
     async def main():
         tn = await start_testnet(base_port=args.base_port, gateways=args.gateways, mixes_per_layer=args.mixes,

@@ -193,7 +193,7 @@ fn run(st: &mut State, req: &Value) -> Result<Value, String> {
             let mut ids: Vec<String> = c.nodes.keys().map(hex::encode).collect();
             ids.sort();
             let layers: Value = c.nodes.values().map(|d| (hex::encode(d.node_id), json!(d.layer))).collect::<serde_json::Map<_, _>>().into();
-            json!({"nodes": ids, "epoch": c.epoch, "layers": layers})
+            json!({"nodes": ids, "epoch": c.epoch, "valid_after": c.valid_after, "layers": layers})
         }
         _ => return Err(format!("unknown op {op}")),
     })

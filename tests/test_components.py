@@ -29,7 +29,7 @@ def _authority_doc(descs):
     sk, _ = C.ed_keygen()
     a = Authority(sk, "127.0.0.1", 0)
     for d in descs:
-        a.descs[d.node_id] = d
+        a.add_descriptor(d, at=0)
     return a, a.signed_document()
 
 
@@ -101,3 +101,52 @@ def test_site_of():
     assert site_of("a.b.example.com") == "example.com"
     assert site_of("m.naver.co.kr") == "naver.co.kr"
     assert site_of("127.0.0.1") == "127.0.0.1"
+
+
+def test_consensus_is_fixed_within_a_period(monkeypatch):
+    """같은 주기 안에서는 언제 받아도 같은 노드 목록 (주기 시작 전에 등록된 기술자만).
+    노드가 합류하는 동안 클라이언트와 믹스가 서로 다른 목록을 보면, 클라이언트가 고른 다음 홉을 믹스가 몰라
+    패킷을 버린다 (새로 띄운 망의 패킷 손실 원인)."""
+    import time as _t
+
+    from mosaic import directory as D
+    monkeypatch.setattr(D, "CONSENSUS_PERIOD", 60)
+    monkeypatch.setattr(D, "EPOCH_LEN", 3600)
+    now = [1_800_000_030.0]                      # 주기 [1_800_000_000, +60) 의 중간
+    monkeypatch.setattr(_t, "time", lambda: now[0])
+    sk, _ = C.ed_keygen()
+    a = Authority(sk, "127.0.0.1", 0)
+    old = [Descriptor.create(NodeKeys.generate(), r, "h", i) for i, r in enumerate(["gateway", "mix", "exit"])]
+    for d in old:
+        a.add_descriptor(d, at=1_799_999_990)    # 이번 주기 시작 전
+    first = a.signed_document()
+    late = Descriptor.create(NodeKeys.generate(), "mix", "h", 9)
+    a.add_descriptor(late, at=now[0])            # 주기 중간에 합류
+    now[0] += 20
+    second = a.signed_document()
+    assert first["doc"]["descriptors"] == second["doc"]["descriptors"]
+    assert first["doc"]["valid_after"] == second["doc"]["valid_after"] == 1_800_000_000
+    assert late.node_id.hex() not in str(second["doc"]["descriptors"])
+    now[0] += 20                                 # 다음 주기
+    third = a.signed_document()
+    assert third["doc"]["valid_after"] == 1_800_000_060
+    c = build_consensus([third], [a.pk], 1)
+    assert late.node_id in c.nodes and not c.stale(now[0])
+    assert c.stale(now[0] + 60)
+
+
+def test_reregistration_mid_period_keeps_old_descriptor():
+    """기술자를 주기 중간에 다시 등록해도(키 로테이션 등) 이번 주기 문서의 내용은 바뀌지 않는다.
+    권한 서버들이 서로 다른 순간의 기술자를 실으면 다이제스트 투표가 갈려 노드가 합의에서 빠질 수 있다."""
+    from mosaic import directory as D
+    sk, _ = C.ed_keygen()
+    a = Authority(sk, "127.0.0.1", 0)
+    k = NodeKeys.generate()
+    d1 = Descriptor.create(k, "mix", "h", 1)
+    a.add_descriptor(d1, at=0)
+    doc1 = a.signed_document()["doc"]["descriptors"]
+    d2 = Descriptor.create(k, "mix", "h", 2)     # 같은 노드, 다른 내용
+    a.add_descriptor(d2)                          # 지금 등록 → 다음 주기부터
+    doc2 = a.signed_document()["doc"]["descriptors"]
+    assert doc1 == doc2 and doc2[0]["port"] == 1
+    assert D.period_start() <= time.time()

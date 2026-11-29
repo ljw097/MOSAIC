@@ -224,9 +224,13 @@ impl Node {
         }
     }
 
+    /// 알 수 없는 다음 홉을 만났을 때. 내 합의가 지난 주기의 것이면 바로 새 주기 문서를 받는다 (클라이언트가 나보다
+    /// 먼저 새 주기 목록을 받은 경우). 같은 주기라면 다시 받아도 같은 목록이므로, 권한 서버에 닿지 못했던 경우를
+    /// 위한 재시도만 2초에 한 번 한다. 잠금 덕분에 동시에 기다리는 패킷이 많아도 한 번만 받는다.
     async fn refresh_if_stale(&self) {
         let mut g = self.stale_refresh.lock().await;
-        if g.is_some_and(|t| t.elapsed() < Duration::from_secs(2)) {
+        let stale = self.consensus().is_none_or(|c| c.stale(crate::period_start()));
+        if !stale && g.is_some_and(|t| t.elapsed() < Duration::from_secs(2)) {
             return;
         }
         *g = Some(Instant::now());
@@ -252,9 +256,9 @@ impl Node {
                 register(&self.cfg.authorities, &self.descriptor()).await;
                 last_register = Instant::now();
             }
-            let interval = Duration::from_secs_f64((epoch_len() as f64 / 4.0).clamp(1.0, 60.0));
-            let usable = self.consensus().is_some_and(|c| c.usable());
-            if rotated || !usable || last_refresh.elapsed() > interval {
+            // 새 주기가 시작되면 곧바로 그 주기의 목록을 받는다 (틱이 2초 이하이므로 경계 직후)
+            let fresh = self.consensus().is_some_and(|c| c.usable() && !c.stale(crate::period_start()));
+            if rotated || !fresh || last_refresh.elapsed() > Duration::from_secs(60) {
                 self.refresh().await;
                 last_refresh = Instant::now();
             }
@@ -413,14 +417,20 @@ impl Node {
             // 내 합의가 상대 노드 등록 전에 받은 부분본일 수 있다 → 즉시 다시 받는다 (속도 제한)
             self.refresh_if_stale().await;
         }
+        let mut why = "no link (not in consensus, or connect failed)";
         for _ in 0..2 {
             let Some(link) = self.link_to(&target).await else { break };
             if link.send(W::F_PACKET, &pkt).await.is_ok() {
                 return;
             }
+            why = "link send failed";
             link.mark_closed();
         }
-        self.stats.send_failed.fetch_add(1, Ordering::Relaxed);
+        let n = self.stats.send_failed.fetch_add(1, Ordering::Relaxed);
+        if n < 20 {
+            let known = self.consensus().map(|c| (c.nodes.contains_key(&target), c.nodes.len()));
+            tracing::warn!("{}: dropped packet to {}: {why} (in consensus, size: {known:?})", self.cfg.name, hex::encode(&target[..4]));
+        }
     }
 
     /// 이상 카운터(복호 실패·재전송·드롭·전송 실패)가 늘었으면 기록한다. 패킷 손실을 진단할 수 있게.

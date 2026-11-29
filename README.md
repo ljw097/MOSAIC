@@ -7,7 +7,7 @@ MOSAIC은 인터넷용 익명 통신 시스템과 이를 쓰는 브라우저를 
 공격자까지 상정하고 설계했다. 목표는 두 가지다. 통신 내용을 숨기는 것, 그리고 **누가 누구와
 통신하는지(관계 메타데이터)** 를 추적하기 어렵게 만드는 것이다.
 
-**버전 0.1.0** · [왜 MOSAIC인가](docs/WHY.md) · [변경 기록](CHANGELOG.md) · [호스팅 표준 MHS-1](docs/HOSTING_STANDARD.md)
+**버전 0.1.1** · [왜 MOSAIC인가](docs/WHY.md) · [변경 기록](CHANGELOG.md) · [호스팅 표준 MHS-1](docs/HOSTING_STANDARD.md)
 
 > ⚠️ 아직 연구용 프로토타입이다. 독립적인 보안 감사를 받지 않았다. 생명이나 신변이 걸린
 > 상황에서는 Tor Browser 같은 검증된 도구를 써야 한다. 한계는 [docs/THREAT_MODEL.md](docs/THREAT_MODEL.md)에 정리했다.
