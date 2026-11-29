@@ -3,8 +3,8 @@
 #![forbid(unsafe_code)]
 #![deny(clippy::unwrap_used)]
 
-pub mod psl;
-pub mod sanitizer;
 pub mod fetcher;
 pub mod i18n;
+pub mod psl;
+pub mod sanitizer;
 pub mod server;

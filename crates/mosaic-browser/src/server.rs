@@ -21,10 +21,12 @@ use crate::i18n::{tr, LANGS};
 use crate::psl::site_of;
 use crate::sanitizer::{enc, escape_attr, escape_text, rewrite_css, sanitize_html, Rewriter};
 
-pub const CSP: &str = "default-src 'self' data:; style-src 'self' 'unsafe-inline'; script-src 'none'; object-src 'none'; \
+pub const CSP: &str =
+    "default-src 'self' data:; style-src 'self' 'unsafe-inline'; script-src 'none'; object-src 'none'; \
 frame-src 'none'; worker-src 'none'; connect-src 'none'; form-action 'self'; base-uri 'none'; frame-ancestors 'self'";
 /// 셸(우리 코드)만 스크립트를 실행한다. 외부 출처는 하나도 허용하지 않는다.
-pub const SHELL_CSP: &str = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; \
+pub const SHELL_CSP: &str =
+    "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; \
 frame-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'";
 const SECURITY_HEADERS: &[(&str, &str)] = &[
     ("Content-Security-Policy", CSP),
@@ -35,8 +37,16 @@ const SECURITY_HEADERS: &[(&str, &str)] = &[
     ("Permissions-Policy", "camera=(), microphone=(), geolocation=(), interest-cohort=()"),
 ];
 // PDF는 뺐다: 외부 뷰어로 열면 MOSAIC 밖에서 인터넷에 접속할 수 있으므로 다운로드 확인을 거친다
-const PASS_TYPES: &[&str] = &["image/", "font/", "audio/", "video/", "text/plain", "application/font",
-    "application/x-font", "application/vnd.ms-fontobject"];
+const PASS_TYPES: &[&str] = &[
+    "image/",
+    "font/",
+    "audio/",
+    "video/",
+    "text/plain",
+    "application/font",
+    "application/x-font",
+    "application/vnd.ms-fontobject",
+];
 const WELL_KNOWN: &str = "/.well-known/mosaic.json";
 
 const SHELL_HTML: &str = include_str!("../static/shell.html");
@@ -111,11 +121,21 @@ impl Resp {
 
     fn serialize(&self, head_only: bool) -> Vec<u8> {
         let reason = match self.status {
-            200 => "OK", 204 => "No Content", 301 => "Moved Permanently", 400 => "Bad Request", 404 => "Not Found",
-            413 => "Payload Too Large", 502 => "Bad Gateway", _ => "Status",
+            200 => "OK",
+            204 => "No Content",
+            301 => "Moved Permanently",
+            400 => "Bad Request",
+            404 => "Not Found",
+            413 => "Payload Too Large",
+            502 => "Bad Gateway",
+            _ => "Status",
         };
-        let mut h = format!("HTTP/1.1 {} {reason}\r\nServer: MOSAIC\r\nContent-Type: {}\r\nContent-Length: {}\r\n",
-                            self.status, self.ctype, self.body.len());
+        let mut h = format!(
+            "HTTP/1.1 {} {reason}\r\nServer: MOSAIC\r\nContent-Type: {}\r\nContent-Length: {}\r\n",
+            self.status,
+            self.ctype,
+            self.body.len()
+        );
         // extra가 같은 헤더(예: CSP)를 주면 기본값을 대체한다. 두 번 보내면 브라우저가 둘 다 적용한다.
         for (k, v) in SECURITY_HEADERS {
             if !self.extra.iter().any(|(ek, _)| ek.eq_ignore_ascii_case(k)) {
@@ -159,9 +179,13 @@ pub fn decode_text(ctype: &str, body: &[u8]) -> String {
 
 fn filename(r: &Response) -> String {
     let from_cd = r.header("Content-Disposition").and_then(|cd| CD_NAME.captures(cd).map(|c| c[1].to_string()));
-    let raw = from_cd.unwrap_or_else(|| r.url.path_segments().and_then(|mut s| s.next_back().map(str::to_string)).unwrap_or_default());
+    let raw = from_cd.unwrap_or_else(|| {
+        r.url.path_segments().and_then(|mut s| s.next_back().map(str::to_string)).unwrap_or_default()
+    });
     let name: String = url::form_urlencoded::parse(format!("x={}", raw.replace('+', "%2B")).as_bytes())
-        .next().map(|(_, v)| v.into_owned()).unwrap_or(raw);
+        .next()
+        .map(|(_, v)| v.into_owned())
+        .unwrap_or(raw);
     let name = name.replace(['/', '\\'], "_");
     let name = name.trim_matches(|c| c == '.' || c == ' ');
     let name = if name.is_empty() { "download" } else { name };
@@ -243,12 +267,17 @@ impl BrowserServer {
             }
             let method = r.method.unwrap_or("GET").to_string();
             let target = r.path.unwrap_or("/").to_string();
-            let headers: Vec<(String, String)> = r.headers.iter()
-                .map(|h| (h.name.to_string(), String::from_utf8_lossy(h.value).into_owned())).collect();
+            let headers: Vec<(String, String)> =
+                r.headers.iter().map(|h| (h.name.to_string(), String::from_utf8_lossy(h.value).into_owned())).collect();
             let close = r.version == Some(0)
-                || headers.iter().any(|(k, v)| k.eq_ignore_ascii_case("connection") && v.to_lowercase().contains("close"));
-            let clen: usize = headers.iter().find(|(k, _)| k.eq_ignore_ascii_case("content-length"))
-                .and_then(|(_, v)| v.trim().parse().ok()).unwrap_or(0);
+                || headers
+                    .iter()
+                    .any(|(k, v)| k.eq_ignore_ascii_case("connection") && v.to_lowercase().contains("close"));
+            let clen: usize = headers
+                .iter()
+                .find(|(k, _)| k.eq_ignore_ascii_case("content-length"))
+                .and_then(|(_, v)| v.trim().parse().ok())
+                .unwrap_or(0);
             if clen > MAX_REQ_BODY {
                 s.write_all(&Resp::text(413, "too large").serialize(false)).await?;
                 return Ok(());
@@ -292,8 +321,17 @@ impl BrowserServer {
                 .with("Content-Security-Policy", SHELL_CSP),
             r if r.starts_with("/static/") => self.static_file(&r["/static/".len()..]),
             "/start" => self.start_page(framed),
-            "/blocked" => self.notice(framed, "blocked.title", "blocked.head", "", &self.t("blocked.body"),
-                                      &[("quiet", format!("{p}/start"), self.t("err.newtab"))], true, "", 200),
+            "/blocked" => self.notice(
+                framed,
+                "blocked.title",
+                "blocked.head",
+                "",
+                &self.t("blocked.body"),
+                &[("quiet", format!("{p}/start"), self.t("err.newtab"))],
+                true,
+                "",
+                200,
+            ),
             "/api/lang" if post => match LANGS.iter().find(|l| **l == qv("l")) {
                 Some(l) => {
                     if let Ok(mut g) = self.lang.write() {
@@ -324,7 +362,9 @@ impl BrowserServer {
                     _ => Resp::text(400, "bad profile"),
                 }
             }
-            "/view" if q.contains_key("u") => self.clone().view(&qv("u"), "GET", None, None, qv("ok") == "1", framed).await,
+            "/view" if q.contains_key("u") => {
+                self.clone().view(&qv("u"), "GET", None, None, qv("ok") == "1", framed).await
+            }
             "/res" if q.contains_key("u") => self.clone().res(&qv("u"), &qv("top")).await,
             "/form" => self.clone().form(req, q, framed).await,
             "/newid" if post => {
@@ -340,7 +380,11 @@ impl BrowserServer {
         match STATIC.iter().find(|(n, _, _)| *n == name) {
             Some((n, ct, body)) => {
                 let r = Resp::new(200, body.as_bytes().to_vec(), ct);
-                if *n == "page.css" { r } else { r.with("Content-Security-Policy", SHELL_CSP) }
+                if *n == "page.css" {
+                    r
+                } else {
+                    r.with("Content-Security-Policy", SHELL_CSP)
+                }
             }
             None => Resp::text(404, "not found"),
         }
@@ -380,29 +424,68 @@ impl BrowserServer {
         } else {
             String::new()
         };
-        let warn = if insecure { format!(r#"<div id="mosaic-warn">{}</div>"#, self.t("bar.http")) } else { String::new() };
-        format!(r#"<style>{STYLE}</style><div id="mosaic-bar"><a class="logo" href="{p}/">MOSAIC</a><form action="{p}/view" method="get"><input type="text" name="u" value="{}" placeholder="{}" autocomplete="off"><button type="submit">{}</button></form><form action="{p}/newid" method="post" style="flex:0"><button type="submit" title="{}">{}</button></form>{badge}<a class="btn" href="{p}/status">{}</a></div>{warn}"#,
-                escape_attr(url), self.t("bar.placeholder"), self.t("bar.go"), self.t("bar.newid.title"), self.t("bar.newid"), self.t("bar.status"))
+        let warn =
+            if insecure { format!(r#"<div id="mosaic-warn">{}</div>"#, self.t("bar.http")) } else { String::new() };
+        format!(
+            r#"<style>{STYLE}</style><div id="mosaic-bar"><a class="logo" href="{p}/">MOSAIC</a><form action="{p}/view" method="get"><input type="text" name="u" value="{}" placeholder="{}" autocomplete="off"><button type="submit">{}</button></form><form action="{p}/newid" method="post" style="flex:0"><button type="submit" title="{}">{}</button></form>{badge}<a class="btn" href="{p}/status">{}</a></div>{warn}"#,
+            escape_attr(url),
+            self.t("bar.placeholder"),
+            self.t("bar.go"),
+            self.t("bar.newid.title"),
+            self.t("bar.newid"),
+            self.t("bar.status")
+        )
     }
 
     /// 셸의 iframe 안에서 요청됐다면 도구 막대를 넣지 않는다 (셸이 가진다)
     fn bar(&self, framed: bool, url: &str, insecure: bool) -> String {
-        if framed { String::new() } else { self.toolbar(url, insecure) }
+        if framed {
+            String::new()
+        } else {
+            self.toolbar(url, insecure)
+        }
     }
 
     fn page(&self, framed: bool, title: &str, inner: &str, status: u16, url: &str) -> Resp {
-        let doc = format!(r#"<!doctype html><html lang="{}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>{}</title><link rel="stylesheet" href="{}/static/page.css"></head><body>{}{inner}</body></html>"#,
-                          self.lang(), escape_text(title), self.prefix(), self.bar(framed, url, false));
+        let doc = format!(
+            r#"<!doctype html><html lang="{}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>{}</title><link rel="stylesheet" href="{}/static/page.css"></head><body>{}{inner}</body></html>"#,
+            self.lang(),
+            escape_text(title),
+            self.prefix(),
+            self.bar(framed, url, false)
+        );
         Resp::new(status, doc.into_bytes(), "text/html; charset=utf-8")
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn notice(&self, framed: bool, title: &str, heading: &str, url: &str, body_html: &str, actions: &[(&str, String, String)],
-              warn: bool, detail: &str, status: u16) -> Resp {
-        let acts: String = actions.iter().map(|(c, h, t)| format!(r#"<a class="btn {c}" href="{}">{}</a>"#, escape_attr(h), escape_text(t))).collect();
-        let det = if detail.is_empty() { String::new() } else { format!(r#"<div class="detail">{}</div>"#, escape_text(detail)) };
-        let inner = format!(r#"<div class="notice {}"><div class="ico">{}</div><h1>{}</h1><div class="url">{}</div>{body_html}<div class="actions">{acts}</div>{det}</div>"#,
-                            if warn { "warn" } else { "" }, if warn { ICO_WARN } else { ICO_ERR }, escape_text(&self.t(heading)), escape_text(url));
+    fn notice(
+        &self,
+        framed: bool,
+        title: &str,
+        heading: &str,
+        url: &str,
+        body_html: &str,
+        actions: &[(&str, String, String)],
+        warn: bool,
+        detail: &str,
+        status: u16,
+    ) -> Resp {
+        let acts: String = actions
+            .iter()
+            .map(|(c, h, t)| format!(r#"<a class="btn {c}" href="{}">{}</a>"#, escape_attr(h), escape_text(t)))
+            .collect();
+        let det = if detail.is_empty() {
+            String::new()
+        } else {
+            format!(r#"<div class="detail">{}</div>"#, escape_text(detail))
+        };
+        let inner = format!(
+            r#"<div class="notice {}"><div class="ico">{}</div><h1>{}</h1><div class="url">{}</div>{body_html}<div class="actions">{acts}</div>{det}</div>"#,
+            if warn { "warn" } else { "" },
+            if warn { ICO_WARN } else { ICO_ERR },
+            escape_text(&self.t(heading)),
+            escape_text(url)
+        );
         self.page(framed, &self.t(title), &inner, status, url)
     }
 
@@ -425,11 +508,17 @@ impl BrowserServer {
         let cons = c.consensus();
         let mut services: Vec<String> = cons.services.keys().cloned().collect();
         services.sort();
-        let infos: serde_json::Map<String, serde_json::Value> = ["balanced", "interactive", "paranoid"].iter().map(|n| {
-            let p = profile(n);
-            ((*n).to_string(), json!({"delay_ms": p.mean_delay_ms, "rate": p.rate_payload,
-                "split": format!("{}..{}+{}..{}", p.split_k.0, p.split_k.1, p.split_extra.0, p.split_extra.1)}))
-        }).collect();
+        let infos: serde_json::Map<String, serde_json::Value> = ["balanced", "interactive", "paranoid"]
+            .iter()
+            .map(|n| {
+                let p = profile(n);
+                (
+                    (*n).to_string(),
+                    json!({"delay_ms": p.mean_delay_ms, "rate": p.rate_payload,
+                "split": format!("{}..{}+{}..{}", p.split_k.0, p.split_k.1, p.split_extra.0, p.split_extra.1)}),
+                )
+            })
+            .collect();
         Resp::json(json!({
             "stats": c.stats_json(), "profile": pr.name, "profiles": ["balanced", "interactive", "paranoid"], "lang": self.lang(),
             "profile_info": infos,
@@ -445,18 +534,37 @@ impl BrowserServer {
         let mut rows = String::new();
         if let Some(c) = &self.client {
             let pr = c.profile.read().map(|p| p.clone()).unwrap_or_else(|_| profile("interactive"));
-            let mut kv: Vec<(String, String)> = c.stats_json().as_object().map(|m| m.iter().map(|(k, v)| (k.clone(), v.to_string())).collect()).unwrap_or_default();
+            let mut kv: Vec<(String, String)> = c
+                .stats_json()
+                .as_object()
+                .map(|m| m.iter().map(|(k, v)| (k.clone(), v.to_string())).collect())
+                .unwrap_or_default();
             kv.push(("profile".into(), pr.name.into()));
-            kv.push(("gateways".into(), c.lanes.iter().map(|l| hex::encode(&l.gateway.node_id[..6])).collect::<Vec<_>>().join(", ")));
+            kv.push((
+                "gateways".into(),
+                c.lanes.iter().map(|l| hex::encode(&l.gateway.node_id[..6])).collect::<Vec<_>>().join(", "),
+            ));
             kv.push(("split_forward".into(), format!("k∈{:?}, n=k+{:?}", pr.split_k, pr.split_extra)));
             kv.push(("split_reply".into(), format!("{}-of-{}", pr.reply_k, pr.reply_n)));
             kv.push(("nodes_in_consensus".into(), c.consensus().nodes.len().to_string()));
             kv.push(("open_streams".into(), c.open_streams().to_string()));
             kv.push(("implementation".into(), "rust".into()));
-            rows = kv.iter().map(|(k, v)| format!("<tr><td>{}</td><td>{}</td></tr>", escape_text(k), escape_text(v))).collect();
+            rows = kv
+                .iter()
+                .map(|(k, v)| format!("<tr><td>{}</td><td>{}</td></tr>", escape_text(k), escape_text(v)))
+                .collect();
         }
-        self.page(framed, &self.t("status.title"), &format!(r#"<div class="wrap"><h2>{}</h2><table class="kv">{rows}</table><p>{}</p></div>"#,
-                                                             self.t("status.head"), self.t("status.note")), 200, "")
+        self.page(
+            framed,
+            &self.t("status.title"),
+            &format!(
+                r#"<div class="wrap"><h2>{}</h2><table class="kv">{rows}</table><p>{}</p></div>"#,
+                self.t("status.head"),
+                self.t("status.note")
+            ),
+            200,
+            "",
+        )
     }
 
     fn start_page(&self, framed: bool) -> Resp {
@@ -465,20 +573,33 @@ impl BrowserServer {
         let mut prof = "-".to_string();
         if let Some(c) = &self.client {
             for d in c.endpoint_domains() {
-                tiles += &format!(r#"<a class="tile" href="{p}/view?u={}"><b>◇ {}</b><span>{}</span></a>"#,
-                                  pct(&format!("http://{d}/")), escape_text(&d), self.t("start.tile.multi"));
+                tiles += &format!(
+                    r#"<a class="tile" href="{p}/view?u={}"><b>◇ {}</b><span>{}</span></a>"#,
+                    pct(&format!("http://{d}/")),
+                    escape_text(&d),
+                    self.t("start.tile.multi")
+                );
             }
             let mut svcs: Vec<String> = c.consensus().services.keys().cloned().collect();
             svcs.sort();
             for a in svcs.iter().take(6) {
-                tiles += &format!(r#"<a class="tile" href="{p}/view?u={}"><b>{}</b><span>{}</span></a>"#,
-                                  pct(&format!("http://{a}/")), self.t("start.tile.svc"), escape_text(a));
+                tiles += &format!(
+                    r#"<a class="tile" href="{p}/view?u={}"><b>{}</b><span>{}</span></a>"#,
+                    pct(&format!("http://{a}/")),
+                    self.t("start.tile.svc"),
+                    escape_text(a)
+                );
             }
             prof = c.profile.read().map(|p| p.name.to_string()).unwrap_or_default();
         }
-        let quick = if tiles.is_empty() { String::new() } else { format!(r#"<h2 class="sec">{}</h2><div class="tiles">{tiles}</div>"#, self.t("start.native")) };
+        let quick = if tiles.is_empty() {
+            String::new()
+        } else {
+            format!(r#"<h2 class="sec">{}</h2><div class="tiles">{tiles}</div>"#, self.t("start.native"))
+        };
         let t = |k: &str| self.t(k);
-        let inner = format!(r#"<div class="wrap">
+        let inner = format!(
+            r#"<div class="wrap">
 <div class="hero">{GEM}<h1>MOSAIC</h1><p>{}</p></div>
 <form class="search" action="{p}/go" method="get"><input name="q" placeholder="{}" autocomplete="off" aria-label="{}"><button type="submit">{}</button></form>
 <div class="status"><span class="tag">{}</span><span class="tag">{}</span><span class="tag">{}</span><span class="tag">{}</span><span class="tag">{}</span></div>
@@ -489,10 +610,24 @@ impl BrowserServer {
 <div class="mode"><h3>◇ .mosaic <span class="k">{}</span></h3><p>{}</p></div>
 <div class="mode"><h3>🔒 HTTPS <span class="k mid">{}</span></h3><p>{}</p></div>
 </div></div>"#,
-            t("start.tagline"), t("start.placeholder"), t("start.search"), t("start.go"), t("start.tag.cover"), t("start.tag.split"),
-            t("start.tag.link"), t("start.tag.scripts"), t("start.tag.profile").replace("{p}", &escape_text(&prof)), t("start.modes"),
-            t("start.m.multi"), t("start.m.multi.k"), t("start.m.multi.p"), t("start.m.mosaic.k"), t("start.m.mosaic.p"),
-            t("start.m.https.k"), t("start.m.https.p"));
+            t("start.tagline"),
+            t("start.placeholder"),
+            t("start.search"),
+            t("start.go"),
+            t("start.tag.cover"),
+            t("start.tag.split"),
+            t("start.tag.link"),
+            t("start.tag.scripts"),
+            t("start.tag.profile").replace("{p}", &escape_text(&prof)),
+            t("start.modes"),
+            t("start.m.multi"),
+            t("start.m.multi.k"),
+            t("start.m.multi.p"),
+            t("start.m.mosaic.k"),
+            t("start.m.mosaic.p"),
+            t("start.m.https.k"),
+            t("start.m.https.p")
+        );
         self.page(framed, &t("start.title"), &inner, 200, "")
     }
 
@@ -520,9 +655,19 @@ impl BrowserServer {
         }
     }
 
-    async fn view(self: Arc<Self>, raw: &str, method: &str, body: Option<Vec<u8>>, ctype: Option<&str>, ok: bool, framed: bool) -> Resp {
+    async fn view(
+        self: Arc<Self>,
+        raw: &str,
+        method: &str,
+        body: Option<Vec<u8>>,
+        ctype: Option<&str>,
+        ok: bool,
+        framed: bool,
+    ) -> Resp {
         let url = Self::normalize(raw);
-        let Some(u) = Url::parse(&url).ok().filter(|u| matches!(u.scheme(), "http" | "https") && u.host_str().is_some()) else {
+        let Some(u) =
+            Url::parse(&url).ok().filter(|u| matches!(u.scheme(), "http" | "https") && u.host_str().is_some())
+        else {
             return self.err_page(framed, &self.t("err.scheme"), 400, raw);
         };
         let site = site_of(u.host_str().unwrap_or(""));
@@ -539,9 +684,14 @@ impl BrowserServer {
         }
         let iso = format!("site:{site}");
         let rq = Request {
-            method, url: u.clone(), isolation: &iso, top: &site, body,
+            method,
+            url: u.clone(),
+            isolation: &iso,
+            top: &site,
+            body,
             extra: ctype.map(|c| vec![("Content-Type".to_string(), c.to_string())]).unwrap_or_default(),
-            allow_insecure: ok, secure_hosts: &eps,
+            allow_insecure: ok,
+            secure_hosts: &eps,
         };
         match self.fetcher.fetch(rq, true).await {
             Ok(r) => self.deliver(r, &site, true, framed),
@@ -578,7 +728,11 @@ impl BrowserServer {
             Resp::new(r.status, out.into_bytes(), "text/html; charset=utf-8")
         } else if mime == "text/css" {
             let css = decode_text(&ctype, &r.body);
-            Resp::new(r.status, rewrite_css(&css, &r.url, &Rewriter::new(&self.prefix(), top)).into_bytes(), "text/css; charset=utf-8")
+            Resp::new(
+                r.status,
+                rewrite_css(&css, &r.url, &Rewriter::new(&self.prefix(), top)).into_bytes(),
+                "text/css; charset=utf-8",
+            )
         } else if PASS_TYPES.iter().any(|p| mime.starts_with(p)) || mime == "image/svg+xml" {
             let mut resp = Resp::new(r.status, r.body, &mime).with("Content-Disposition", "inline");
             if mime == "image/svg+xml" {
@@ -606,12 +760,26 @@ impl BrowserServer {
             }
             d.insert(did.clone(), (r.body, mime.to_string(), name.clone(), Instant::now()));
         }
-        let human = if size > 1_048_576 { format!("{:.1} MB", size as f64 / 1_048_576.0) } else { format!("{:.0} KB", size as f64 / 1024.0) };
+        let human = if size > 1_048_576 {
+            format!("{:.1} MB", size as f64 / 1_048_576.0)
+        } else {
+            format!("{:.0} KB", size as f64 / 1024.0)
+        };
         let p = self.prefix();
-        self.notice(framed, "dl.title", "dl.head", &url,
-                    &format!("<p><b>{}</b> · {} · {human}</p>{}", escape_text(&name), escape_text(mime), self.t("dl.body")),
-                    &[("primary", format!("{p}/download?id={did}"), self.t("dl.save")), ("quiet", format!("{p}/start"), self.t("dl.cancel"))],
-                    true, "", 200)
+        self.notice(
+            framed,
+            "dl.title",
+            "dl.head",
+            &url,
+            &format!("<p><b>{}</b> · {} · {human}</p>{}", escape_text(&name), escape_text(mime), self.t("dl.body")),
+            &[
+                ("primary", format!("{p}/download?id={did}"), self.t("dl.save")),
+                ("quiet", format!("{p}/start"), self.t("dl.cancel")),
+            ],
+            true,
+            "",
+            200,
+        )
     }
 
     fn download(&self, id: &str) -> Resp {
@@ -624,7 +792,8 @@ impl BrowserServer {
     }
 
     async fn res(self: Arc<Self>, url: &str, top: &str) -> Resp {
-        let Some(u) = Url::parse(url).ok().filter(|u| matches!(u.scheme(), "http" | "https") && u.host_str().is_some()) else {
+        let Some(u) = Url::parse(url).ok().filter(|u| matches!(u.scheme(), "http" | "https") && u.host_str().is_some())
+        else {
             return Resp::text(400, "");
         };
         let site = site_of(u.host_str().unwrap_or(""));
@@ -635,11 +804,21 @@ impl BrowserServer {
             return Resp::text(204, ""); // 평문 HTTP 하위 리소스 차단 (출구가 읽을 수 있음)
         }
         let iso = format!("site:{top}");
-        let rq = Request { method: "GET", url: u, isolation: &iso, top: &top, body: None,
-            extra: vec![("Accept".into(), "*/*".into())], allow_insecure: http_ok, secure_hosts: &eps };
+        let rq = Request {
+            method: "GET",
+            url: u,
+            isolation: &iso,
+            top: &top,
+            body: None,
+            extra: vec![("Accept".into(), "*/*".into())],
+            allow_insecure: http_ok,
+            secure_hosts: &eps,
+        };
         let Ok(r) = self.fetcher.fetch(rq, true).await else { return Resp::text(502, "") };
         let mime = r.header("Content-Type").unwrap_or("").split(';').next().unwrap_or("").trim().to_lowercase();
-        if ["application/javascript", "text/javascript", "application/x-javascript", "text/html"].contains(&mime.as_str()) {
+        if ["application/javascript", "text/javascript", "application/x-javascript", "text/html"]
+            .contains(&mime.as_str())
+        {
             return Resp::text(204, ""); // 스크립트/문서는 리소스로 쓰지 않는다
         }
         self.deliver(r, &top, false, true)
@@ -678,8 +857,16 @@ impl BrowserServer {
         }
         let Ok(u) = page.join(WELL_KNOWN) else { return };
         let iso = format!("site:{}", site_of(&host));
-        let rq = Request { method: "GET", url: u, isolation: &iso, top: "", body: None,
-            extra: vec![("Accept".into(), "application/json".into())], allow_insecure: false, secure_hosts: &[] };
+        let rq = Request {
+            method: "GET",
+            url: u,
+            isolation: &iso,
+            top: "",
+            body: None,
+            extra: vec![("Accept".into(), "application/json".into())],
+            allow_insecure: false,
+            secure_hosts: &[],
+        };
         let r = match self.fetcher.fetch(rq, false).await {
             Ok(r) if r.status == 200 && r.url.scheme() == "https" => r,
             _ => return,

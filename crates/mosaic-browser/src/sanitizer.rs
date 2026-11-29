@@ -22,22 +22,91 @@ use html5ever::tokenizer::{
 use regex::Regex;
 use url::Url;
 
-const DROP_WITH_CONTENT: &[&str] = &["script", "iframe", "frame", "frameset", "object", "applet", "noembed",
-    "noframes", "template", "portal", "fencedframe"];
+const DROP_WITH_CONTENT: &[&str] = &[
+    "script",
+    "iframe",
+    "frame",
+    "frameset",
+    "object",
+    "applet",
+    "noembed",
+    "noframes",
+    "template",
+    "portal",
+    "fencedframe",
+];
 // SVG SMIL 애니메이션은 href 등 속성을 실행 중에 바꿀 수 있어(정화 이후에!) 링크 재작성을 우회한다 → 태그를 버린다
-const DROP_TAG: &[&str] = &["embed", "base", "param", "set", "animate", "animatemotion", "animatetransform",
-    "animatecolor", "discard"];
+const DROP_TAG: &[&str] =
+    &["embed", "base", "param", "set", "animate", "animatemotion", "animatetransform", "animatecolor", "discard"];
 const FRAME_TAGS: &[&str] = &["iframe", "frame", "frameset", "object", "applet", "portal", "fencedframe", "embed"];
-const URL_ATTRS: &[&str] = &["href", "xlink:href", "src", "action", "data", "poster", "background", "cite", "longdesc",
-    "usemap", "codebase", "profile", "icon", "archive", "classid", "itemtype", "itemid", "attributionsrc"];
+const URL_ATTRS: &[&str] = &[
+    "href",
+    "xlink:href",
+    "src",
+    "action",
+    "data",
+    "poster",
+    "background",
+    "cite",
+    "longdesc",
+    "usemap",
+    "codebase",
+    "profile",
+    "icon",
+    "archive",
+    "classid",
+    "itemtype",
+    "itemid",
+    "attributionsrc",
+];
 const UNWRAP: &[&str] = &["noscript"];
-const VOID: &[&str] = &["area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "param", "source",
-    "track", "wbr"];
-const DROP_ATTRS: &[&str] = &["srcdoc", "formaction", "ping", "integrity", "nonce", "xmlns:xlink", "download",
-    "manifest", "http-equiv", "dynsrc", "lowsrc", "attributename", "values", "from", "to", "by", "target"];
-const RES_TAGS: &[&str] = &["img", "source", "video", "audio", "track", "input", "link", "image", "use", "body",
-    "table", "td", "th", "feimage", "pattern", "lineargradient", "radialgradient", "filter", "textpath", "mpath", "tref",
-    "script", "cursor", "font-face-uri"];
+const VOID: &[&str] =
+    &["area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "param", "source", "track", "wbr"];
+const DROP_ATTRS: &[&str] = &[
+    "srcdoc",
+    "formaction",
+    "ping",
+    "integrity",
+    "nonce",
+    "xmlns:xlink",
+    "download",
+    "manifest",
+    "http-equiv",
+    "dynsrc",
+    "lowsrc",
+    "attributename",
+    "values",
+    "from",
+    "to",
+    "by",
+    "target",
+];
+const RES_TAGS: &[&str] = &[
+    "img",
+    "source",
+    "video",
+    "audio",
+    "track",
+    "input",
+    "link",
+    "image",
+    "use",
+    "body",
+    "table",
+    "td",
+    "th",
+    "feimage",
+    "pattern",
+    "lineargradient",
+    "radialgradient",
+    "filter",
+    "textpath",
+    "mpath",
+    "tref",
+    "script",
+    "cursor",
+    "font-face-uri",
+];
 const BAD_SCHEMES: &[&str] = &["javascript:", "vbscript:", "livescript:", "file:", "blob:", "filesystem:"];
 
 #[allow(clippy::unwrap_used)] // 상수 정규식
@@ -52,7 +121,8 @@ static CSS_AT_IMPORT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)@impor
 static CSS_BAD: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?i)expression\s*\(|behavior\s*:|-moz-binding|(-webkit-)?image-set\s*\(").unwrap());
 #[allow(clippy::unwrap_used)]
-static CSS_ESC: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\\([0-9a-fA-F]{1,6})[ \t\n\r\x0c]?|\\([^\n0-9a-fA-F])").unwrap());
+static CSS_ESC: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"\\([0-9a-fA-F]{1,6})[ \t\n\r\x0c]?|\\([^\n0-9a-fA-F])").unwrap());
 
 pub struct Rewriter {
     pub prefix: String,
@@ -156,9 +226,11 @@ pub fn rewrite_css(css: &str, base: &Url, rw: &Rewriter) -> String {
             Some(u) => format!("url(\"{}\")", rw.res(&u)),
         }
     });
-    let css = CSS_IMPORT.replace_all(&css, |c: &regex::Captures| match clean_url(c.get(2).map_or("", |m| m.as_str()), base) {
-        Some(u) if !u.starts_with('#') && !u.starts_with("data:") => format!("@import \"{}\"", rw.res(&u)),
-        _ => String::new(),
+    let css = CSS_IMPORT.replace_all(&css, |c: &regex::Captures| {
+        match clean_url(c.get(2).map_or("", |m| m.as_str()), base) {
+            Some(u) if !u.starts_with('#') && !u.starts_with("data:") => format!("@import \"{}\"", rw.res(&u)),
+            _ => String::new(),
+        }
     });
     // 기본 거부: 위에서 재작성되지 않은 @import (닫히지 않은 문자열 — CSS에서는 EOF로 끝나는 문자열도 유효하다 —
     // 이나 그 밖의 형태)는 우리 프록시 경로를 가리키지 않으면 무력화한다.
@@ -267,7 +339,9 @@ impl Sink<'_> {
             if name == "base" {
                 for a in &tag.attrs {
                     if &*a.name.local == "href" {
-                        if let Some(u) = clean_url(&a.value, &st.base).filter(|u| !u.starts_with("data:") && !u.starts_with('#')) {
+                        if let Some(u) =
+                            clean_url(&a.value, &st.base).filter(|u| !u.starts_with("data:") && !u.starts_with('#'))
+                        {
                             if let Ok(b) = Url::parse(&u) {
                                 st.base = b;
                             }
@@ -277,13 +351,17 @@ impl Sink<'_> {
             }
             return TokenSinkResult::Continue;
         }
-        let get = |k: &str| tag.attrs.iter().find(|a| a.name.local.as_ref().eq_ignore_ascii_case(k)).map(|a| a.value.to_string());
+        let get = |k: &str| {
+            tag.attrs.iter().find(|a| a.name.local.as_ref().eq_ignore_ascii_case(k)).map(|a| a.value.to_string())
+        };
         if name == "meta" {
             if get("http-equiv").is_some_and(|v| v.to_lowercase().contains("refresh")) {
                 st.blocked.refresh += 1;
             }
-            if get("http-equiv").is_some() || get("charset").is_some()
-                || get("name").is_some_and(|v| v.eq_ignore_ascii_case("mosaic-blocked")) {
+            if get("http-equiv").is_some()
+                || get("charset").is_some()
+                || get("name").is_some_and(|v| v.eq_ignore_ascii_case("mosaic-blocked"))
+            {
                 return TokenSinkResult::Continue;
             }
         }
@@ -313,8 +391,12 @@ impl Sink<'_> {
                     .filter_map(|item| {
                         let mut bits = item.split_whitespace();
                         let u = clean_url(bits.next()?, &st.base)?;
-                        (!u.starts_with("data:") && !u.starts_with('#'))
-                            .then(|| std::iter::once(self.rw.res(&u)).chain(bits.map(str::to_string)).collect::<Vec<_>>().join(" "))
+                        (!u.starts_with("data:") && !u.starts_with('#')).then(|| {
+                            std::iter::once(self.rw.res(&u))
+                                .chain(bits.map(str::to_string))
+                                .collect::<Vec<_>>()
+                                .join(" ")
+                        })
                     })
                     .collect::<Vec<_>>()
                     .join(", ")
@@ -355,10 +437,16 @@ impl Sink<'_> {
             }
         }
         if name == "form" {
-            let action = get("action").and_then(|a| clean_url(&a, &st.base)).filter(|u| !u.starts_with('#'))
+            let action = get("action")
+                .and_then(|a| clean_url(&a, &st.base))
+                .filter(|u| !u.starts_with('#'))
                 .unwrap_or_else(|| st.base.to_string());
             let post = get("method").is_some_and(|m| m.eq_ignore_ascii_case("post"));
-            s.push_str(&format!(" action=\"{}/form\" method=\"{}\">", escape_attr(&self.rw.prefix), if post { "post" } else { "get" }));
+            s.push_str(&format!(
+                " action=\"{}/form\" method=\"{}\">",
+                escape_attr(&self.rw.prefix),
+                if post { "post" } else { "get" }
+            ));
             s.push_str(&format!("<input type=\"hidden\" name=\"__mosaic_u\" value=\"{}\"", escape_attr(&action)));
         }
         s.push_str(if tag.self_closing && VOID.contains(&name) { " />" } else { ">" });
@@ -519,7 +607,10 @@ mod tests {
             match t {
                 TagToken(tag) if tag.kind == StartTag => {
                     let n = tag.name.to_string();
-                    self.tags.borrow_mut().push((n.clone(), tag.attrs.iter().map(|a| (a.name.local.to_string(), a.value.to_string())).collect()));
+                    self.tags.borrow_mut().push((
+                        n.clone(),
+                        tag.attrs.iter().map(|a| (a.name.local.to_string(), a.value.to_string())).collect(),
+                    ));
                     if (n == "svg" || n == "math") && !tag.self_closing {
                         *self.foreign.borrow_mut() += 1;
                     }
@@ -560,11 +651,17 @@ mod tests {
     fn assert_css_inert(css: &str, element: bool) {
         let low = css.to_lowercase();
         assert!(!low.contains("expression(") && !low.contains("image-set(") && !low.contains("-moz-binding"), "{css}");
-        for m in Regex::new(r"(?i)(?:^|[^a-z0-9_-])url\(\s*([^)]*)(?:\)|$)").unwrap().captures_iter(&unescape_css_idents(css)) {
+        for m in Regex::new(r"(?i)(?:^|[^a-z0-9_-])url\(\s*([^)]*)(?:\)|$)")
+            .unwrap()
+            .captures_iter(&unescape_css_idents(css))
+        {
             let v = m[1].trim_matches(|c| c == '"' || c == '\'');
             assert!(safe_url(v), "css leak {v} in {css}");
         }
-        for m in Regex::new(r#"(?i)@import\s*(?:url\()?\s*['"]?([^'"\s)]*)"#).unwrap().captures_iter(&unescape_css_idents(css)) {
+        for m in Regex::new(r#"(?i)@import\s*(?:url\()?\s*['"]?([^'"\s)]*)"#)
+            .unwrap()
+            .captures_iter(&unescape_css_idents(css))
+        {
             assert!(m[1].starts_with("/T/"), "import leak {css}");
         }
         // 요소 본문에서만 의미가 있다 (속성값 안의 '<'는 &lt;로 이스케이프되어 나간다)
@@ -578,8 +675,25 @@ mod tests {
         let _ = tok.feed(&q);
         tok.end();
         for (name, attrs) in tok.sink.tags.borrow().iter() {
-            assert!(!["script", "iframe", "object", "embed", "base", "frame", "applet", "animate", "set", "animatemotion",
-                "animatetransform", "portal", "template"].contains(&name.as_str()), "<{name}> survived in {out}");
+            assert!(
+                ![
+                    "script",
+                    "iframe",
+                    "object",
+                    "embed",
+                    "base",
+                    "frame",
+                    "applet",
+                    "animate",
+                    "set",
+                    "animatemotion",
+                    "animatetransform",
+                    "portal",
+                    "template"
+                ]
+                .contains(&name.as_str()),
+                "<{name}> survived in {out}"
+            );
             if name == "meta" {
                 assert!(attrs.iter().all(|(k, _)| k != "http-equiv"), "{out}");
             }
@@ -606,7 +720,8 @@ mod tests {
 
     #[test]
     fn basic() {
-        let o = s(r#"<!doctype html><html><head><script>alert(1)</script><style>a{background:url(/x.png)}</style></head>
+        let o =
+            s(r#"<!doctype html><html><head><script>alert(1)</script><style>a{background:url(/x.png)}</style></head>
 <body onload="x()"><a href="/next">n</a><img src="https://cdn.example/i.png" onerror="y()">
 <iframe src="https://evil"></iframe><form action="/login" method="post"><input name=a></form></body></html>"#);
         assert_inert(&o);
@@ -666,8 +781,22 @@ script:alert(1)">x</a>"#,
 
     #[test]
     fn no_panic_on_garbage() {
-        for doc in ["<", "<a", "<a href", "<a href='", "</", "<!--", "<![CDATA[", "<svg><math></svg></math>", "\0\0<\0>",
-            "<style>", "<script>", "<textarea>", "<plaintext>", "&#xffffffff;&#0;&"] {
+        for doc in [
+            "<",
+            "<a",
+            "<a href",
+            "<a href='",
+            "</",
+            "<!--",
+            "<![CDATA[",
+            "<svg><math></svg></math>",
+            "\0\0<\0>",
+            "<style>",
+            "<script>",
+            "<textarea>",
+            "<plaintext>",
+            "&#xffffffff;&#0;&",
+        ] {
             assert_inert(&s(doc));
         }
     }
@@ -698,14 +827,96 @@ script:alert(1)">x</a>"#,
         }
     }
 
-    const PIECES: &[&str] = &["<", ">", "/", "\"", "'", "=", " ", "\n", "\t", "\0", "&", "#", ";", "x", "<!--", "-->",
-        "<![CDATA[", "]]>", "<!doctype html>", "<script>", "</script>", "<style>", "</style>", "<svg>", "</svg>", "<math>",
-        "</math>", "<noscript>", "</noscript>", "<title>", "</title>", "<textarea>", "</textarea>", "<template>",
-        "</template>", "<iframe>", "</iframe>", "<xmp>", "</xmp>", "<plaintext>", "<a ", "<img ", "<form ", "<base ",
-        "<meta ", "<link ", "<object ", "<embed ", "<animate ", "<set ", "<use ", "<image ", "<div ", "<p ",
-        "href=", "src=", "xlink:href=", "action=", "srcset=", "style=", "srcdoc=", "formaction=", "poster=", "data=",
-        "onerror=", "onload=", "ONCLICK=", "http-equiv=refresh ", "content=0;url=https://evil.example ", "rel=stylesheet ",
-        "rel=prefetch ", "attributeName=href ", "to=", "javascript:alert(1)", "jav&#x09;ascript:", "&#106;avascript:",
-        "https://evil.example/x", "//evil.example/y", "data:text/html,<script>", "data:image/png;base64,AAAA",
-        "url(", ")", "u\\72l(", "\\75rl(", "image-set(", "expression(", "@import ", "background:", "</p>", "</a>"];
+    const PIECES: &[&str] = &[
+        "<",
+        ">",
+        "/",
+        "\"",
+        "'",
+        "=",
+        " ",
+        "\n",
+        "\t",
+        "\0",
+        "&",
+        "#",
+        ";",
+        "x",
+        "<!--",
+        "-->",
+        "<![CDATA[",
+        "]]>",
+        "<!doctype html>",
+        "<script>",
+        "</script>",
+        "<style>",
+        "</style>",
+        "<svg>",
+        "</svg>",
+        "<math>",
+        "</math>",
+        "<noscript>",
+        "</noscript>",
+        "<title>",
+        "</title>",
+        "<textarea>",
+        "</textarea>",
+        "<template>",
+        "</template>",
+        "<iframe>",
+        "</iframe>",
+        "<xmp>",
+        "</xmp>",
+        "<plaintext>",
+        "<a ",
+        "<img ",
+        "<form ",
+        "<base ",
+        "<meta ",
+        "<link ",
+        "<object ",
+        "<embed ",
+        "<animate ",
+        "<set ",
+        "<use ",
+        "<image ",
+        "<div ",
+        "<p ",
+        "href=",
+        "src=",
+        "xlink:href=",
+        "action=",
+        "srcset=",
+        "style=",
+        "srcdoc=",
+        "formaction=",
+        "poster=",
+        "data=",
+        "onerror=",
+        "onload=",
+        "ONCLICK=",
+        "http-equiv=refresh ",
+        "content=0;url=https://evil.example ",
+        "rel=stylesheet ",
+        "rel=prefetch ",
+        "attributeName=href ",
+        "to=",
+        "javascript:alert(1)",
+        "jav&#x09;ascript:",
+        "&#106;avascript:",
+        "https://evil.example/x",
+        "//evil.example/y",
+        "data:text/html,<script>",
+        "data:image/png;base64,AAAA",
+        "url(",
+        ")",
+        "u\\72l(",
+        "\\75rl(",
+        "image-set(",
+        "expression(",
+        "@import ",
+        "background:",
+        "</p>",
+        "</a>",
+    ];
 }

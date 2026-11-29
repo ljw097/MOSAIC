@@ -109,7 +109,11 @@ impl Node {
         let link_kem = keys.link_kem()?;
         let (tx, rx) = mpsc::channel::<([u8; 16], Vec<u8>)>(4096);
         let exit = (cfg.role == "exit").then(|| {
-            ExitService::new(Mode::Exit { allow_private: cfg.allow_private, upstream: cfg.upstream_proxy.clone() }, tx, None)
+            ExitService::new(
+                Mode::Exit { allow_private: cfg.allow_private, upstream: cfg.upstream_proxy.clone() },
+                tx,
+                None,
+            )
         });
         let node = Arc::new(Self {
             cfg,
@@ -429,18 +433,35 @@ impl Node {
         let n = self.stats.send_failed.fetch_add(1, Ordering::Relaxed);
         if n < 20 {
             let known = self.consensus().map(|c| (c.nodes.contains_key(&target), c.nodes.len()));
-            tracing::warn!("{}: dropped packet to {}: {why} (in consensus, size: {known:?})", self.cfg.name, hex::encode(&target[..4]));
+            tracing::warn!(
+                "{}: dropped packet to {}: {why} (in consensus, size: {known:?})",
+                self.cfg.name,
+                hex::encode(&target[..4])
+            );
         }
     }
 
     /// 이상 카운터(복호 실패·재전송·드롭·전송 실패)가 늘었으면 기록한다. 패킷 손실을 진단할 수 있게.
     fn log_anomalies(&self, last: &mut [u64; 5]) {
         let s = &self.stats;
-        let now = [s.undecryptable.load(Ordering::Relaxed), s.replays.load(Ordering::Relaxed), s.dropped.load(Ordering::Relaxed),
-                   s.send_failed.load(Ordering::Relaxed), s.replay_cache_full.load(Ordering::Relaxed)];
+        let now = [
+            s.undecryptable.load(Ordering::Relaxed),
+            s.replays.load(Ordering::Relaxed),
+            s.dropped.load(Ordering::Relaxed),
+            s.send_failed.load(Ordering::Relaxed),
+            s.replay_cache_full.load(Ordering::Relaxed),
+        ];
         if now != *last {
-            tracing::warn!("{}: undecryptable={} replays={} dropped={} send_failed={} replay_cache_full={} (input={})",
-                           self.cfg.name, now[0], now[1], now[2], now[3], now[4], s.input.load(Ordering::Relaxed));
+            tracing::warn!(
+                "{}: undecryptable={} replays={} dropped={} send_failed={} replay_cache_full={} (input={})",
+                self.cfg.name,
+                now[0],
+                now[1],
+                now[2],
+                now[3],
+                now[4],
+                s.input.load(Ordering::Relaxed)
+            );
             *last = now;
         }
     }
@@ -510,15 +531,18 @@ impl Node {
             }
             let Some(me) = c.nodes.get(&self.node_id()) else { continue };
             let e = current_epoch();
-            let mut path: Vec<&Descriptor> = (0..3).filter_map(|l| {
-                let layer = c.layer(l);
-                (!layer.is_empty()).then(|| layer[C::uniform(layer.len())])
-            }).collect();
+            let mut path: Vec<&Descriptor> = (0..3)
+                .filter_map(|l| {
+                    let layer = c.layer(l);
+                    (!layer.is_empty()).then(|| layer[C::uniform(layer.len())])
+                })
+                .collect();
             if path.len() != 3 {
                 continue;
             }
             path.push(me);
-            let hops: Vec<S::Hop> = path.iter().map(|d| S::Hop { node_id: d.node_id, bundle: d.sphinx_key(e).to_vec() }).collect();
+            let hops: Vec<S::Hop> =
+                path.iter().map(|d| S::Hop { node_id: d.node_id, bundle: d.sphinx_key(e).to_vec() }).collect();
             let mut routes: Vec<Routing> = (0..3)
                 .map(|i| Routing::new(S::RELAY, (C::expovariate(1.0 / 50.0)) as u32, &path[i + 1].node_id, b""))
                 .collect();

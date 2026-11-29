@@ -43,8 +43,12 @@ fn run(st: &mut State, req: &Value) -> Result<Value, String> {
                               "frag_cap": split::FRAG_CAP, "surb_len": S::SURB_LEN}),
         "kdf" => json!(hex::encode(C::kdf(&hx(req, "secret"), &hx(req, "label")))),
         "h" => {
-            let parts: Vec<Vec<u8>> = req["parts"].as_array().unwrap_or(&vec![]).iter()
-                .map(|p| hex::decode(p.as_str().unwrap_or_default()).unwrap_or_default()).collect();
+            let parts: Vec<Vec<u8>> = req["parts"]
+                .as_array()
+                .unwrap_or(&vec![])
+                .iter()
+                .map(|p| hex::decode(p.as_str().unwrap_or_default()).unwrap_or_default())
+                .collect();
             let refs: Vec<&[u8]> = parts.iter().map(Vec::as_slice).collect();
             json!(hex::encode(C::h(&refs, req["n"].as_u64().unwrap_or(32) as usize)))
         }
@@ -61,11 +65,25 @@ fn run(st: &mut State, req: &Value) -> Result<Value, String> {
             json!(hex::encode(&k.public))
         }
         "sphinx_create" => {
-            let hops: Vec<S::Hop> = req["hops"].as_array().ok_or("hops")?.iter()
-                .map(|h| S::Hop { node_id: arr16(&hx(h, "node_id")), bundle: hx(h, "bundle") }).collect();
-            let routes: Vec<S::Routing> = req["routes"].as_array().ok_or("routes")?.iter()
-                .map(|r| S::Routing::new(r["flag"].as_u64().unwrap_or(0) as u8, r["delay"].as_u64().unwrap_or(0) as u32,
-                                         &hx(r, "target"), &hx(r, "extra"))).collect();
+            let hops: Vec<S::Hop> = req["hops"]
+                .as_array()
+                .ok_or("hops")?
+                .iter()
+                .map(|h| S::Hop { node_id: arr16(&hx(h, "node_id")), bundle: hx(h, "bundle") })
+                .collect();
+            let routes: Vec<S::Routing> = req["routes"]
+                .as_array()
+                .ok_or("routes")?
+                .iter()
+                .map(|r| {
+                    S::Routing::new(
+                        r["flag"].as_u64().unwrap_or(0) as u8,
+                        r["delay"].as_u64().unwrap_or(0) as u32,
+                        &hx(r, "target"),
+                        &hx(r, "extra"),
+                    )
+                })
+                .collect();
             let (pkt, _) = S::create_packet(&hops, &routes, &hx(req, "body")).map_err(e)?;
             json!(hex::encode(pkt))
         }
@@ -77,10 +95,18 @@ fn run(st: &mut State, req: &Value) -> Result<Value, String> {
                    "payload": hex::encode(&p.payload), "tag": hex::encode(p.tag)})
         }
         "surb_create" => {
-            let hops: Vec<S::Hop> = req["hops"].as_array().ok_or("hops")?.iter()
-                .map(|h| S::Hop { node_id: arr16(&hx(h, "node_id")), bundle: hx(h, "bundle") }).collect();
-            let routes: Vec<S::Routing> = req["routes"].as_array().ok_or("routes")?.iter()
-                .map(|r| S::Routing::new(r["flag"].as_u64().unwrap_or(0) as u8, 0, &hx(r, "target"), &hx(r, "extra"))).collect();
+            let hops: Vec<S::Hop> = req["hops"]
+                .as_array()
+                .ok_or("hops")?
+                .iter()
+                .map(|h| S::Hop { node_id: arr16(&hx(h, "node_id")), bundle: hx(h, "bundle") })
+                .collect();
+            let routes: Vec<S::Routing> = req["routes"]
+                .as_array()
+                .ok_or("routes")?
+                .iter()
+                .map(|r| S::Routing::new(r["flag"].as_u64().unwrap_or(0) as u8, 0, &hx(r, "target"), &hx(r, "extra")))
+                .collect();
             let (surb, keys) = S::create_surb(&hops, &routes).map_err(e)?;
             st.surbs.insert(req["id"].as_str().unwrap_or("s").into(), keys);
             json!(hex::encode(surb.pack()))
@@ -95,20 +121,37 @@ fn run(st: &mut State, req: &Value) -> Result<Value, String> {
             json!(hex::encode(S::open_surb_reply(k, &hx(req, "payload")).map_err(e)?))
         }
         "split" => {
-            let fr = split::split(&hx(req, "msg"), req["k"].as_u64().unwrap_or(1) as usize,
-                                  req["n"].as_u64().unwrap_or(1) as usize, split::FRAG_CAP).map_err(e)?;
+            let fr = split::split(
+                &hx(req, "msg"),
+                req["k"].as_u64().unwrap_or(1) as usize,
+                req["n"].as_u64().unwrap_or(1) as usize,
+                split::FRAG_CAP,
+            )
+            .map_err(e)?;
             json!(fr.iter().map(|f| hex::encode(f.pack())).collect::<Vec<_>>())
         }
         "combine" => {
-            let fr: Vec<split::Fragment> = req["frags"].as_array().ok_or("frags")?.iter()
-                .filter_map(|f| split::parse(&hex::decode(f.as_str().unwrap_or_default()).unwrap_or_default())).collect();
+            let fr: Vec<split::Fragment> = req["frags"]
+                .as_array()
+                .ok_or("frags")?
+                .iter()
+                .filter_map(|f| split::parse(&hex::decode(f.as_str().unwrap_or_default()).unwrap_or_default()))
+                .collect();
             let refs: Vec<&split::Fragment> = fr.iter().collect();
             json!(hex::encode(split::combine(&refs).map_err(e)?))
         }
-        "cell_pack" => json!(hex::encode(cells::Cell { kind: req["kind"].as_u64().unwrap_or(0) as u8,
-            session: arr16(&hx(req, "session")), seq: req["seq"].as_u64().unwrap_or(0) as u32, data: hx(req, "data") }.pack())),
+        "cell_pack" => json!(hex::encode(
+            cells::Cell {
+                kind: req["kind"].as_u64().unwrap_or(0) as u8,
+                session: arr16(&hx(req, "session")),
+                seq: req["seq"].as_u64().unwrap_or(0) as u32,
+                data: hx(req, "data")
+            }
+            .pack()
+        )),
         "e2e_client_new" => {
-            let s = e2e::ClientSession::new(arr16(&hx(req, "conn")), &arr32(&hx(req, "svc_x")), &hx(req, "svc_kem")).map_err(e)?;
+            let s = e2e::ClientSession::new(arr16(&hx(req, "conn")), &arr32(&hx(req, "svc_x")), &hx(req, "svc_kem"))
+                .map_err(e)?;
             st.clients.insert(req["id"].as_str().unwrap_or("c").into(), s);
             json!(true)
         }
@@ -175,24 +218,45 @@ fn run(st: &mut State, req: &Value) -> Result<Value, String> {
             let k = S::HopKey::generate();
             let (_s, link_kem) = C::mlkem_keygen();
             let mut d = D::Descriptor {
-                node_id: D::node_id_of(&ipk), role: req["role"].as_str().unwrap_or("mix").into(),
-                host: req["host"].as_str().unwrap_or("127.0.0.1").into(), port: req["port"].as_u64().unwrap_or(1) as u16,
-                identity_pk: ipk.to_vec(), sphinx_pk: k.public.clone(), link_pk: C::x25519_keygen().1.to_vec(),
-                mlkem_pk: C::mlkem_public(&link_kem), published: D::unix_now(), exit_policy: json!({}), sig: vec![],
-                layer: -1, sphinx_epochs: [(1u64, k.public.clone())].into_iter().collect(),
+                node_id: D::node_id_of(&ipk),
+                role: req["role"].as_str().unwrap_or("mix").into(),
+                host: req["host"].as_str().unwrap_or("127.0.0.1").into(),
+                port: req["port"].as_u64().unwrap_or(1) as u16,
+                identity_pk: ipk.to_vec(),
+                sphinx_pk: k.public.clone(),
+                link_pk: C::x25519_keygen().1.to_vec(),
+                mlkem_pk: C::mlkem_public(&link_kem),
+                published: D::unix_now(),
+                exit_policy: json!({}),
+                sig: vec![],
+                layer: -1,
+                sphinx_epochs: [(1u64, k.public.clone())].into_iter().collect(),
                 family: req["family"].as_str().unwrap_or_default().into(),
             };
             d.sign(&isk);
             d.to_json()
         }
         "consensus" => {
-            let pks: Vec<Vec<u8>> = req["pks"].as_array().ok_or("pks")?.iter()
-                .map(|p| hex::decode(p.as_str().unwrap_or_default()).unwrap_or_default()).collect();
-            let c = D::build_consensus(req["docs"].as_array().ok_or("docs")?, &pks, req["threshold"].as_u64().unwrap_or(1) as usize)
-                .map_err(e)?;
+            let pks: Vec<Vec<u8>> = req["pks"]
+                .as_array()
+                .ok_or("pks")?
+                .iter()
+                .map(|p| hex::decode(p.as_str().unwrap_or_default()).unwrap_or_default())
+                .collect();
+            let c = D::build_consensus(
+                req["docs"].as_array().ok_or("docs")?,
+                &pks,
+                req["threshold"].as_u64().unwrap_or(1) as usize,
+            )
+            .map_err(e)?;
             let mut ids: Vec<String> = c.nodes.keys().map(hex::encode).collect();
             ids.sort();
-            let layers: Value = c.nodes.values().map(|d| (hex::encode(d.node_id), json!(d.layer))).collect::<serde_json::Map<_, _>>().into();
+            let layers: Value = c
+                .nodes
+                .values()
+                .map(|d| (hex::encode(d.node_id), json!(d.layer)))
+                .collect::<serde_json::Map<_, _>>()
+                .into();
             json!({"nodes": ids, "epoch": c.epoch, "valid_after": c.valid_after, "layers": layers})
         }
         _ => return Err(format!("unknown op {op}")),

@@ -55,7 +55,10 @@ impl E2eReceiver {
         let mut out = vec![];
         match t {
             E::T_INIT => {
-                if self.sessions.contains_key(&conn) || self.tombstones.contains_key(&conn) || self.sessions.len() >= MAX_SESSIONS {
+                if self.sessions.contains_key(&conn)
+                    || self.tombstones.contains_key(&conn)
+                    || self.sessions.len() >= MAX_SESSIONS
+                {
                     return out;
                 }
                 match ServerSession::accept(msg, &self.x_sk, &self.kem) {
@@ -139,8 +142,12 @@ impl E2eReceiver {
     }
 
     pub fn gc(&mut self, live: &dyn Fn(&[u8; 16]) -> bool) {
-        let idle: Vec<[u8; 16]> =
-            self.sessions.iter().filter(|(c, (_, t))| t.elapsed() > SESSION_IDLE && !live(c)).map(|(c, _)| *c).collect();
+        let idle: Vec<[u8; 16]> = self
+            .sessions
+            .iter()
+            .filter(|(c, (_, t))| t.elapsed() > SESSION_IDLE && !live(c))
+            .map(|(c, _)| *c)
+            .collect();
         for c in idle {
             self.sessions.remove(&c);
             self.tombstones.insert(c, Instant::now());

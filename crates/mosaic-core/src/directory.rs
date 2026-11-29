@@ -124,7 +124,10 @@ impl Descriptor {
         if let Some(Value::Object(m)) = v.get("sphinx_epochs") {
             for (k, pk) in m {
                 let e: u64 = k.parse().map_err(|_| Error::Directory("epoch".into()))?;
-                let pk = pk.as_str().and_then(|s| hex::decode(s).ok()).ok_or_else(|| Error::Directory("epoch key".into()))?;
+                let pk = pk
+                    .as_str()
+                    .and_then(|s| hex::decode(s).ok())
+                    .ok_or_else(|| Error::Directory("epoch key".into()))?;
                 sphinx_epochs.insert(e, pk);
             }
         }
@@ -389,7 +392,9 @@ impl Consensus {
     }
 
     pub fn usable(&self) -> bool {
-        !self.by_role("gateway").is_empty() && !self.by_role("exit").is_empty() && (0..NUM_LAYERS).all(|i| !self.layer(i).is_empty())
+        !self.by_role("gateway").is_empty()
+            && !self.by_role("exit").is_empty()
+            && (0..NUM_LAYERS).all(|i| !self.layer(i).is_empty())
     }
 }
 
@@ -454,7 +459,10 @@ pub fn build_consensus(documents: &[Value], authority_pks: &[Vec<u8>], threshold
         }
     }
     if voted.len() < threshold {
-        return Err(Error::Directory(format!("only {} valid authority documents (< threshold {threshold})", voted.len())));
+        return Err(Error::Directory(format!(
+            "only {} valid authority documents (< threshold {threshold})",
+            voted.len()
+        )));
     }
     let mut nodes: HashMap<[u8; 16], Descriptor> = HashMap::new();
     for (dg, n) in votes {

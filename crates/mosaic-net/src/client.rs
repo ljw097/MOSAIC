@@ -42,12 +42,45 @@ pub struct Profile {
 
 pub fn profile(name: &str) -> Profile {
     match name {
-        "balanced" => Profile { name: "balanced", rate_payload: 10.0, rate_loop: 1.5, rate_drop: 1.5, mean_delay_ms: 100.0,
-            window: 8, gateways: 2, split_k: (2, 3), split_extra: (1, 2), reply_k: 3, reply_n: 4 },
-        "paranoid" => Profile { name: "paranoid", rate_payload: 6.0, rate_loop: 2.0, rate_drop: 2.0, mean_delay_ms: 800.0,
-            window: 6, gateways: 3, split_k: (3, 4), split_extra: (2, 3), reply_k: 3, reply_n: 5 },
-        _ => Profile { name: "interactive", rate_payload: 15.0, rate_loop: 1.0, rate_drop: 1.0, mean_delay_ms: 20.0,
-            window: 8, gateways: 2, split_k: (2, 3), split_extra: (1, 2), reply_k: 3, reply_n: 4 },
+        "balanced" => Profile {
+            name: "balanced",
+            rate_payload: 10.0,
+            rate_loop: 1.5,
+            rate_drop: 1.5,
+            mean_delay_ms: 100.0,
+            window: 8,
+            gateways: 2,
+            split_k: (2, 3),
+            split_extra: (1, 2),
+            reply_k: 3,
+            reply_n: 4,
+        },
+        "paranoid" => Profile {
+            name: "paranoid",
+            rate_payload: 6.0,
+            rate_loop: 2.0,
+            rate_drop: 2.0,
+            mean_delay_ms: 800.0,
+            window: 6,
+            gateways: 3,
+            split_k: (3, 4),
+            split_extra: (2, 3),
+            reply_k: 3,
+            reply_n: 5,
+        },
+        _ => Profile {
+            name: "interactive",
+            rate_payload: 15.0,
+            rate_loop: 1.0,
+            rate_drop: 1.0,
+            mean_delay_ms: 20.0,
+            window: 8,
+            gateways: 2,
+            split_k: (2, 3),
+            split_extra: (1, 2),
+            reply_k: 3,
+            reply_n: 4,
+        },
     }
 }
 
@@ -120,10 +153,12 @@ pub fn disjoint_paths(c: &Consensus, n: usize) -> Vec<Vec<Descriptor>> {
 
 fn independent_finals(nodes: &[&Descriptor], n: usize) -> Vec<Descriptor> {
     let gs = groups(nodes);
-    (0..n).map(|i| {
-        let g = &gs[i % gs.len()];
-        g[C::uniform(g.len())].clone()
-    }).collect()
+    (0..n)
+        .map(|i| {
+            let g = &gs[i % gs.len()];
+            g[C::uniform(g.len())].clone()
+        })
+        .collect()
 }
 
 // ---------------------------------------------------------------- 레인 (게이트웨이 링크)
@@ -281,7 +316,11 @@ pub struct Client {
 }
 
 impl Client {
-    pub async fn start(authorities: Vec<AuthoritySpec>, threshold: usize, prof: Profile) -> Result<Arc<Self>, NetError> {
+    pub async fn start(
+        authorities: Vec<AuthoritySpec>,
+        threshold: usize,
+        prof: Profile,
+    ) -> Result<Arc<Self>, NetError> {
         let deadline = Instant::now() + Duration::from_secs(60);
         let consensus = loop {
             match fetch_consensus(&authorities, threshold).await {
@@ -443,14 +482,28 @@ impl Client {
         }
     }
 
-    fn forward_packet(&self, mixes: &[Descriptor], final_: &Descriptor, final_routing: Routing, body: &[u8]) -> Option<Vec<u8>> {
+    fn forward_packet(
+        &self,
+        mixes: &[Descriptor],
+        final_: &Descriptor,
+        final_routing: Routing,
+        body: &[u8],
+    ) -> Option<Vec<u8>> {
         let e = current_epoch();
         let delay = self.prof().mean_delay_ms;
         let mut path: Vec<Descriptor> = mixes.iter().map(|d| self.fresh(d)).collect();
         path.push(self.fresh(final_));
-        let hops: Vec<S::Hop> = path.iter().map(|d| S::Hop { node_id: d.node_id, bundle: d.sphinx_key(e).to_vec() }).collect();
+        let hops: Vec<S::Hop> =
+            path.iter().map(|d| S::Hop { node_id: d.node_id, bundle: d.sphinx_key(e).to_vec() }).collect();
         let mut routes: Vec<Routing> = (0..path.len() - 1)
-            .map(|i| Routing::new(S::RELAY, if delay > 0.0 { C::expovariate(1.0 / delay) as u32 } else { 0 }, &path[i + 1].node_id, b""))
+            .map(|i| {
+                Routing::new(
+                    S::RELAY,
+                    if delay > 0.0 { C::expovariate(1.0 / delay) as u32 } else { 0 },
+                    &path[i + 1].node_id,
+                    b"",
+                )
+            })
             .collect();
         routes.push(final_routing);
         let (pkt, _) = S::create_packet(&hops, &routes, body).ok()?;
@@ -478,7 +531,9 @@ impl Client {
         let c = self.consensus();
         let lid = C::rand_bytes::<8>();
         let mixes = disjoint_paths(&c, 1).pop().unwrap_or_default();
-        if let Some(b) = self.forward_packet(&mixes, &lane.gateway, Routing::new(S::DELIVER_MAILBOX, 0, &lane.mailbox, &lid), b"") {
+        if let Some(b) =
+            self.forward_packet(&mixes, &lane.gateway, Routing::new(S::DELIVER_MAILBOX, 0, &lane.mailbox, &lid), b"")
+        {
             if let Ok(mut l) = self.loops.lock() {
                 l.insert(lid, Instant::now());
             }
@@ -552,10 +607,20 @@ impl Client {
         for (mixes, lane) in disjoint_paths(&c, n).into_iter().zip(self.lanes_for(n)) {
             let mut path: Vec<Descriptor> = mixes.iter().map(|d| self.fresh(d)).collect();
             path.push(self.fresh(&lane.gateway));
-            let hops: Vec<S::Hop> = path.iter().map(|d| S::Hop { node_id: d.node_id, bundle: d.sphinx_key(u64::from(epoch)).to_vec() }).collect();
+            let hops: Vec<S::Hop> = path
+                .iter()
+                .map(|d| S::Hop { node_id: d.node_id, bundle: d.sphinx_key(u64::from(epoch)).to_vec() })
+                .collect();
             let surb_id = C::rand_bytes::<8>();
             let mut routes: Vec<Routing> = (0..3)
-                .map(|i| Routing::new(S::RELAY, C::expovariate(1.0 / p.mean_delay_ms.max(0.001)) as u32, &path[i + 1].node_id, b""))
+                .map(|i| {
+                    Routing::new(
+                        S::RELAY,
+                        C::expovariate(1.0 / p.mean_delay_ms.max(0.001)) as u32,
+                        &path[i + 1].node_id,
+                        b"",
+                    )
+                })
                 .collect();
             routes.push(Routing::new(S::DELIVER_MAILBOX, 0, &lane.mailbox, &surb_id));
             if let Ok((surb, keys)) = S::create_surb(&hops, &routes) {
@@ -614,7 +679,10 @@ impl Client {
             return;
         }
         st.down_pending.insert(cell.seq, cell);
-        while let Some(c) = { let n = st.down_next; st.down_pending.remove(&n) } {
+        while let Some(c) = {
+            let n = st.down_next;
+            st.down_pending.remove(&n)
+        } {
             st.down_next += 1;
             st.sets.pop_front();
             match c.kind {
@@ -716,7 +784,8 @@ impl Client {
             let cur = current_epoch();
             if cur != last_epoch {
                 last_epoch = cur;
-                let streams: Vec<Arc<StreamInner>> = self.streams.lock().map(|m| m.values().cloned().collect()).unwrap_or_default();
+                let streams: Vec<Arc<StreamInner>> =
+                    self.streams.lock().map(|m| m.values().cloned().collect()).unwrap_or_default();
                 for s in streams {
                     if let Ok(mut st) = s.st.lock() {
                         self.refill(&s, &mut st);
@@ -726,7 +795,9 @@ impl Client {
             // 새 합의 주기가 시작되면 (약간의 무작위 지연 뒤) 그 주기의 목록을 받는다. 노드들도 경계 직후에 받으므로
             // 모두가 같은 목록으로 넘어간다. 서비스 기술자를 위해 60초마다도 받는다.
             let start = crate::period_start();
-            let jitter = Duration::from_secs_f64(C::uniform(1000) as f64 / 1000.0 * (crate::consensus_period() as f64 / 4.0).min(2.0));
+            let jitter = Duration::from_secs_f64(
+                C::uniform(1000) as f64 / 1000.0 * (crate::consensus_period() as f64 / 4.0).min(2.0),
+            );
             let since_boundary = Duration::from_secs(mosaic_core::directory::unix_now().saturating_sub(start));
             let new_period = self.consensus().stale(start) && since_boundary >= jitter;
             if new_period || last_refresh.elapsed() > Duration::from_secs(60) {
@@ -837,7 +908,8 @@ impl Client {
                 }
             }
         }
-        let d = c.services.get(address).cloned().ok_or_else(|| NetError::Other(format!("unknown service {address}")))?;
+        let d =
+            c.services.get(address).cloned().ok_or_else(|| NetError::Other(format!("unknown service {address}")))?;
         let intros: Vec<(Descriptor, [u8; 16])> = d
             .intros
             .iter()
@@ -849,7 +921,12 @@ impl Client {
         Ok(Dest::Service { desc: d, intros })
     }
 
-    pub async fn open_stream(self: &Arc<Self>, host: &str, port: u16, isolation: &str) -> Result<StreamHandle, NetError> {
+    pub async fn open_stream(
+        self: &Arc<Self>,
+        host: &str,
+        port: u16,
+        isolation: &str,
+    ) -> Result<StreamHandle, NetError> {
         let sid = C::rand_bytes::<16>();
         let h = host.to_lowercase();
         let h = h.trim_end_matches('.');
@@ -902,7 +979,10 @@ impl Client {
         }
         self.stats.streams_opened.fetch_add(1, Ordering::Relaxed);
         match timeout(Duration::from_secs(60), crx).await {
-            Ok(Ok(Ok(()))) => Ok(StreamHandle { reader: StreamReader { rx, eof: false }, writer: StreamWriter { client: self.clone(), inner } }),
+            Ok(Ok(Ok(()))) => Ok(StreamHandle {
+                reader: StreamReader { rx, eof: false },
+                writer: StreamWriter { client: self.clone(), inner },
+            }),
             Ok(Ok(Err(e))) => Err(NetError::Other(e)),
             _ => {
                 if let Ok(mut m) = self.streams.lock() {

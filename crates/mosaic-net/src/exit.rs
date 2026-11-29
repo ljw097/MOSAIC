@@ -98,7 +98,9 @@ impl ExitService {
 
     pub fn policy(&self) -> Value {
         match &self.mode {
-            Mode::Exit { allow_private, .. } => serde_json::json!({"reject_private": !allow_private, "reject_ports": BLOCKED_PORTS}),
+            Mode::Exit { allow_private, .. } => {
+                serde_json::json!({"reject_private": !allow_private, "reject_ports": BLOCKED_PORTS})
+            }
             Mode::Backend { .. } => serde_json::json!({}),
         }
     }
@@ -115,11 +117,7 @@ impl ExitService {
         if let Ok(mut r) = self.reasm.lock() {
             r.gc(false);
         }
-        let idle: Vec<Arc<Session>> = self
-            .sessions
-            .lock()
-            .map(|s| s.values().cloned().collect())
-            .unwrap_or_default();
+        let idle: Vec<Arc<Session>> = self.sessions.lock().map(|s| s.values().cloned().collect()).unwrap_or_default();
         for s in idle {
             if let Ok(st) = s.st.try_lock() {
                 if st.last.elapsed() > SESSION_IDLE {
@@ -195,7 +193,10 @@ impl ExitService {
                 return;
             }
             st.pending.insert(cell.seq, cell);
-            while let Some(c) = { let n = st.next_up; st.pending.remove(&n) } {
+            while let Some(c) = {
+                let n = st.next_up;
+                st.pending.remove(&n)
+            } {
                 st.next_up += 1;
                 ready.push(c);
             }
@@ -244,7 +245,9 @@ impl ExitService {
         match &self.mode {
             Mode::Backend { default, port_map } => {
                 let (h, p) = port_map.get(&port).or(default.as_ref()).ok_or(NetError::Proto("no backend for port"))?;
-                Ok(timeout(Duration::from_secs(20), TcpStream::connect((h.as_str(), *p))).await.map_err(|_| NetError::Timeout)??)
+                Ok(timeout(Duration::from_secs(20), TcpStream::connect((h.as_str(), *p)))
+                    .await
+                    .map_err(|_| NetError::Timeout)??)
             }
             Mode::Exit { allow_private, upstream } => {
                 if BLOCKED_PORTS.contains(&port) || port == 0 {
@@ -260,7 +263,9 @@ impl ExitService {
                     return Err(NetError::Proto("exit policy rejects destination"));
                 }
                 // 해석한 주소로 바로 연결 (DNS 재바인딩 TOCTOU 없음)
-                Ok(timeout(Duration::from_secs(20), TcpStream::connect(addr)).await.map_err(|_| NetError::Timeout)??)
+                Ok(timeout(Duration::from_secs(20), TcpStream::connect(addr))
+                    .await
+                    .map_err(|_| NetError::Timeout)??)
             }
         }
     }
@@ -484,7 +489,8 @@ pub fn piece_cap(host: &str) -> usize {
 }
 
 async fn via_proxy(ph: &str, pp: u16, host: &str, port: u16) -> Result<TcpStream, NetError> {
-    let mut s = timeout(Duration::from_secs(20), TcpStream::connect((ph, pp))).await.map_err(|_| NetError::Timeout)??;
+    let mut s =
+        timeout(Duration::from_secs(20), TcpStream::connect((ph, pp))).await.map_err(|_| NetError::Timeout)??;
     s.write_all(format!("CONNECT {host}:{port} HTTP/1.1\r\nHost: {host}:{port}\r\n\r\n").as_bytes()).await?;
     let mut r = BufReader::new(&mut s);
     let mut status = String::new();
@@ -500,4 +506,3 @@ async fn via_proxy(ph: &str, pp: u16, host: &str, port: u16) -> Result<TcpStream
     }
     Ok(s)
 }
-

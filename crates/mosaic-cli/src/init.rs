@@ -31,7 +31,9 @@ fn arr(v: &[String]) -> String {
 }
 
 fn authorities_block(a: &[String], threshold: Option<usize>) -> String {
-    let mut s = String::from("# Directory authorities (host:port:pubkey), as announced by your network. Use 3+ independent operators.\n");
+    let mut s = String::from(
+        "# Directory authorities (host:port:pubkey), as announced by your network. Use 3+ independent operators.\n",
+    );
     if a.is_empty() {
         s += "# authority = [\"dir1.example.org:7000:<pubkey-hex>\", \"dir2.example.org:7000:<pubkey-hex>\"]\n";
     } else {
@@ -90,20 +92,31 @@ pub fn run(a: InitArgs) -> Result<(), NetError> {
         }
         "serve" => {
             let k = ServiceKeys::load_or_create(&key)?;
-            next.push(format!("Your .mosaic address: http://{}/  (keep {} safe: it IS the address)", k.address(), key.display()));
+            next.push(format!(
+                "Your .mosaic address: http://{}/  (keep {} safe: it IS the address)",
+                k.address(),
+                key.display()
+            ));
             format!("# .mosaic native service. Bind the backend to loopback only (Hosting Standard MHS-1 §4.1)\nkey = {keyq}\ntarget = {}\n{}profile = \"interactive\"\n",
                     q(a.target.as_deref().unwrap_or("127.0.0.1:8080")), authorities_block(&a.authority, a.threshold))
         }
         "endpoint" => {
             let _ = EndpointKeys::load_or_create(&key)?;
-            let domain = a.domain.clone().ok_or_else(|| NetError::Other("--domain is required for an endpoint".into()))?;
-            let backends = if a.backend.is_empty() { vec!["443=127.0.0.1:8443".to_string()] } else { a.backend.clone() };
-            next.push(format!("Then publish {}/well-known.json at https://{domain}/.well-known/mosaic.json", dir.display()));
+            let domain =
+                a.domain.clone().ok_or_else(|| NetError::Other("--domain is required for an endpoint".into()))?;
+            let backends =
+                if a.backend.is_empty() { vec!["443=127.0.0.1:8443".to_string()] } else { a.backend.clone() };
+            next.push(format!(
+                "Then publish {}/well-known.json at https://{domain}/.well-known/mosaic.json",
+                dir.display()
+            ));
             format!("# Multi-entry endpoint (your public server receives fragments from several exits and reassembles them)\nkey = {keyq}\ndomain = {}\nlisten = \"0.0.0.0\"\npublic-host = {}\n# Entry ports; 3 or more recommended (MHS-1 §3.4)\nports = \"7001,7002,7003\"\n# virtual-port=backend\nbackend = {}\nwell-known-out = {}\n",
                     q(&domain), q(a.public_host.as_deref().unwrap_or(&domain)), arr(&backends),
                     q(&dir.join("well-known.json").to_string_lossy()))
         }
-        other => return Err(NetError::Other(format!("unknown kind '{other}' (authority, node, client, serve, endpoint)"))),
+        other => {
+            return Err(NetError::Other(format!("unknown kind '{other}' (authority, node, client, serve, endpoint)")))
+        }
     };
     write_new(&cfg, &body, a.force)?;
     println!("Created {}", cfg.display());
@@ -126,9 +139,19 @@ mod tests {
     use super::*;
 
     fn args(kind: &str, dir: &Path) -> InitArgs {
-        InitArgs { kind: kind.into(), dir: dir.into(), role: Some("mix".into()), public_host: Some("m1.example.org".into()),
-                   listen: None, authority: vec!["a:7000:aa".into(), "b:7000:bb".into(), "c:7000:cc".into()], threshold: None,
-                   target: None, domain: Some("shop.example".into()), backend: vec![], force: false }
+        InitArgs {
+            kind: kind.into(),
+            dir: dir.into(),
+            role: Some("mix".into()),
+            public_host: Some("m1.example.org".into()),
+            listen: None,
+            authority: vec!["a:7000:aa".into(), "b:7000:bb".into(), "c:7000:cc".into()],
+            threshold: None,
+            target: None,
+            domain: Some("shop.example".into()),
+            backend: vec![],
+            force: false,
+        }
     }
 
     /// 만든 설정 파일이 실제로 해당 명령의 인자로 풀린다

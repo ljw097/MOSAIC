@@ -61,9 +61,16 @@ impl NodeKeys {
 
     pub fn load_or_create(path: &Path) -> Result<Self, NetError> {
         if path.exists() {
-            let v: Value = serde_json::from_str(&std::fs::read_to_string(path)?).map_err(|_| NetError::Proto("key file"))?;
-            let g = |k: &str| v.get(k).and_then(Value::as_str).and_then(|s| hex::decode(s).ok()).ok_or(NetError::Proto("key file field"));
-            let a32 = |b: Vec<u8>| -> Result<[u8; 32], NetError> { b.try_into().map_err(|_| NetError::Proto("key length")) };
+            let v: Value =
+                serde_json::from_str(&std::fs::read_to_string(path)?).map_err(|_| NetError::Proto("key file"))?;
+            let g = |k: &str| {
+                v.get(k)
+                    .and_then(Value::as_str)
+                    .and_then(|s| hex::decode(s).ok())
+                    .ok_or(NetError::Proto("key file field"))
+            };
+            let a32 =
+                |b: Vec<u8>| -> Result<[u8; 32], NetError> { b.try_into().map_err(|_| NetError::Proto("key length")) };
             return Ok(Self {
                 identity_sk: Zeroizing::new(a32(g("identity_sk")?)?),
                 identity_pk: a32(g("identity_pk")?)?,
@@ -120,7 +127,8 @@ impl AuthoritySpec {
 }
 
 pub async fn request(host: &str, port: u16, req: &Value) -> Result<Value, NetError> {
-    let stream = timeout(Duration::from_secs(10), TcpStream::connect((host, port))).await.map_err(|_| NetError::Timeout)??;
+    let stream =
+        timeout(Duration::from_secs(10), TcpStream::connect((host, port))).await.map_err(|_| NetError::Timeout)??;
     let (r, mut w) = stream.into_split();
     let mut line = canonical(req);
     line.push(b'\n');
@@ -254,7 +262,13 @@ pub struct Authority {
 impl Authority {
     pub fn new(sk: [u8; 32], max_per_subnet: usize, allowlist: Option<HashSet<Vec<u8>>>) -> Arc<Self> {
         let pk = C::ed_public(&sk);
-        Arc::new(Self { sk: Zeroizing::new(sk), pk, max_per_subnet, allowlist, state: Mutex::new(AuthState::default()) })
+        Arc::new(Self {
+            sk: Zeroizing::new(sk),
+            pk,
+            max_per_subnet,
+            allowlist,
+            state: Mutex::new(AuthState::default()),
+        })
     }
 
     fn admit(&self, st: &AuthState, d: &Descriptor) -> bool {
@@ -315,7 +329,8 @@ impl Authority {
         let start = crate::period_start();
         let Ok(mut st) = self.state.lock() else { return json!({}) };
         let descs = st.snapshot(start);
-        let mut svcs: Vec<&ServiceDescriptor> = st.services.values().filter(|d| now.saturating_sub(d.published) < 3600).collect();
+        let mut svcs: Vec<&ServiceDescriptor> =
+            st.services.values().filter(|d| now.saturating_sub(d.published) < 3600).collect();
         svcs.sort_by(|a, b| a.address.cmp(&b.address));
         let doc = json!({
             "epoch": now / epoch_len(),
@@ -358,10 +373,20 @@ mod tests {
 
     fn desc(port: u16, keys: &NodeKeys) -> Descriptor {
         let mut d = Descriptor {
-            node_id: keys.node_id(), role: "mix".into(), host: "127.0.0.1".into(), port,
-            identity_pk: keys.identity_pk.to_vec(), sphinx_pk: keys.sphinx_pk.to_vec(), link_pk: keys.link_pk.to_vec(),
-            mlkem_pk: keys.mlkem_pk.clone(), published: unix_now(), exit_policy: json!({}), sig: vec![], layer: -1,
-            sphinx_epochs: Default::default(), family: String::new(),
+            node_id: keys.node_id(),
+            role: "mix".into(),
+            host: "127.0.0.1".into(),
+            port,
+            identity_pk: keys.identity_pk.to_vec(),
+            sphinx_pk: keys.sphinx_pk.to_vec(),
+            link_pk: keys.link_pk.to_vec(),
+            mlkem_pk: keys.mlkem_pk.clone(),
+            published: unix_now(),
+            exit_policy: json!({}),
+            sig: vec![],
+            layer: -1,
+            sphinx_epochs: Default::default(),
+            family: String::new(),
         };
         d.sign(&keys.identity_sk);
         d

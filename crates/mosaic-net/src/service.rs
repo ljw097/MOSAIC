@@ -35,7 +35,14 @@ impl ServiceKeys {
         let (isk, ipk) = C::ed_keygen();
         let (xsk, xpk) = C::x25519_keygen();
         let (seed, dk) = C::mlkem_keygen();
-        Self { identity_sk: isk, identity_pk: ipk, x25519_sk: xsk, x25519_pk: xpk, mlkem_seed: Zeroizing::new(seed.to_vec()), mlkem_pk: C::mlkem_public(&dk) }
+        Self {
+            identity_sk: isk,
+            identity_pk: ipk,
+            x25519_sk: xsk,
+            x25519_pk: xpk,
+            mlkem_seed: Zeroizing::new(seed.to_vec()),
+            mlkem_pk: C::mlkem_public(&dk),
+        }
     }
 
     pub fn address(&self) -> String {
@@ -44,9 +51,13 @@ impl ServiceKeys {
 
     pub fn load_or_create(path: &Path) -> Result<Self, NetError> {
         if path.exists() {
-            let v: Value = serde_json::from_str(&std::fs::read_to_string(path)?).map_err(|_| NetError::Proto("key file"))?;
-            let g = |k: &str| v.get(k).and_then(Value::as_str).and_then(|s| hex::decode(s).ok()).ok_or(NetError::Proto("key field"));
-            let a = |b: Vec<u8>| -> Result<[u8; 32], NetError> { b.try_into().map_err(|_| NetError::Proto("key length")) };
+            let v: Value =
+                serde_json::from_str(&std::fs::read_to_string(path)?).map_err(|_| NetError::Proto("key file"))?;
+            let g = |k: &str| {
+                v.get(k).and_then(Value::as_str).and_then(|s| hex::decode(s).ok()).ok_or(NetError::Proto("key field"))
+            };
+            let a =
+                |b: Vec<u8>| -> Result<[u8; 32], NetError> { b.try_into().map_err(|_| NetError::Proto("key length")) };
             return Ok(Self {
                 identity_sk: Zeroizing::new(a(g("identity_sk")?)?),
                 identity_pk: a(g("identity_pk")?)?,
@@ -74,12 +85,21 @@ pub struct ServiceHost {
 }
 
 impl ServiceHost {
-    pub async fn start(keys: ServiceKeys, authorities: Vec<AuthoritySpec>, threshold: usize, prof: Profile,
-                       target: (String, u16)) -> Result<Arc<Self>, NetError> {
+    pub async fn start(
+        keys: ServiceKeys,
+        authorities: Vec<AuthoritySpec>,
+        threshold: usize,
+        prof: Profile,
+        target: (String, u16),
+    ) -> Result<Arc<Self>, NetError> {
         let client = Client::start(authorities.clone(), threshold, prof).await?;
         let rx = Arc::new(Mutex::new(E2eReceiver::new(*keys.x25519_sk, C::mlkem_from_seed(&keys.mlkem_seed)?)));
         let (sink_tx, mut sink_rx) = mpsc::channel::<([u8; 16], Vec<u8>)>(4096);
-        let exit = ExitService::new(Mode::Backend { default: Some(target), port_map: Default::default() }, sink_tx, Some(rx.clone()));
+        let exit = ExitService::new(
+            Mode::Backend { default: Some(target), port_map: Default::default() },
+            sink_tx,
+            Some(rx.clone()),
+        );
         let host = Arc::new(Self { keys, client: client.clone(), rx, exit, authorities });
         // 응답 SURB 패킷 → 자기 게이트웨이 링크 (믹스가 서비스 IP를 알 수 없다)
         let c = client.clone();

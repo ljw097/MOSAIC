@@ -8,7 +8,9 @@ use std::net::IpAddr;
 use std::time::Duration;
 
 use html5ever::tokenizer::states::RawKind;
-use html5ever::tokenizer::{BufferQueue, CharacterTokens, StartTag, TagToken, Token, TokenSink, TokenSinkResult, Tokenizer, TokenizerOpts};
+use html5ever::tokenizer::{
+    BufferQueue, CharacterTokens, StartTag, TagToken, Token, TokenSink, TokenSinkResult, Tokenizer, TokenizerOpts,
+};
 use mosaic_core::directory::{unix_now, EndpointDescriptor};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
@@ -48,8 +50,10 @@ impl Report {
             };
             println!("[{tag}] {:<8} {}", f.rule, f.msg);
         }
-        let (w, e) = (self.findings.iter().filter(|f| f.level == Level::Warn).count(),
-                      self.findings.iter().filter(|f| f.level == Level::Fail).count());
+        let (w, e) = (
+            self.findings.iter().filter(|f| f.level == Level::Warn).count(),
+            self.findings.iter().filter(|f| f.level == Level::Fail).count(),
+        );
         println!("\nMHS-1: {} — {e} failure(s), {w} warning(s)", if e == 0 { "CONFORMANT" } else { "NOT CONFORMANT" });
     }
 }
@@ -80,7 +84,11 @@ pub async fn get(host: &str, port: u16, vhost: &str, path: &str) -> Result<HttpR
         r.parse(&buf[..end]).map_err(|e| e.to_string())?;
         Ok(HttpResp {
             status: r.code.unwrap_or(0),
-            headers: r.headers.iter().map(|h| (h.name.to_string(), String::from_utf8_lossy(h.value).into_owned())).collect(),
+            headers: r
+                .headers
+                .iter()
+                .map(|h| (h.name.to_string(), String::from_utf8_lossy(h.value).into_owned()))
+                .collect(),
             body: buf[end..].to_vec(),
         })
     };
@@ -96,7 +104,8 @@ struct Scan {
     css: RefCell<String>,
 }
 
-const RES_ATTRS: &[&str] = &["src", "href", "srcset", "poster", "data", "action", "background", "xlink:href", "formaction"];
+const RES_ATTRS: &[&str] =
+    &["src", "href", "srcset", "poster", "data", "action", "background", "xlink:href", "formaction"];
 
 fn external_url(v: &str, self_hosts: &[String]) -> Option<String> {
     let v = v.trim();
@@ -169,7 +178,11 @@ pub fn check_page(rep: &mut Report, path: &str, r: &HttpResp, self_hosts: &[Stri
     }
     // §5.5: 클라이언트 식별 헤더 요구
     if r.header("Alt-Svc").is_some() {
-        rep.add(Level::Warn, "MHS-5.5", format!("{path}: Alt-Svc advertises another transport (clients will ignore it)"));
+        rep.add(
+            Level::Warn,
+            "MHS-5.5",
+            format!("{path}: Alt-Svc advertises another transport (clients will ignore it)"),
+        );
     }
     let ct = r.header("Content-Type").unwrap_or("").to_lowercase();
     if !ct.starts_with("text/html") {
@@ -188,7 +201,8 @@ pub fn check_page(rep: &mut Report, path: &str, r: &HttpResp, self_hosts: &[Stri
         if k == "href" || k == "action" || k == "formaction" {
             continue; // 이동 링크는 허용 (사용자가 누를 때만, MOSAIC 브라우저가 다시 경유시킨다)
         }
-        let vals: Vec<&str> = if k == "srcset" { v.split(',').filter_map(|p| p.split_whitespace().next()).collect() } else { vec![v] };
+        let vals: Vec<&str> =
+            if k == "srcset" { v.split(',').filter_map(|p| p.split_whitespace().next()).collect() } else { vec![v] };
         for u in vals {
             if let Some(x) = external_url(u, self_hosts) {
                 ext.push(x);
@@ -204,7 +218,11 @@ pub fn check_page(rep: &mut Report, path: &str, r: &HttpResp, self_hosts: &[Stri
     } else {
         ext.sort();
         ext.dedup();
-        rep.add(Level::Fail, "MHS-5.1", format!("{path}: third-party subresources: {}", ext.iter().take(5).cloned().collect::<Vec<_>>().join(", ")));
+        rep.add(
+            Level::Fail,
+            "MHS-5.1",
+            format!("{path}: third-party subresources: {}", ext.iter().take(5).cloned().collect::<Vec<_>>().join(", ")),
+        );
     }
     // §5.2: 스크립트 없이 동작
     let (sc, hd) = (*s.scripts.borrow(), *s.handlers.borrow());
@@ -222,7 +240,11 @@ fn css_external(css: &str, self_hosts: &[String]) -> Vec<String> {
         let mut i = 0;
         while let Some(p) = low[i..].find(key) {
             let start = i + p + key.len();
-            let rest = css[start..].trim_start().trim_start_matches(['\'', '"', '(']).trim_start_matches("url(").trim_start_matches(['\'', '"']);
+            let rest = css[start..]
+                .trim_start()
+                .trim_start_matches(['\'', '"', '('])
+                .trim_start_matches("url(")
+                .trim_start_matches(['\'', '"']);
             let u: String = rest.chars().take_while(|c| !matches!(c, '\'' | '"' | ')' | ';' | ' ' | '\n')).collect();
             if let Some(x) = external_url(&u, self_hosts) {
                 out.push(x);
@@ -237,7 +259,11 @@ pub fn check_target(rep: &mut Report, host: &str) {
     // §4.1: 백엔드는 루프백(또는 사설 격리망)에만 묶여야 한다. 공인 주소에 열려 있으면 서비스와 IP가 연결된다.
     match host.trim_matches(['[', ']']).parse::<IpAddr>() {
         Ok(ip) if ip.is_loopback() => rep.add(Level::Pass, "MHS-4.1", format!("backend {host} is loopback")),
-        Ok(_) => rep.add(Level::Warn, "MHS-4.1", format!("backend {host} is not loopback — make sure it is not reachable from the internet")),
+        Ok(_) => rep.add(
+            Level::Warn,
+            "MHS-4.1",
+            format!("backend {host} is not loopback — make sure it is not reachable from the internet"),
+        ),
         Err(_) if host == "localhost" => rep.add(Level::Pass, "MHS-4.1", "backend is localhost"),
         Err(_) => rep.add(Level::Warn, "MHS-4.1", format!("backend {host} is a host name — prefer 127.0.0.1/::1")),
     }
@@ -264,13 +290,24 @@ pub fn check_well_known(rep: &mut Report, domain: &str, doc: &[u8]) {
         rep.add(Level::Fail, "MHS-3.3", "descriptor signature INVALID");
     }
     if d.ports.len() < 3 {
-        rep.add(Level::Warn, "MHS-3.4", format!("{} entry port(s); at least 3 are recommended so no exit carries more than one fragment", d.ports.len()));
+        rep.add(
+            Level::Warn,
+            "MHS-3.4",
+            format!(
+                "{} entry port(s); at least 3 are recommended so no exit carries more than one fragment",
+                d.ports.len()
+            ),
+        );
     } else {
         rep.add(Level::Pass, "MHS-3.4", format!("{} entry ports", d.ports.len()));
     }
     let age = unix_now().saturating_sub(d.published);
     if age > 7 * 86400 {
-        rep.add(Level::Warn, "MHS-3.5", format!("descriptor published {} days ago; republish at least weekly", age / 86400));
+        rep.add(
+            Level::Warn,
+            "MHS-3.5",
+            format!("descriptor published {} days ago; republish at least weekly", age / 86400),
+        );
     } else {
         rep.add(Level::Pass, "MHS-3.5", "descriptor is fresh");
     }
@@ -291,7 +328,16 @@ mod tests {
     fn detects_third_party_and_scripts() {
         let hosts = vec!["abc.mosaic".to_string()];
         let mut rep = Report::default();
-        check_page(&mut rep, "/", &resp("text/html", r#"<link rel=stylesheet href="https://cdn.example/a.css"><img src="https://tracker.example/p.gif"><style>b{background:url(//fonts.example/x)}</style><script src="/a.js"></script><a href="https://elsewhere.example/">ok</a>"#, &[("X-Powered-By", "PHP/8.1")]), &hosts);
+        check_page(
+            &mut rep,
+            "/",
+            &resp(
+                "text/html",
+                r#"<link rel=stylesheet href="https://cdn.example/a.css"><img src="https://tracker.example/p.gif"><style>b{background:url(//fonts.example/x)}</style><script src="/a.js"></script><a href="https://elsewhere.example/">ok</a>"#,
+                &[("X-Powered-By", "PHP/8.1")],
+            ),
+            &hosts,
+        );
         let fails: Vec<&Finding> = rep.findings.iter().filter(|f| f.level == Level::Fail).collect();
         assert_eq!(fails.len(), 1);
         assert!(fails[0].msg.contains("tracker.example") && fails[0].msg.contains("fonts.example"));
@@ -304,10 +350,28 @@ mod tests {
     fn clean_page_passes() {
         let hosts = vec!["abc.mosaic".to_string()];
         let mut rep = Report::default();
-        check_page(&mut rep, "/", &resp("text/html", r#"<link rel=stylesheet href="/s.css"><img src="http://abc.mosaic/i.png"><a href="/x">x</a>"#, &[]), &hosts);
+        check_page(
+            &mut rep,
+            "/",
+            &resp(
+                "text/html",
+                r#"<link rel=stylesheet href="/s.css"><img src="http://abc.mosaic/i.png"><a href="/x">x</a>"#,
+                &[],
+            ),
+            &hosts,
+        );
         assert_eq!(rep.worst(), Level::Pass);
         let mut rep = Report::default();
-        check_page(&mut rep, "/", &HttpResp { status: 302, headers: vec![("Location".into(), "https://other.example/".into())], body: vec![] }, &hosts);
+        check_page(
+            &mut rep,
+            "/",
+            &HttpResp {
+                status: 302,
+                headers: vec![("Location".into(), "https://other.example/".into())],
+                body: vec![],
+            },
+            &hosts,
+        );
         assert_eq!(rep.worst(), Level::Fail);
     }
 }

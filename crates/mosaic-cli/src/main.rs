@@ -28,9 +28,13 @@ use tokio::net::TcpListener;
 const PROFILES: [&str; 3] = ["interactive", "balanced", "paranoid"];
 
 #[derive(Parser)]
-#[command(name = "mosaic", version, args_override_self = true,
-          about = "MOSAIC: an anonymity network with a post-quantum mixnet and a script-free browser",
-          after_help = "Getting started:\n  mosaic demo                 Local network + browser, opens automatically\n  mosaic init client          Create a client config for a real network\n  mosaic client --config client.toml\n  mosaic status               Show the running client\n\nDocs: https://github.com/ljw097/MOSAIC/tree/main/docs")]
+#[command(
+    name = "mosaic",
+    version,
+    args_override_self = true,
+    about = "MOSAIC: an anonymity network with a post-quantum mixnet and a script-free browser",
+    after_help = "Getting started:\n  mosaic demo                 Local network + browser, opens automatically\n  mosaic init client          Create a client config for a real network\n  mosaic client --config client.toml\n  mosaic status               Show the running client\n\nDocs: https://github.com/ljw097/MOSAIC/tree/main/docs"
+)]
 struct Cli {
     /// More logging (debug)
     #[arg(short, long, global = true)]
@@ -254,7 +258,9 @@ async fn client_stack(c: Arc<Client>, ui: &UiArgs) -> Result<Running, NetError> 
         tokio::spawn(b.serve(bl));
     }
     let r = Running { socks: format!("127.0.0.1:{sp}"), browser };
-    ops::write_state(&json!({"browser": r.browser, "socks": r.socks, "pid": std::process::id(), "version": ops::VERSION}));
+    ops::write_state(
+        &json!({"browser": r.browser, "socks": r.socks, "pid": std::process::id(), "version": ops::VERSION}),
+    );
     Ok(r)
 }
 
@@ -262,7 +268,10 @@ fn client_banner(title: &str, c: &Client, r: &Running, opened: bool, extra: Vec<
     let pr = c.profile.read().map(|p| p.name).unwrap_or("interactive");
     let mut rows = vec![];
     if let Some(b) = &r.browser {
-        rows.push(("browser:", format!("{b}{}", if opened { "   (opened)" } else { "   ← open this in your browser" })));
+        rows.push((
+            "browser:",
+            format!("{b}{}", if opened { "   (opened)" } else { "   ← open this in your browser" }),
+        ));
     }
     rows.push(("SOCKS5", format!("socks5h://{}   (for other apps)", r.socks)));
     rows.push(("Profile", format!("{pr} · {} gateway(s) · {} nodes", c.lanes.len(), c.consensus().nodes.len())));
@@ -278,7 +287,9 @@ fn hostport(s: &str) -> Result<(String, u16), NetError> {
 
 fn auths(v: &[String]) -> Result<Vec<AuthoritySpec>, NetError> {
     if v.is_empty() {
-        return Err(NetError::Other("no --authority given (set it in your config file, see `mosaic init client`)".into()));
+        return Err(NetError::Other(
+            "no --authority given (set it in your config file, see `mosaic init client`)".into(),
+        ));
     }
     v.iter().map(|s| AuthoritySpec::parse(s)).collect()
 }
@@ -305,8 +316,11 @@ async fn demo_web(title: &'static str, lead: &'static str) -> Result<(String, u1
                 let body = format!("<!doctype html><html lang=en><meta charset=utf-8><title>MOSAIC demo</title>\
                     <body style='font:16px/1.6 system-ui;max-width:640px;margin:40px auto;padding:0 16px'><h1>{title}</h1><p>{lead}</p>\
                     <p>This page is served by a demo site running inside <code>mosaic demo</code>.</p></body></html>");
-                let resp = format!("HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nConnection: close\r\n\
-                    Content-Length: {}\r\n\r\n{body}", body.len());
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nConnection: close\r\n\
+                    Content-Length: {}\r\n\r\n{body}",
+                    body.len()
+                );
                 let _ = s.write_all(resp.as_bytes()).await;
                 let _ = s.shutdown().await;
             });
@@ -323,21 +337,46 @@ async fn run(cli: Cli) -> Result<(), NetError> {
             }
             println!("Starting a local MOSAIC network ({} nodes)…", gateways + 3 * mixes + exits);
             let tn = testnet::start(testnet::TestnetConfig {
-                base_port, gateways, mixes_per_layer: mixes, exits, allow_private,
-                upstream_proxy: upstream_proxy.as_deref().map(hostport).transpose()?, ..Default::default()
-            }).await?;
+                base_port,
+                gateways,
+                mixes_per_layer: mixes,
+                exits,
+                allow_private,
+                upstream_proxy: upstream_proxy.as_deref().map(hostport).transpose()?,
+                ..Default::default()
+            })
+            .await?;
             let svc_target = demo_web("◇ Communication without an exit",
                                       "This page came from a <b>.mosaic</b> service: no exit node, end-to-end encrypted, and neither side learns the other's IP address.").await?;
-            let svc = ServiceHost::start(ServiceKeys::generate(), tn.authorities.clone(), tn.threshold, profile("interactive"), svc_target).await?;
+            let svc = ServiceHost::start(
+                ServiceKeys::generate(),
+                tn.authorities.clone(),
+                tn.threshold,
+                profile("interactive"),
+                svc_target,
+            )
+            .await?;
             let ep_target = demo_web("◇ Multi-entry endpoint",
                                      "Your request reached this server as fragments through several different exits. The server put them back together itself.").await?;
-            let ep = EndpointHost::start(EndpointKeys::generate(), "demo-shop.example", "127.0.0.1", "127.0.0.1", &[0, 0, 0],
-                                         Some(ep_target), HashMap::new()).await?;
+            let ep = EndpointHost::start(
+                EndpointKeys::generate(),
+                "demo-shop.example",
+                "127.0.0.1",
+                "127.0.0.1",
+                &[0, 0, 0],
+                Some(ep_target),
+                HashMap::new(),
+            )
+            .await?;
             let c = Client::start(tn.authorities.clone(), tn.threshold, profile("interactive")).await?;
             c.add_endpoint(ep.descriptor());
             let r = client_stack(c.clone(), &ui).await?;
             let opened = !ui.no_open && r.browser.as_deref().is_some_and(ops::open_url);
-            let auth_list = tn.authorities.iter().map(|a| format!("{}:{}:{}", a.host, a.port, hex::encode(&a.pk))).collect::<Vec<_>>();
+            let auth_list = tn
+                .authorities
+                .iter()
+                .map(|a| format!("{}:{}:{}", a.host, a.port, hex::encode(&a.pk)))
+                .collect::<Vec<_>>();
             let mut rows = vec![
                 ("Try", format!("http://{}/   (.mosaic service)", svc.address())),
                 ("", format!("http://{}/   (multi-entry endpoint)", ep.domain)),
@@ -354,7 +393,8 @@ async fn run(cli: Cli) -> Result<(), NetError> {
             println!("Connecting to the MOSAIC network…");
             let c = Client::start(auths(&authority)?, threshold, profile(&pr)).await?;
             for f in endpoint_file {
-                let v: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(f)?).map_err(|_| NetError::Proto("endpoint file"))?;
+                let v: serde_json::Value =
+                    serde_json::from_str(&std::fs::read_to_string(f)?).map_err(|_| NetError::Proto("endpoint file"))?;
                 c.add_endpoint(mosaic_core::directory::EndpointDescriptor::from_json(&v)?);
             }
             let r = client_stack(c.clone(), &ui).await?;
@@ -369,13 +409,19 @@ async fn run(cli: Cli) -> Result<(), NetError> {
                 std::process::exit(1);
             };
             let Some(url) = st["browser"].as_str() else {
-                println!("A MOSAIC client is running (SOCKS5 {}), without the browser server.", st["socks"].as_str().unwrap_or("-"));
+                println!(
+                    "A MOSAIC client is running (SOCKS5 {}), without the browser server.",
+                    st["socks"].as_str().unwrap_or("-")
+                );
                 return Ok(());
             };
             match ops::fetch_status(url).await {
                 Ok(s) => ops::print_status(&s, &st),
                 Err(e) => {
-                    println!("The client recorded in {} is not responding ({e}). It may have stopped.", ops::state_file().display());
+                    println!(
+                        "The client recorded in {} is not responding ({e}). It may have stopped.",
+                        ops::state_file().display()
+                    );
                     std::process::exit(1);
                 }
             }
@@ -392,12 +438,26 @@ async fn run(cli: Cli) -> Result<(), NetError> {
             }
         },
         Cmd::Init { kind, dir, role, public_host, listen, authority, threshold, target, domain, backend, force } => {
-            init::run(init::InitArgs { kind, dir, role, public_host, listen, authority, threshold, target, domain, backend, force })?;
+            init::run(init::InitArgs {
+                kind,
+                dir,
+                role,
+                public_host,
+                listen,
+                authority,
+                threshold,
+                target,
+                domain,
+                backend,
+                force,
+            })?;
         }
         Cmd::Authority { key, listen, public_host, max_per_subnet, allowlist, metrics } => {
             let sk: [u8; 32] = if key.exists() {
                 ops::check_key_permissions(&key);
-                hex::decode(std::fs::read_to_string(&key)?.trim()).ok().and_then(|b| b.try_into().ok())
+                hex::decode(std::fs::read_to_string(&key)?.trim())
+                    .ok()
+                    .and_then(|b| b.try_into().ok())
                     .ok_or(NetError::Proto("authority key file"))?
             } else {
                 let sk = *C::ed_keygen().0;
@@ -405,9 +465,18 @@ async fn run(cli: Cli) -> Result<(), NetError> {
                 sk
             };
             let allow = match allowlist {
-                Some(p) => Some(std::fs::read_to_string(p)?.lines()
-                    .filter_map(|l| l.split('#').next().map(str::trim).filter(|s| !s.is_empty()).and_then(|s| hex::decode(s).ok()))
-                    .collect::<HashSet<_>>()),
+                Some(p) => Some(
+                    std::fs::read_to_string(p)?
+                        .lines()
+                        .filter_map(|l| {
+                            l.split('#')
+                                .next()
+                                .map(str::trim)
+                                .filter(|s| !s.is_empty())
+                                .and_then(|s| hex::decode(s).ok())
+                        })
+                        .collect::<HashSet<_>>(),
+                ),
                 None => None,
             };
             let (h, p) = hostport(&listen)?;
@@ -422,17 +491,38 @@ async fn run(cli: Cli) -> Result<(), NetError> {
             shutdown_signal().await;
             tracing::info!("authority stopped");
         }
-        Cmd::Node { role, key, listen, public_host, authority, threshold, family, loop_rate, downstream_rate,
-                    allow_private, upstream_proxy, metrics } => {
+        Cmd::Node {
+            role,
+            key,
+            listen,
+            public_host,
+            authority,
+            threshold,
+            family,
+            loop_rate,
+            downstream_rate,
+            allow_private,
+            upstream_proxy,
+            metrics,
+        } => {
             if key.exists() {
                 ops::check_key_permissions(&key);
             }
             let keys = NodeKeys::load_or_create(&key)?;
             let (h, p) = hostport(&listen)?;
             let nc = NodeConfig {
-                role: role.clone(), listen_host: h.clone(), port: p, public_host: public_host.unwrap_or_else(|| h.clone()),
-                authorities: auths(&authority)?, threshold, loop_rate, downstream_rate, family, allow_private,
-                upstream_proxy: upstream_proxy.as_deref().map(hostport).transpose()?, name: role.clone(),
+                role: role.clone(),
+                listen_host: h.clone(),
+                port: p,
+                public_host: public_host.unwrap_or_else(|| h.clone()),
+                authorities: auths(&authority)?,
+                threshold,
+                loop_rate,
+                downstream_rate,
+                family,
+                allow_private,
+                upstream_proxy: upstream_proxy.as_deref().map(hostport).transpose()?,
+                name: role.clone(),
             };
             let n = Node::new(nc, keys)?;
             n.start().await?;
@@ -448,7 +538,8 @@ async fn run(cli: Cli) -> Result<(), NetError> {
                 ops::check_key_permissions(&key);
             }
             let keys = ServiceKeys::load_or_create(&key)?;
-            let host = ServiceHost::start(keys, auths(&authority)?, threshold, profile(&pr), hostport(&target)?).await?;
+            let host =
+                ServiceHost::start(keys, auths(&authority)?, threshold, profile(&pr), hostport(&target)?).await?;
             println!("[mosaic] service address: http://{}/  ->  {target}", host.address());
             shutdown_signal().await;
         }
@@ -462,7 +553,9 @@ async fn run(cli: Cli) -> Result<(), NetError> {
                 let (v, t) = b.split_once('=').ok_or(NetError::Proto("--backend vport=host:port"))?;
                 port_map.insert(v.parse().map_err(|_| NetError::Proto("bad virtual port"))?, hostport(t)?);
             }
-            let ports: Vec<u16> = ports.split(',').map(|p| p.trim().parse().map_err(|_| NetError::Proto("bad port")))
+            let ports: Vec<u16> = ports
+                .split(',')
+                .map(|p| p.trim().parse().map_err(|_| NetError::Proto("bad port")))
                 .collect::<Result<_, _>>()?;
             let ep = EndpointHost::start(keys, &domain, &listen, &public_host, &ports, None, port_map.clone()).await?;
             let doc = ep.well_known();
@@ -470,8 +563,10 @@ async fn run(cli: Cli) -> Result<(), NetError> {
                 std::fs::write(p, &doc)?;
             }
             println!("[mosaic] endpoint {domain}: entry ports {:?}, backends {port_map:?}", ep.ports);
-            println!("[mosaic] Publish this at https://{domain}/.well-known/mosaic.json and send the response header \
-                      'Mosaic-Endpoint: /.well-known/mosaic.json'.");
+            println!(
+                "[mosaic] Publish this at https://{domain}/.well-known/mosaic.json and send the response header \
+                      'Mosaic-Endpoint: /.well-known/mosaic.json'."
+            );
             shutdown_signal().await;
         }
         Cmd::Check { target, site, path, well_known } => {
@@ -484,7 +579,11 @@ async fn run(cli: Cli) -> Result<(), NetError> {
             for pth in &paths {
                 match check::get(&h, p, &site, pth).await {
                     Ok(r) => check::check_page(&mut rep, pth, &r, &selfs),
-                    Err(e) => rep.findings.push(check::Finding { level: check::Level::Fail, rule: "MHS-4.2", msg: format!("{pth}: backend unreachable: {e}") }),
+                    Err(e) => rep.findings.push(check::Finding {
+                        level: check::Level::Fail,
+                        rule: "MHS-4.2",
+                        msg: format!("{pth}: backend unreachable: {e}"),
+                    }),
                 }
             }
             if let Some(f) = well_known {

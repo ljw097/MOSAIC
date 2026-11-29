@@ -32,8 +32,18 @@ pub struct TestnetConfig {
 
 impl Default for TestnetConfig {
     fn default() -> Self {
-        Self { base_port: 17000, n_authorities: 3, threshold: 2, gateways: 3, mixes_per_layer: 5, exits: 5,
-               allow_private: false, upstream_proxy: None, loop_rate: 1.0, downstream_rate: 50.0 }
+        Self {
+            base_port: 17000,
+            n_authorities: 3,
+            threshold: 2,
+            gateways: 3,
+            mixes_per_layer: 5,
+            exits: 5,
+            allow_private: false,
+            upstream_proxy: None,
+            loop_rate: 1.0,
+            downstream_rate: 50.0,
+        }
     }
 }
 
@@ -55,9 +65,18 @@ pub async fn start(cfg: TestnetConfig) -> Result<Testnet, NetError> {
     let mut nodes = vec![];
     for (i, role) in roles.iter().enumerate() {
         let nc = NodeConfig {
-            role: (*role).into(), listen_host: host.into(), port, public_host: host.into(), authorities: auths.clone(),
-            threshold: cfg.threshold, loop_rate: cfg.loop_rate, downstream_rate: cfg.downstream_rate, family: String::new(),
-            allow_private: cfg.allow_private, upstream_proxy: cfg.upstream_proxy.clone(), name: format!("{role}{i}"),
+            role: (*role).into(),
+            listen_host: host.into(),
+            port,
+            public_host: host.into(),
+            authorities: auths.clone(),
+            threshold: cfg.threshold,
+            loop_rate: cfg.loop_rate,
+            downstream_rate: cfg.downstream_rate,
+            family: String::new(),
+            allow_private: cfg.allow_private,
+            upstream_proxy: cfg.upstream_proxy.clone(),
+            name: format!("{role}{i}"),
         };
         let n = Node::new(nc, NodeKeys::generate())?;
         n.start().await?;

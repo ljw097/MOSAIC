@@ -4,10 +4,7 @@
 use std::collections::HashMap;
 use std::sync::LazyLock;
 
-const TABLES: &[(&str, &str)] = &[
-    ("en", include_str!("../i18n/en.json")),
-    ("ko", include_str!("../i18n/ko.json")),
-];
+const TABLES: &[(&str, &str)] = &[("en", include_str!("../i18n/en.json")), ("ko", include_str!("../i18n/ko.json"))];
 
 /// 지원 언어 코드 (CLI 선택지용, TABLES와 같은 순서)
 pub const LANG_CODES: &[&str] = &["en", "ko"];
@@ -15,9 +12,8 @@ pub const LANG_CODES: &[&str] = &["en", "ko"];
 /// 지원 언어 (첫 번째가 기본)
 pub static LANGS: LazyLock<Vec<&'static str>> = LazyLock::new(|| TABLES.iter().map(|(l, _)| *l).collect());
 
-static STRINGS: LazyLock<HashMap<&'static str, HashMap<String, String>>> = LazyLock::new(|| {
-    TABLES.iter().map(|(l, j)| (*l, serde_json::from_str(j).unwrap_or_default())).collect()
-});
+static STRINGS: LazyLock<HashMap<&'static str, HashMap<String, String>>> =
+    LazyLock::new(|| TABLES.iter().map(|(l, j)| (*l, serde_json::from_str(j).unwrap_or_default())).collect());
 
 pub fn tr(lang: &str, key: &str) -> String {
     let get = |l: &str| STRINGS.get(l).and_then(|t| t.get(key)).cloned();

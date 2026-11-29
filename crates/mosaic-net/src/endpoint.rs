@@ -42,9 +42,16 @@ impl EndpointKeys {
         let (lsk, lpk) = C::x25519_keygen();
         let (s2, d2) = C::mlkem_keygen();
         Self {
-            identity_sk: isk, identity_pk: ipk, x25519_sk: xsk, x25519_pk: xpk,
-            mlkem_seed: Zeroizing::new(s1.to_vec()), mlkem_pk: C::mlkem_public(&d1),
-            link_sk: lsk, link_pk: lpk, link_mlkem_seed: Zeroizing::new(s2.to_vec()), link_mlkem_pk: C::mlkem_public(&d2),
+            identity_sk: isk,
+            identity_pk: ipk,
+            x25519_sk: xsk,
+            x25519_pk: xpk,
+            mlkem_seed: Zeroizing::new(s1.to_vec()),
+            mlkem_pk: C::mlkem_public(&d1),
+            link_sk: lsk,
+            link_pk: lpk,
+            link_mlkem_seed: Zeroizing::new(s2.to_vec()),
+            link_mlkem_pk: C::mlkem_public(&d2),
         }
     }
 
@@ -54,15 +61,24 @@ impl EndpointKeys {
 
     pub fn load_or_create(path: &Path) -> Result<Self, NetError> {
         if path.exists() {
-            let v: Value = serde_json::from_str(&std::fs::read_to_string(path)?).map_err(|_| NetError::Proto("key file"))?;
-            let g = |k: &str| v.get(k).and_then(Value::as_str).and_then(|s| hex::decode(s).ok()).ok_or(NetError::Proto("key field"));
-            let a = |b: Vec<u8>| -> Result<[u8; 32], NetError> { b.try_into().map_err(|_| NetError::Proto("key length")) };
+            let v: Value =
+                serde_json::from_str(&std::fs::read_to_string(path)?).map_err(|_| NetError::Proto("key file"))?;
+            let g = |k: &str| {
+                v.get(k).and_then(Value::as_str).and_then(|s| hex::decode(s).ok()).ok_or(NetError::Proto("key field"))
+            };
+            let a =
+                |b: Vec<u8>| -> Result<[u8; 32], NetError> { b.try_into().map_err(|_| NetError::Proto("key length")) };
             return Ok(Self {
-                identity_sk: Zeroizing::new(a(g("identity_sk")?)?), identity_pk: a(g("identity_pk")?)?,
-                x25519_sk: Zeroizing::new(a(g("x25519_sk")?)?), x25519_pk: a(g("x25519_pk")?)?,
-                mlkem_seed: Zeroizing::new(g("mlkem_seed")?), mlkem_pk: g("mlkem_pk")?,
-                link_sk: Zeroizing::new(a(g("link_sk")?)?), link_pk: a(g("link_pk")?)?,
-                link_mlkem_seed: Zeroizing::new(g("link_mlkem_seed")?), link_mlkem_pk: g("link_mlkem_pk")?,
+                identity_sk: Zeroizing::new(a(g("identity_sk")?)?),
+                identity_pk: a(g("identity_pk")?)?,
+                x25519_sk: Zeroizing::new(a(g("x25519_sk")?)?),
+                x25519_pk: a(g("x25519_pk")?)?,
+                mlkem_seed: Zeroizing::new(g("mlkem_seed")?),
+                mlkem_pk: g("mlkem_pk")?,
+                link_sk: Zeroizing::new(a(g("link_sk")?)?),
+                link_pk: a(g("link_pk")?)?,
+                link_mlkem_seed: Zeroizing::new(g("link_mlkem_seed")?),
+                link_mlkem_pk: g("link_mlkem_pk")?,
             });
         }
         let k = Self::generate();
@@ -91,8 +107,15 @@ pub struct EndpointHost {
 }
 
 impl EndpointHost {
-    pub async fn start(keys: EndpointKeys, domain: &str, listen_host: &str, public_host: &str, ports: &[u16],
-                       default: Option<(String, u16)>, port_map: HashMap<u16, (String, u16)>) -> Result<Arc<Self>, NetError> {
+    pub async fn start(
+        keys: EndpointKeys,
+        domain: &str,
+        listen_host: &str,
+        public_host: &str,
+        ports: &[u16],
+        default: Option<(String, u16)>,
+        port_map: HashMap<u16, (String, u16)>,
+    ) -> Result<Arc<Self>, NetError> {
         let rx = Arc::new(Mutex::new(E2eReceiver::new(*keys.x25519_sk, C::mlkem_from_seed(&keys.mlkem_seed)?)));
         let (sink_tx, mut sink_rx) = mpsc::channel::<([u8; 16], Vec<u8>)>(4096);
         let exit = ExitService::new(Mode::Backend { default, port_map }, sink_tx, Some(rx.clone()));
@@ -123,7 +146,11 @@ impl EndpointHost {
                     let Ok((stream, _)) = l.accept().await else { continue };
                     let (h, kem) = (h.clone(), kem.clone());
                     tokio::spawn(async move {
-                        let Ok((tx, mut rxl)) = link::accept_pinned(stream, &h.keys.link_sk, &kem, &h.keys.link_mlkem_pk).await else { return };
+                        let Ok((tx, mut rxl)) =
+                            link::accept_pinned(stream, &h.keys.link_sk, &kem, &h.keys.link_mlkem_pk).await
+                        else {
+                            return;
+                        };
                         if let Ok(mut ls) = h.links.lock() {
                             ls.push(tx.clone());
                         }

@@ -6,7 +6,7 @@ members = ["crates/mosaic-core", "crates/mosaic-net", "crates/mosaic-browser", "
 version = "0.1.1"
 edition = "2021"
 license = "Apache-2.0"
-rust-version = "1.82"
+rust-version = "1.88"
 
 [profile.release]
 lto = "thin"

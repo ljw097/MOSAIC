@@ -32,7 +32,14 @@ pub fn service_address(identity_pk: &[u8]) -> String {
     base32::encode(base32::Alphabet::Rfc4648 { padding: true }, &h).to_lowercase() + ".mosaic"
 }
 
-fn keys(ss1: &[u8], ss2: &[u8], conn: &[u8], e_pk: &[u8], ct: &[u8], svc_pk: &[u8]) -> (Zeroizing<[u8; 32]>, Zeroizing<[u8; 32]>) {
+fn keys(
+    ss1: &[u8],
+    ss2: &[u8],
+    conn: &[u8],
+    e_pk: &[u8],
+    ct: &[u8],
+    svc_pk: &[u8],
+) -> (Zeroizing<[u8; 32]>, Zeroizing<[u8; 32]>) {
     let mut ikm = Zeroizing::new(ss1.to_vec());
     ikm.extend_from_slice(ss2);
     let mut info = b"MOSAIC e2e v1".to_vec();
@@ -44,7 +51,16 @@ fn keys(ss1: &[u8], ss2: &[u8], conn: &[u8], e_pk: &[u8], ct: &[u8], svc_pk: &[u
 }
 
 #[allow(clippy::too_many_arguments)]
-fn ratchet_keys(dh: &[u8], ss: &[u8], conn: &[u8], e_c: &[u8], e_s: &[u8], ct2: &[u8], k_up: &[u8], k_down: &[u8]) -> (Zeroizing<[u8; 32]>, Zeroizing<[u8; 32]>) {
+fn ratchet_keys(
+    dh: &[u8],
+    ss: &[u8],
+    conn: &[u8],
+    e_c: &[u8],
+    e_s: &[u8],
+    ct2: &[u8],
+    k_up: &[u8],
+    k_down: &[u8],
+) -> (Zeroizing<[u8; 32]>, Zeroizing<[u8; 32]>) {
     let mut ikm = Zeroizing::new(dh.to_vec());
     ikm.extend_from_slice(ss);
     let mut info = b"MOSAIC e2e ratchet v1".to_vec();
@@ -81,7 +97,8 @@ fn open(key: &[u8; 32], msg: &[u8], extra_len: usize) -> Result<Vec<u8>, Error> 
         return Err(Error::E2e("short message"));
     }
     let nonce: [u8; 12] = msg[17..29].try_into().map_err(|_| Error::E2e("nonce"))?;
-    C::aead_open(key, &nonce, &msg[HDR_LEN + extra_len..], &msg[..17]).map_err(|_| Error::E2e("e2e authentication failed"))
+    C::aead_open(key, &nonce, &msg[HDR_LEN + extra_len..], &msg[..17])
+        .map_err(|_| Error::E2e("e2e authentication failed"))
 }
 
 pub fn peek(msg: &[u8]) -> Option<(u8, [u8; 16])> {

@@ -1,0 +1,22 @@
+# MOSAIC client (browser + SOCKS5) as a per-user service.
+#
+#   mkdir -p ~/.config/mosaic && mosaic init client --dir ~/.config/mosaic --authority ... 
+#   cp mosaic-client.service ~/.config/systemd/user/
+#   systemctl --user enable --now mosaic-client
+#   mosaic open            # opens the browser; mosaic status shows the connection
+
+[Unit]
+Description=MOSAIC client (browser + SOCKS5)
+Documentation=https://github.com/ljw097/MOSAIC/tree/main/docs/en/user-guide.md
+
+[Service]
+Type=simple
+ExecStart=/usr/local/bin/mosaic client --config %h/.config/mosaic/client.toml --no-open
+Restart=on-failure
+RestartSec=5s
+NoNewPrivileges=yes
+PrivateTmp=yes
+UMask=0077
+
+[Install]
+WantedBy=default.target

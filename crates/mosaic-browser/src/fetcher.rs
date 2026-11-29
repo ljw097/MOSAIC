@@ -89,7 +89,12 @@ impl Conn {
     }
 }
 
-pub async fn socks_connect(proxy: (&str, u16), host: &str, port: u16, isolation: &str) -> Result<TcpStream, FetchError> {
+pub async fn socks_connect(
+    proxy: (&str, u16),
+    host: &str,
+    port: u16,
+    isolation: &str,
+) -> Result<TcpStream, FetchError> {
     let mut s = TcpStream::connect(proxy).await?;
     s.write_all(&[5, 1, 2]).await?;
     let mut r = [0u8; 2];
@@ -218,7 +223,8 @@ impl CookieJar {
                     (k.trim().to_lowercase(), v.trim().to_string())
                 })
                 .collect();
-            let is_secure = attrs.contains_key("secure") || name.starts_with("__Secure-") || name.starts_with("__Host-");
+            let is_secure =
+                attrs.contains_key("secure") || name.starts_with("__Secure-") || name.starts_with("__Host-");
             if is_secure && !secure {
                 continue; // 평문 응답이 Secure 쿠키를 심는 것은 거부
             }
@@ -286,7 +292,13 @@ pub struct ConnPool {
 
 impl Default for ConnPool {
     fn default() -> Self {
-        Self { idle: Mutex::new(HashMap::new()), max_idle: 6, ttl: Duration::from_secs(25), new: 0.into(), reused: 0.into() }
+        Self {
+            idle: Mutex::new(HashMap::new()),
+            max_idle: 6,
+            ttl: Duration::from_secs(25),
+            new: 0.into(),
+            reused: 0.into(),
+        }
     }
 }
 
@@ -347,8 +359,11 @@ pub fn secure_transport(u: &Url, secure_hosts: &[String]) -> bool {
 async fn open(proxy: (&str, u16), u: &Url, host: &str, port: u16, iso: &str) -> Result<Conn, FetchError> {
     let tcp = socks_connect(proxy, host, port, iso).await?;
     let io: Pin<Box<dyn Io>> = if u.scheme() == "https" {
-        let name = rustls::pki_types::ServerName::try_from(host.to_string()).map_err(|_| FetchError("bad TLS name".into()))?;
-        let tls = tokio_rustls::TlsConnector::from(TLS.clone()).connect(name, tcp).await
+        let name =
+            rustls::pki_types::ServerName::try_from(host.to_string()).map_err(|_| FetchError("bad TLS name".into()))?;
+        let tls = tokio_rustls::TlsConnector::from(TLS.clone())
+            .connect(name, tcp)
+            .await
             .map_err(|e| FetchError(format!("TLS: {e}")))?;
         Box::pin(tls)
     } else {
@@ -391,8 +406,8 @@ async fn exchange(c: &mut Conn, req: &[u8], head_only: bool) -> Result<RawResp, 
         }
         let status = r.code.unwrap_or(0);
         let reason = r.reason.unwrap_or("").to_string();
-        let headers: Vec<(String, String)> = r.headers.iter()
-            .map(|h| (h.name.to_string(), String::from_utf8_lossy(h.value).into_owned())).collect();
+        let headers: Vec<(String, String)> =
+            r.headers.iter().map(|h| (h.name.to_string(), String::from_utf8_lossy(h.value).into_owned())).collect();
         if (100..200).contains(&status) && status != 101 {
             continue; // 1xx 중간 응답은 건너뛴다
         }
@@ -484,13 +499,21 @@ impl Fetcher {
             if !matches!(u.scheme(), "http" | "https") {
                 return err("unsupported URL");
             }
-            if u.scheme() == "http" && !host.ends_with(".mosaic") && !rq.allow_insecure && !rq.secure_hosts.contains(&host) {
+            if u.scheme() == "http"
+                && !host.ends_with(".mosaic")
+                && !rq.allow_insecure
+                && !rq.secure_hosts.contains(&host)
+            {
                 return err(format!("HTTPS-only mode: blocked a plain-HTTP request/redirect ({u})"));
             }
             let port = u.port_or_known_default().unwrap_or(443);
             let key: PoolKey = (u.scheme().into(), host.clone(), port, rq.isolation.into());
-            let mut hdr = format!("{} {} HTTP/1.1\r\nHost: {}\r\n", rq.method, &u[url::Position::BeforePath..url::Position::AfterQuery],
-                                  &u[url::Position::BeforeHost..url::Position::AfterPort]);
+            let mut hdr = format!(
+                "{} {} HTTP/1.1\r\nHost: {}\r\n",
+                rq.method,
+                &u[url::Position::BeforePath..url::Position::AfterQuery],
+                &u[url::Position::BeforeHost..url::Position::AfterPort]
+            );
             let mut extra = rq.extra.clone();
             for (k, v) in UNIFORM_HEADERS {
                 if !extra.iter().any(|(ek, _)| ek.eq_ignore_ascii_case(k)) {
@@ -525,8 +548,10 @@ impl Fetcher {
                     Some(c) => (c, true),
                     None => {
                         self.pool.new.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                        let c = timeout(self.timeout, open((&self.proxy.0, self.proxy.1), &u, &host, port, rq.isolation)).await
-                            .map_err(|_| FetchError("connect timeout".into()))??;
+                        let c =
+                            timeout(self.timeout, open((&self.proxy.0, self.proxy.1), &u, &host, port, rq.isolation))
+                                .await
+                                .map_err(|_| FetchError("connect timeout".into()))??;
                         (c, false)
                     }
                 };
@@ -541,11 +566,20 @@ impl Fetcher {
                 self.pool.put(key, conn);
             }
             if use_jar {
-                let sc: Vec<String> = resp.headers.iter().filter(|(k, _)| k.eq_ignore_ascii_case("set-cookie")).map(|(_, v)| v.clone()).collect();
+                let sc: Vec<String> = resp
+                    .headers
+                    .iter()
+                    .filter(|(k, _)| k.eq_ignore_ascii_case("set-cookie"))
+                    .map(|(_, v)| v.clone())
+                    .collect();
                 self.jar.store(rq.top, &host, &sc, secure, u.path());
             }
-            let enc = resp.headers.iter().find(|(k, _)| k.eq_ignore_ascii_case("content-encoding"))
-                .map(|(_, v)| v.trim().to_lowercase()).unwrap_or_default();
+            let enc = resp
+                .headers
+                .iter()
+                .find(|(k, _)| k.eq_ignore_ascii_case("content-encoding"))
+                .map(|(_, v)| v.trim().to_lowercase())
+                .unwrap_or_default();
             let body = decompress(&enc, &resp.body)?;
             let loc = resp.headers.iter().find(|(k, _)| k.eq_ignore_ascii_case("location")).map(|(_, v)| v.clone());
             if matches!(resp.status, 301 | 302 | 303 | 307 | 308) {
@@ -573,7 +607,13 @@ mod tests {
     #[test]
     fn cookies_psl_and_secure() {
         let j = CookieJar::default();
-        j.store("victim.co.nz", "a.victim.co.nz", &["s=1; Domain=co.nz".into(), "t=2; Domain=victim.co.nz".into()], true, "/");
+        j.store(
+            "victim.co.nz",
+            "a.victim.co.nz",
+            &["s=1; Domain=co.nz".into(), "t=2; Domain=victim.co.nz".into()],
+            true,
+            "/",
+        );
         assert_eq!(j.header("victim.co.nz", "b.victim.co.nz", true, "/"), "t=2");
         j.store("ex.com", "ex.com", &["sec=1; Secure".into()], false, "/");
         assert_eq!(j.header("ex.com", "ex.com", true, "/"), "");
@@ -603,10 +643,14 @@ mod tests {
         let gz = e.finish().unwrap();
         assert!(gz.len() < 100_000);
         assert!(decompress("gzip", &gz).is_err());
-        assert_eq!(decompress("gzip", &{
-            let mut e = flate2::write::GzEncoder::new(vec![], flate2::Compression::fast());
-            e.write_all(b"hello").unwrap();
-            e.finish().unwrap()
-        }).unwrap(), b"hello");
+        assert_eq!(
+            decompress("gzip", &{
+                let mut e = flate2::write::GzEncoder::new(vec![], flate2::Compression::fast());
+                e.write_all(b"hello").unwrap();
+                e.finish().unwrap()
+            })
+            .unwrap(),
+            b"hello"
+        );
     }
 }

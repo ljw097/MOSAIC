@@ -64,7 +64,11 @@ fn split(codec: W::FrameCodec, stream: TcpStream) -> (Arc<LinkTx>, LinkRx) {
     )
 }
 
-async fn initiate(mut stream: TcpStream, static_x: &[u8; 32], static_kem: &[u8]) -> Result<(Arc<LinkTx>, LinkRx), NetError> {
+async fn initiate(
+    mut stream: TcpStream,
+    static_x: &[u8; 32],
+    static_kem: &[u8],
+) -> Result<(Arc<LinkTx>, LinkRx), NetError> {
     let ini = W::Initiator::new(static_x, static_kem)?;
     stream.write_all(&ini.msg1).await?;
     let mut msg2 = [0u8; W::MSG2_LEN];
@@ -73,7 +77,12 @@ async fn initiate(mut stream: TcpStream, static_x: &[u8; 32], static_kem: &[u8])
     Ok(split(W::FrameCodec::new(keys), stream))
 }
 
-pub async fn connect(host: &str, port: u16, static_x: &[u8; 32], static_kem: &[u8]) -> Result<(Arc<LinkTx>, LinkRx), NetError> {
+pub async fn connect(
+    host: &str,
+    port: u16,
+    static_x: &[u8; 32],
+    static_kem: &[u8],
+) -> Result<(Arc<LinkTx>, LinkRx), NetError> {
     let stream = timeout(HS_TIMEOUT, TcpStream::connect((host, port))).await.map_err(|_| NetError::Timeout)??;
     initiate(stream, static_x, static_kem).await
 }
@@ -97,7 +106,12 @@ pub async fn accept(mut stream: TcpStream, x_sk: &[u8; 32], kem: &DecapKey) -> R
     Ok(split(W::FrameCodec::new(keys), stream))
 }
 
-pub async fn accept_pinned(mut stream: TcpStream, x_sk: &[u8; 32], kem: &DecapKey, kem_pk: &[u8]) -> Result<(Arc<LinkTx>, LinkRx), NetError> {
+pub async fn accept_pinned(
+    mut stream: TcpStream,
+    x_sk: &[u8; 32],
+    kem: &DecapKey,
+    kem_pk: &[u8],
+) -> Result<(Arc<LinkTx>, LinkRx), NetError> {
     let mut bundle = mosaic_core::crypto::x25519_pub(x_sk).to_vec();
     bundle.extend_from_slice(kem_pk);
     stream.write_all(&bundle).await?;

@@ -99,7 +99,22 @@ mod tests {
     fn flat_and_table() {
         let t = "role = \"mix\"\npublic_host = \"m1\"\nauthority = [\"a:1:aa\", \"b:2:bb\"]\nthreshold = 2\nallow-private = true\nno-browser = false\n";
         let a = to_args(t, "node").unwrap();
-        assert_eq!(a, ["--role", "mix", "--public-host", "m1", "--authority", "a:1:aa", "--authority", "b:2:bb", "--threshold", "2", "--allow-private"]);
+        assert_eq!(
+            a,
+            [
+                "--role",
+                "mix",
+                "--public-host",
+                "m1",
+                "--authority",
+                "a:1:aa",
+                "--authority",
+                "b:2:bb",
+                "--threshold",
+                "2",
+                "--allow-private"
+            ]
+        );
         let t2 = "[node]\nrole = \"gateway\"\n[client]\nprofile = \"paranoid\"\n";
         assert_eq!(to_args(t2, "client").unwrap(), ["--profile", "paranoid"]);
         assert_eq!(to_args(t2, "node").unwrap(), ["--role", "gateway"]);
@@ -112,7 +127,9 @@ mod tests {
         let f = dir.join("c.toml");
         std::fs::write(&f, "profile = \"balanced\"\nsocks = 9150\n").unwrap();
         let args: Vec<OsString> = ["mosaic", "-v", "--config", f.to_str().unwrap(), "client", "--socks", "9999"]
-            .iter().map(OsString::from).collect();
+            .iter()
+            .map(OsString::from)
+            .collect();
         let out: Vec<String> = expand(args).unwrap().iter().map(|a| a.to_string_lossy().into_owned()).collect();
         assert_eq!(&out[4..], ["client", "--profile", "balanced", "--socks", "9150", "--socks", "9999"]);
     }

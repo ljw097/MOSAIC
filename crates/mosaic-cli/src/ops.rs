@@ -1,8 +1,8 @@
 //! 운영 기능: 종료 신호, 로그, Prometheus 지표, 실행 상태 파일, 브라우저 열기, 키 파일 권한 검사, 시작 안내.
 
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::sync::atomic::Ordering;
+use std::sync::Arc;
 
 use mosaic_net::directory_net::Authority;
 use mosaic_net::node::Node;
@@ -31,7 +31,13 @@ pub async fn shutdown_signal() {
 /// 로그: 기본 info, `-v` debug, `-q` warn, RUST_LOG가 있으면 그것. `--log-format json`이면 한 줄에 JSON 하나.
 pub fn init_logging(verbose: bool, quiet: bool, json: bool) {
     use tracing_subscriber::EnvFilter;
-    let default = if verbose { "debug" } else if quiet { "warn" } else { "info" };
+    let default = if verbose {
+        "debug"
+    } else if quiet {
+        "warn"
+    } else {
+        "info"
+    };
     let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new(default));
     let b = tracing_subscriber::fmt().with_env_filter(filter).with_writer(std::io::stderr);
     if json {
@@ -49,8 +55,12 @@ pub fn check_key_permissions(path: &Path) {
         if let Ok(m) = std::fs::metadata(path) {
             let mode = m.permissions().mode();
             if mode & 0o077 != 0 {
-                tracing::warn!("key file {} is readable by other users (mode {:o}); run: chmod 600 {}",
-                               path.display(), mode & 0o777, path.display());
+                tracing::warn!(
+                    "key file {} is readable by other users (mode {:o}); run: chmod 600 {}",
+                    path.display(),
+                    mode & 0o777,
+                    path.display()
+                );
             }
         }
     }
@@ -75,21 +85,61 @@ fn render(src: &MetricsSource) -> String {
             let g = |a: &std::sync::atomic::AtomicU64| a.load(Ordering::Relaxed);
             put("mosaic_node_packets_in_total", "counter", "Sphinx packets received.", g(&s.input));
             put("mosaic_node_packets_relayed_total", "counter", "Packets forwarded to the next hop.", g(&s.relayed));
-            put("mosaic_node_packets_delivered_total", "counter", "Packets delivered (exit, endpoint, mailbox).", g(&s.delivered));
-            put("mosaic_node_loops_absorbed_total", "counter", "Node loop cover packets that came back.", g(&s.loops_absorbed));
-            put("mosaic_node_packets_dropped_total", "counter", "Packets dropped by policy (unknown flag, mailbox limit).", g(&s.dropped));
-            put("mosaic_node_send_failed_total", "counter", "Packets that could not be sent to the next hop.", g(&s.send_failed));
+            put(
+                "mosaic_node_packets_delivered_total",
+                "counter",
+                "Packets delivered (exit, endpoint, mailbox).",
+                g(&s.delivered),
+            );
+            put(
+                "mosaic_node_loops_absorbed_total",
+                "counter",
+                "Node loop cover packets that came back.",
+                g(&s.loops_absorbed),
+            );
+            put(
+                "mosaic_node_packets_dropped_total",
+                "counter",
+                "Packets dropped by policy (unknown flag, mailbox limit).",
+                g(&s.dropped),
+            );
+            put(
+                "mosaic_node_send_failed_total",
+                "counter",
+                "Packets that could not be sent to the next hop.",
+                g(&s.send_failed),
+            );
             put("mosaic_node_replays_total", "counter", "Replayed packets rejected.", g(&s.replays));
-            put("mosaic_node_undecryptable_total", "counter", "Packets that failed header authentication.", g(&s.undecryptable));
-            put("mosaic_node_replay_cache_full_total", "counter", "Packets refused because the replay cache was full.", g(&s.replay_cache_full));
+            put(
+                "mosaic_node_undecryptable_total",
+                "counter",
+                "Packets that failed header authentication.",
+                g(&s.undecryptable),
+            );
+            put(
+                "mosaic_node_replay_cache_full_total",
+                "counter",
+                "Packets refused because the replay cache was full.",
+                g(&s.replay_cache_full),
+            );
             let (nodes, valid) = n.consensus().map(|c| (c.nodes.len() as u64, c.valid_after)).unwrap_or((0, 0));
             put("mosaic_node_consensus_nodes", "gauge", "Nodes in the current consensus.", nodes);
-            put("mosaic_node_consensus_valid_after_seconds", "gauge", "Start of the consensus period in use (unix time).", valid);
+            put(
+                "mosaic_node_consensus_valid_after_seconds",
+                "gauge",
+                "Start of the consensus period in use (unix time).",
+                valid,
+            );
         }
         MetricsSource::Authority(a) => {
             let (nodes, services) = a.counts();
             put("mosaic_authority_registered_nodes", "gauge", "Nodes with a registered descriptor.", nodes as u64);
-            put("mosaic_authority_published_services", "gauge", ".mosaic services with a published descriptor.", services as u64);
+            put(
+                "mosaic_authority_published_services",
+                "gauge",
+                ".mosaic services with a published descriptor.",
+                services as u64,
+            );
         }
     }
     out
@@ -171,7 +221,11 @@ pub fn open_url(url: &str) -> bool {
     #[cfg(target_os = "windows")]
     let r = std::process::Command::new("cmd").args(["/C", "start", "", url]).status();
     #[cfg(not(any(target_os = "macos", target_os = "windows")))]
-    let r = std::process::Command::new("xdg-open").arg(url).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).status();
+    let r = std::process::Command::new("xdg-open")
+        .arg(url)
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status();
     r.map(|s| s.success()).unwrap_or(false)
 }
 
@@ -211,19 +265,48 @@ fn url_parts(u: &str) -> Option<(String, u16, String)> {
 pub fn print_status(s: &Value, state: &Value) {
     let st = &s["stats"];
     let n = |k: &str| st[k].as_u64().unwrap_or(0);
-    let list = |v: &Value| v.as_array().map(|a| a.iter().filter_map(Value::as_str).collect::<Vec<_>>().join(", ")).unwrap_or_default();
-    banner("running", &[
-        ("Browser", state["browser"].as_str().unwrap_or("-").to_string()),
-        ("SOCKS5", format!("socks5h://{}", state["socks"].as_str().unwrap_or("-"))),
-        ("Profile", format!("{} · reply {}", s["profile"].as_str().unwrap_or("-"), s["split_reply"].as_str().unwrap_or("-"))),
-        ("Network", format!("{} nodes · gateways {}", s["nodes"].as_u64().unwrap_or(0), list(&s["gateways"]))),
-        ("Streams", format!("{} open · {} opened", s["open_streams"].as_u64().unwrap_or(0), n("streams_opened"))),
-        ("Traffic", format!("sent {} real / {} cover / {} loop · received {} real / {} dummy",
-                            n("sent_real"), n("sent_cover"), n("sent_loop"), n("recv_real"), n("recv_dummy"))),
-        ("Loops", format!("{} of {} came back", n("loops_back"), n("sent_loop"))),
-        ("Endpoints", { let l = list(&s["endpoints"]); if l.is_empty() { "-".into() } else { l } }),
-        ("Services", format!("{} known", s["services"].as_array().map_or(0, Vec::len))),
-    ], "");
+    let list = |v: &Value| {
+        v.as_array().map(|a| a.iter().filter_map(Value::as_str).collect::<Vec<_>>().join(", ")).unwrap_or_default()
+    };
+    banner(
+        "running",
+        &[
+            ("Browser", state["browser"].as_str().unwrap_or("-").to_string()),
+            ("SOCKS5", format!("socks5h://{}", state["socks"].as_str().unwrap_or("-"))),
+            (
+                "Profile",
+                format!(
+                    "{} · reply {}",
+                    s["profile"].as_str().unwrap_or("-"),
+                    s["split_reply"].as_str().unwrap_or("-")
+                ),
+            ),
+            ("Network", format!("{} nodes · gateways {}", s["nodes"].as_u64().unwrap_or(0), list(&s["gateways"]))),
+            ("Streams", format!("{} open · {} opened", s["open_streams"].as_u64().unwrap_or(0), n("streams_opened"))),
+            (
+                "Traffic",
+                format!(
+                    "sent {} real / {} cover / {} loop · received {} real / {} dummy",
+                    n("sent_real"),
+                    n("sent_cover"),
+                    n("sent_loop"),
+                    n("recv_real"),
+                    n("recv_dummy")
+                ),
+            ),
+            ("Loops", format!("{} of {} came back", n("loops_back"), n("sent_loop"))),
+            ("Endpoints", {
+                let l = list(&s["endpoints"]);
+                if l.is_empty() {
+                    "-".into()
+                } else {
+                    l
+                }
+            }),
+            ("Services", format!("{} known", s["services"].as_array().map_or(0, Vec::len))),
+        ],
+        "",
+    );
 }
 
 #[cfg(test)]
