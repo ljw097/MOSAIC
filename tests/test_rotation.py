@@ -54,7 +54,12 @@ def test_epoch_rotation_forward_secrecy(monkeypatch):
             assert captured
             # 재전송 방지: 아직 키가 있는 동안 같은 패킷을 다시 넣어도 처리되지 않는다 (캐시 또는 키 없음)
             # 전방향 안전성: 녹화 당시의 epoch 키는 이미 지워졌다 → 노드 자신도 이 패킷을 열 수 없다
-            e = D.current_epoch()
+            # epoch 경계 직후에는 노드의 정비 루프(0.5초 주기)가 아직 옛 키를 지우기 전일 수 있다 → 잠깐 기다린다
+            for _ in range(30):
+                e = D.current_epoch()
+                if all(x >= e - 1 for x in mix.epoch_keys):
+                    break
+                await asyncio.sleep(0.1)
             assert all(x >= e - 1 for x in mix.epoch_keys), mix.epoch_keys.keys()
             for pkt in captured:
                 for sk, _pk in mix.epoch_keys.values():

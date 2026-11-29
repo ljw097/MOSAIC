@@ -46,7 +46,7 @@ def test_shell_routes():
 
         # HTTPS 전용 안내는 iframe 안에서도 동작
         st, h, body = _get(br.url + "view?u=http%3A%2F%2Fexample.com%2F", {"Sec-Fetch-Dest": "iframe"})
-        assert "암호화되지 않은 연결을 막았습니다" in body.decode()
+        assert "An unencrypted connection was blocked" in body.decode()
         assert _get(br.url.replace(br.token, "wrong"))[0] == 404          # 토큰 없이는 접근 불가
     finally:
         br.stop()
@@ -120,7 +120,7 @@ def test_download_prompt_and_http_approval(monkeypatch):
         st, h, body = _get(br.url + "view?u=" + urllib.parse.quote("https://ex.com/report.pdf", safe=""),
                            {"Sec-Fetch-Dest": "iframe"})
         text = body.decode()
-        assert "이 파일을 저장할까요?" in text and "%PDF" not in text and "report.pdf" in text
+        assert "Save this file?" in text and "%PDF" not in text and "report.pdf" in text
         did = re.search(r"download\?id=([\w-]+)", text).group(1)
         st, h, body = _get(br.url + "download?id=" + did)
         assert body.startswith(b"%PDF") and h["Content-Disposition"].startswith("attachment")
@@ -128,12 +128,12 @@ def test_download_prompt_and_http_approval(monkeypatch):
         # HTTP 허락은 사이트 단위로 기억되고, 새 신원이면 잊는다
         http_url = "http://plain.example/a"
         st, h, body = _get(br.url + "view?u=" + urllib.parse.quote(http_url, safe=""))
-        assert "암호화되지 않은 연결" in body.decode()
+        assert "unencrypted connection" in body.decode()
         _get(br.url + "view?u=" + urllib.parse.quote(http_url, safe="") + "&ok=1")
         st, h, body = _get(br.url + "view?u=" + urllib.parse.quote("http://plain.example/b", safe=""))
         assert "<title>ok</title>" in body.decode()
         br.new_identity()
         st, h, body = _get(br.url + "view?u=" + urllib.parse.quote("http://plain.example/b", safe=""))
-        assert "암호화되지 않은 연결" in body.decode()
+        assert "unencrypted connection" in body.decode()
     finally:
         br.stop()

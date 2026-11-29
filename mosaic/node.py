@@ -14,7 +14,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
-import random
+from .rand import rng
 import time
 from collections import deque
 
@@ -32,18 +32,31 @@ MAX_MAILBOXES = 100_000
 
 
 class ReplayCache:
-    def __init__(self, limit: int = 2_000_000):
+    """epoch 키 하나가 살아 있는 동안 처리한 모든 패킷 태그를 기억한다. 키와 캐시는 함께 만들어지고 함께 지워진다.
+
+    전에는 개수가 상한을 넘으면 오래된 태그 묶음을 조용히 버렸다. 그러면 공격자가 새 패킷을 대량으로 흘려
+    기록을 밀어낸 뒤, 같은 키로 아직 열리는 옛 패킷을 재전송할 수 있었다 (2차 외부 감사 M-01).
+    지금은 절대 잊지 않고, 가득 차면 새 패킷을 거부한다 (fail-closed). 그 epoch 키로는 더 받지 않고
+    다음 epoch를 기다린다. 메모리를 아끼려고 32바이트 태그의 앞 16바이트만 저장한다 (충돌 확률 무시 가능)."""
+
+    OK, REPLAY, FULL = 0, 1, 2
+
+    def __init__(self, limit: int = 4_000_000):
         self.limit = limit
-        self.cur: set[bytes] = set()
-        self.old: set[bytes] = set()
+        self.tags: set[bytes] = set()
+
+    def check(self, tag: bytes) -> int:
+        t = tag[:16]
+        if t in self.tags:
+            return self.REPLAY
+        if len(self.tags) >= self.limit:
+            return self.FULL
+        self.tags.add(t)
+        return self.OK
 
     def seen(self, tag: bytes) -> bool:
-        if tag in self.cur or tag in self.old:
-            return True
-        self.cur.add(tag)
-        if len(self.cur) > self.limit:      # 키 로테이션 전 메모리 상한
-            self.old, self.cur = self.cur, set()
-        return False
+        """호환용: 재전송이거나 받을 수 없으면 True."""
+        return self.check(tag) != self.OK
 
 
 class LinkPool:
@@ -112,12 +125,13 @@ class Node:
     def __init__(self, keys: NodeKeys, role: str, host: str, port: int,
                  authorities: list[tuple[str, int, bytes]], threshold: int,
                  loop_rate: float = 1.0, downstream_rate: float = 100.0, exit_service=None,
-                 public_host: str | None = None, name: str | None = None):
+                 public_host: str | None = None, name: str | None = None, family: str = ""):
         self.keys, self.role, self.host, self.port = keys, role, host, port
         self.public_host = public_host or host
         self.authorities, self.threshold = authorities, threshold
         self.loop_rate, self.downstream_rate = loop_rate, downstream_rate
         self.name = name or f"{role}-{keys.node_id.hex()[:6]}"
+        self.family = family
         self.consensus: Consensus | None = None
         # epoch별 Sphinx 키와 재전송 캐시. 지난 epoch의 키는 지운다 → 노드를 나중에 압수당해도 과거에
         # 녹화된 패킷을 복호할 수 없다 (전방향 안전성). 캐시도 키와 함께 지워지므로 무한히 커지지 않는다.
@@ -132,7 +146,7 @@ class Node:
         self.tasks: list[asyncio.Task] = []
         self.server = None
         self.stats = {"in": 0, "relayed": 0, "delivered": 0, "dropped": 0, "replays": 0, "loops_sent": 0,
-                      "undecryptable": 0, "loops_absorbed": 0}
+                      "undecryptable": 0, "loops_absorbed": 0, "replay_cache_full": 0}
 
     # ------------------------------------------------------------ 수명주기
     def rotate(self) -> bool:
@@ -154,7 +168,7 @@ class Node:
         policy = self.exit_service.policy() if self.exit_service else {}
         e = D.current_epoch()
         epochs = {x: self.epoch_keys[x][1] for x in (e, e + 1) if x in self.epoch_keys}
-        return Descriptor.create(self.keys, self.role, self.public_host, self.port, policy, epochs)
+        return Descriptor.create(self.keys, self.role, self.public_host, self.port, policy, epochs, self.family)
 
     async def start(self):
         self.server = await asyncio.start_server(self._on_conn, self.host, self.port)
@@ -242,8 +256,12 @@ class Node:
         if p is None:
             self.stats["undecryptable"] += 1      # 키가 없음(만료·위조) 또는 MAC 불일치
             return
-        if self.replays[epoch].seen(p.tag):
+        verdict = self.replays[epoch].check(p.tag)
+        if verdict == ReplayCache.REPLAY:
             self.stats["replays"] += 1
+            return
+        if verdict == ReplayCache.FULL:
+            self.stats["replay_cache_full"] += 1     # 재전송 보장을 지킬 수 없으면 처리하지 않는다
             return
         r = p.routing
         if r.flag == S.RELAY:
@@ -284,7 +302,7 @@ class Node:
         dummy = b""
         try:
             while not link.closed and mb.link is link:
-                await asyncio.sleep(random.expovariate(self.downstream_rate))
+                await asyncio.sleep(rng.expovariate(self.downstream_rate))
                 body = mb.pop()
                 if body is not None:
                     await link.send(W.F_DELIVER, body)
@@ -296,16 +314,16 @@ class Node:
     # ------------------------------------------------------------ 노드 루프 커버
     async def _loop_cover(self):
         while True:
-            await asyncio.sleep(random.expovariate(self.loop_rate))
+            await asyncio.sleep(rng.expovariate(self.loop_rate))
             c = self.consensus
             if not c or not c.usable():
                 continue
             me = c.nodes.get(self.keys.node_id)
             if me is None:
                 continue
-            path = [random.choice(c.layer(i)) for i in range(3)] + [me]
+            path = [rng.choice(c.layer(i)) for i in range(3)] + [me]
             hops = [S.Hop(d.node_id, d.sphinx_key()) for d in path]
-            routes = [S.Routing(S.RELAY, int(random.expovariate(1 / 50)), path[i + 1].node_id, b"")
+            routes = [S.Routing(S.RELAY, int(rng.expovariate(1 / 50)), path[i + 1].node_id, b"")
                       for i in range(3)] + [S.Routing(S.FINAL_DROP, 0, b"", b"")]
             pkt, _ = S.create_packet(hops, routes, b"")
             self.stats["loops_sent"] += 1

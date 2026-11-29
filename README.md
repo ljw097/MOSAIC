@@ -117,7 +117,8 @@ mosaic serve --key svc.json --target 127.0.0.1:8080 $A
 - **주소창 제안**: 메모리에만 남는 방문 기록에서 제안한다 (디스크에 남지 않고, "새 신원"이면 지운다).
 - **능동 공격 경보**: 최근 루프 패킷이 60% 미만으로 돌아오면 패널에 경보를 띄운다 (경로상 노드의 지연·차단 의심).
 - **다운로드 경고**: 파일을 저장하기 전에, 외부 프로그램이 MOSAIC 밖에서 인터넷에 접속할 수 있다고 알린다.
-- 단축키: `Ctrl+T` 새 탭, `Ctrl+W` 닫기, `Ctrl+L` 주소창, `Ctrl+R` 새로고침, `Alt+←/→` 뒤로/앞으로.
+- UI 기본 언어는 영어다. 설정 메뉴나 `--lang ko`로 한국어를 고를 수 있다.
+- 단축키(`?`로 도움말): `Ctrl+T` 새 탭, `Ctrl+W` 닫기, `Ctrl+L` 주소창, `Ctrl+R` 새로고침, `Alt+←/→` 뒤로/앞으로.
 
 ## 성능
 
@@ -136,7 +137,7 @@ mosaic serve --key svc.json --target 127.0.0.1:8080 $A
 ## 빠른 시작
 
 ```bash
-pip install -e .            # Python 3.11+, cryptography>=47 (ML-KEM 지원)
+pip install -e .            # Python 3.11+, cryptography>=47 (ML-KEM 지원), publicsuffixlist
 
 # 로컬 테스트망 전체 + 클라이언트 + SOCKS5 + 브라우저
 mosaic testnet

@@ -103,11 +103,17 @@ FRAGMENT (Sphinx 본문, ≤2032B) = 0xF5 ‖ msg_id(16) ‖ idx(1) ‖ k(1) ‖
   `DELIVER_MAILBOX(intro mailbox)`이다. 서비스가 조각을 모아 SSMS를 풀고 E2E를 연다.
 - E2E (`mosaic/e2e.py`):
   ```
-  INIT = 0xE1 ‖ conn(16) ‖ nonce(12) ‖ e_c(32) ‖ ML-KEM ct(1088) ‖ AEAD(k_up, timestamp(8) ‖ cell)   # 10분 지나면 거부
-  UP   = 0xE2 ‖ conn ‖ nonce ‖ AEAD(k_up, cell)      DOWN = 0xE3 ‖ conn ‖ nonce ‖ AEAD(k_down, cell)
-  k_up ‖ k_down = HKDF(X25519(e_c, S) ‖ ss_kem, "MOSAIC e2e v1" ‖ conn ‖ e_c ‖ H(ct) ‖ S)
+  INIT   = 0xE1 ‖ conn(16) ‖ nonce(12) ‖ e_c(32) ‖ ML-KEM ct(1088) ‖ AEAD(k_up, ts(8) ‖ ek_c(1184) ‖ cell)
+  UP     = 0xE2 ‖ conn ‖ nonce ‖ AEAD(k_up, cell)                  (래칫 전)
+  DOWN_R = 0xE4 ‖ conn ‖ nonce ‖ e_s(32) ‖ ct2(1088) ‖ AEAD(k2_down, cell)   (서비스의 첫 응답)
+  UP2    = 0xE5 ‖ conn ‖ nonce ‖ AEAD(k2_up, cell)    DOWN2 = 0xE6 ‖ conn ‖ nonce ‖ AEAD(k2_down, cell)
+  k_up ‖ k_down   = HKDF(X25519(e_c, S) ‖ ss_kem, "MOSAIC e2e v1" ‖ conn ‖ e_c ‖ H(ct) ‖ S)
+  k2_up ‖ k2_down = HKDF(X25519(e_s, e_c) ‖ ML-KEM.Decaps(ek_c, ct2),
+                         "MOSAIC e2e ratchet v1" ‖ conn ‖ e_c ‖ e_s ‖ H(ct2) ‖ k_up ‖ k_down)
   ```
-  conn은 셀 세션 id와 같아야 한다. INIT보다 먼저 도착한 UP은 최대 64개까지 버퍼에 둔다.
+  INIT은 10분이 지나면 거부한다. 일회용 비밀키(e_c, ek_c, e_s)는 래칫 직후 지운다. UP2를 받은 뒤에는 UP(옛 키)를
+  거부한다. 클라이언트는 DOWN_R보다 먼저 도착한 DOWN2를 최대 64개 보관했다가 래칫 뒤에 연다.
+  conn은 셀 세션 id와 같아야 한다. 서비스는 INIT보다 먼저 도착한 UP을 연결 1000개·연결당 64개·총 16MB까지만 보관한다.
 - 응답: 서비스는 SURB 패킷을 자기 게이트웨이로 보낸다 (링크 프레임 `F_FORWARD = target(16) ‖ packet`).
   게이트웨이가 대신 첫 홉에 전달하므로 믹스는 서비스 IP를 알 수 없다.
 
@@ -154,6 +160,11 @@ HTTP 하위 리소스는 차단한다. `.mosaic`과 등록된 다중 입구 엔�
 - 클라이언트는 epoch의 마지막 1/4에는 다음 epoch 키로 SURB를 만든다 (pre-roll). epoch가 바뀌면 열린 스트림마다 SURB를 다시 채운다.
 - 클라이언트는 패킷을 만들 때마다 경로상의 기술자를 최신 합의로 다시 조회한다. 링크·스트림이 쥔 기술자는 오래됐을 수 있기 때문이다.
 
+## 8c. 재전송 캐시
+
+epoch 키마다 캐시가 하나 있고 키와 함께 생기고 지워진다. 키가 살아 있는 동안 처리한 패킷 태그(앞 16바이트)를
+모두 기억하며, 상한(기본 400만)에 닿으면 새 패킷을 처리하지 않는다 (fail-closed).
+
 ## 9. 디렉터리
 
 - 기술자: `{node_id = H(identity_pk)[:16], role, host, port, identity/sphinx/link/mlkem 공개키,
@@ -162,3 +173,7 @@ HTTP 하위 리소스는 차단한다. `.mosaic`과 등록된 다중 입구 엔�
 - 클라이언트는 고정(pinned)된 권한 서버 키로 서명을 검증한다. 기술자 다이제스트가 threshold 개
   이상의 문서에 들어 있어야 채택한다.
 - 믹스 계층은 `H("layer", epoch, node_id)` 순서로 정렬한 뒤 라운드로빈으로 배정한다.
+- 한 권한 서버는 같은 기술자에 한 표만 던진다. 형식이 깨진 문서나 기술자는 그것만 건너뛴다.
+- 권한 서버는 공인 /24(IPv6 /48) 대역당 노드 수를 제한하고(기본 2), 허가 목록 모드를 지원한다.
+- 기술자의 `family`(서명됨)와 공인 /16 대역으로 **독립 그룹**을 정한다. 한 메시지의 조각은 계층마다 다른 그룹을
+  지나고, 한 경로 안에서도 그룹이 겹치지 않는다. 그룹 수가 n보다 적으면 n을 줄인다.

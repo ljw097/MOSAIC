@@ -16,7 +16,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
-import random
+from .rand import rng
 import time
 
 from . import cells as K
@@ -29,7 +29,10 @@ from .directory import ServiceDescriptor, ServiceKeys, publish_service
 from .exit import ExitService
 
 log = logging.getLogger("mosaic.service")
-PENDING_LIMIT = 64
+PENDING_LIMIT = 64                  # INIT 전에 연결 하나가 쌓을 수 있는 UP 메시지 수
+MAX_PENDING_CONNS = 1_000           # INIT 전 대기 연결 수
+MAX_PENDING_BYTES = 16 * 1024 * 1024   # INIT 전 대기 메시지 총 바이트
+PENDING_TTL = 60
 MAX_SESSIONS = 20_000
 SESSION_IDLE = 600
 
@@ -62,7 +65,9 @@ class E2EReceiver:
         self.sessions: dict[bytes, E.ServerSession] = {}
         self.last_used: dict[bytes, float] = {}
         self.tombstones: dict[bytes, float] = {}    # 정리된 연결 id: 재전송된 INIT으로 되살리지 못하게
+        # INIT보다 먼저 도착한 UP(Poisson 지연으로 순서가 뒤바뀐다). 아직 인증 전이므로 엄격히 제한한다.
         self.waiting: dict[bytes, list[tuple[float, bytes]]] = {}
+        self.waiting_bytes = 0
         self.stats = {"fragments": 0, "messages": 0, "e2e_fail": 0}
 
     def on_fragment_body(self, body: bytes):
@@ -85,8 +90,7 @@ class E2EReceiver:
             self.tombstones[conn] = now
         self.tombstones = {c: t for c, t in self.tombstones.items() if now - t < 2 * E.INIT_MAX_AGE}
         self.reasm.gc()
-        self.waiting = {c: [(t, m) for t, m in v if now - t < 60] for c, v in self.waiting.items()}
-        self.waiting = {c: v for c, v in self.waiting.items() if v}
+        self._expire_waiting(now)
 
     def _on_message(self, msg: bytes):
         info = E.peek(msg)
@@ -100,18 +104,50 @@ class E2EReceiver:
                 sess, pt = E.ServerSession.accept(msg, self._x25519_sk, self._mlkem_seed)
                 self.sessions[conn] = sess
                 self._deliver(conn, pt)
-                for _t, m in self.waiting.pop(conn, []):     # INIT보다 먼저 도착한 메시지
+                for _t, m in self._unbuffer(conn):              # INIT보다 먼저 도착한 메시지
                     self._deliver(conn, sess.open(m))
-            elif t == E.T_UP:
+            elif t in (E.T_UP, E.T_UP2):
                 sess = self.sessions.get(conn)
                 if sess is None:
-                    q = self.waiting.setdefault(conn, [])
-                    if len(q) < PENDING_LIMIT and len(self.waiting) < 10_000:
-                        q.append((time.time(), msg))
+                    self._buffer(conn, msg)
                     return
                 self._deliver(conn, sess.open(msg))
         except E.E2EError:
             self.stats["e2e_fail"] += 1
+
+    def _buffer(self, conn: bytes, msg: bytes):
+        """인증 전 메시지 보관. 상한은 '추가하기 전에' 검사한다 (전에는 setdefault가 먼저 실행돼
+        연결 수 상한이 우회됐다: 2차 외부 감사 MOSAIC-03). 연결 수·연결당 개수·총 바이트를 모두 제한하고,
+        만료된 항목은 들어올 때마다 정리한다."""
+        now = time.time()
+        if conn not in self.waiting and (len(self.waiting) >= MAX_PENDING_CONNS
+                                         or self.waiting_bytes + len(msg) > MAX_PENDING_BYTES):
+            self._expire_waiting(now)
+        if conn not in self.waiting:
+            if len(self.waiting) >= MAX_PENDING_CONNS:
+                self.stats["pending_rejected"] = self.stats.get("pending_rejected", 0) + 1
+                return
+            self.waiting[conn] = []
+        q = self.waiting[conn]
+        if len(q) >= PENDING_LIMIT or self.waiting_bytes + len(msg) > MAX_PENDING_BYTES:
+            self.stats["pending_rejected"] = self.stats.get("pending_rejected", 0) + 1
+            return
+        q.append((now, msg))
+        self.waiting_bytes += len(msg)
+
+    def _unbuffer(self, conn: bytes) -> list[tuple[float, bytes]]:
+        q = self.waiting.pop(conn, [])
+        self.waiting_bytes -= sum(len(m) for _t, m in q)
+        return q
+
+    def _expire_waiting(self, now: float):
+        for c in list(self.waiting):
+            q = [(t, m) for t, m in self.waiting[c] if now - t < PENDING_TTL]
+            self.waiting_bytes -= sum(len(m) for _t, m in self.waiting[c]) - sum(len(m) for _t, m in q)
+            if q:
+                self.waiting[c] = q
+            else:
+                del self.waiting[c]
 
     def _deliver(self, conn: bytes, pt: bytes):
         self.last_used[conn] = time.time()
@@ -176,5 +212,5 @@ class ServiceHost(E2EReceiver):
 
     async def send_packet(self, first_hop: bytes, packet: bytes):
         """SURB 응답 패킷을 게이트웨이 링크의 Poisson 큐에 넣는다. 게이트웨이가 첫 홉으로 전달한다."""
-        lane = random.choice(self.client.lanes)
+        lane = rng.choice(self.client.lanes)
         lane.queue.put_nowait((W.F_FORWARD, first_hop + packet))

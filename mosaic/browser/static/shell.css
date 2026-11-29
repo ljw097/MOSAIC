@@ -257,3 +257,60 @@ canvas.chart { width: 100%; height: 90px; display: block; }
   .tab { min-width: 90px; }
 }
 @media (prefers-reduced-motion: reduce) { * { animation: none !important; transition: none !important; } }
+
+/* ---------------------------------------------------------------- 설정 메뉴 */
+.menuwrap { position: relative; flex: none; }
+.menu {
+  position: absolute; right: 0; top: calc(100% + 8px); width: 280px; background: var(--surface); border: 1px solid var(--line);
+  border-radius: 14px; box-shadow: var(--shadow); padding: 8px; z-index: 45;
+  opacity: 0; transform: translateY(-6px); pointer-events: none; transition: opacity .15s, transform .15s;
+}
+.menu.open { opacity: 1; transform: none; pointer-events: auto; }
+.menu-sec { padding: 6px 6px 10px; }
+.menu-h { font-size: 11px; font-weight: 700; letter-spacing: .06em; text-transform: uppercase; color: var(--ink-3); margin: 2px 0 8px; }
+.seg.two { grid-template-columns: 1fr 1fr; }
+.menu-sep { height: 1px; background: var(--line); margin: 2px 4px 6px; }
+.menu-item {
+  width: 100%; display: flex; align-items: center; justify-content: space-between; gap: 8px; border: 0; background: none;
+  padding: 9px 10px; border-radius: 9px; font-size: 13.5px; color: var(--ink); cursor: pointer; text-align: left;
+}
+.menu-item:hover, .menu-item:focus-visible { background: var(--chrome-2); outline: none; }
+kbd {
+  display: inline-block; min-width: 22px; padding: 2px 7px; border-radius: 6px; border: 1px solid var(--line);
+  border-bottom-width: 2px; background: var(--chrome); font: 600 11.5px var(--mono); color: var(--ink-2); text-align: center;
+}
+
+/* ---------------------------------------------------------------- 도움말 시트 */
+.overlay { position: fixed; inset: 0; z-index: 70; display: grid; place-items: center; padding: 16px;
+  background: color-mix(in srgb, #000 38%, transparent); backdrop-filter: blur(2px); }
+.overlay[hidden] { display: none; }
+.sheet {
+  width: min(520px, 100%); max-height: calc(100vh - 32px); overflow: auto; background: var(--surface); color: var(--ink);
+  border: 1px solid var(--line); border-radius: 16px; box-shadow: var(--shadow); padding: 22px 24px 18px;
+  animation: sheet-in .18s ease-out;
+}
+@keyframes sheet-in { from { opacity: 0; transform: translateY(8px) scale(.98); } }
+.sheet h2 { margin: 0 0 14px; font-size: 18px; }
+.sheet p { color: var(--ink-2); line-height: 1.6; margin: 0 0 12px; font-size: 13.5px; }
+.sheet ul { margin: 0 0 12px; padding-left: 18px; color: var(--ink-2); font-size: 13.5px; line-height: 1.6; }
+.shortcuts { display: grid; grid-template-columns: auto 1fr; gap: 10px 18px; margin: 0; align-items: center; }
+.shortcuts dt { white-space: nowrap; }
+.shortcuts dt i { font-style: normal; color: var(--ink-3); margin: 0 3px; font-size: 11px; }
+.shortcuts dd { margin: 0; font-size: 13.5px; color: var(--ink-2); }
+.about-head { display: flex; align-items: center; gap: 12px; margin-bottom: 12px; }
+.about-head svg { width: 38px; height: 38px; color: var(--accent); flex: none; }
+.about-head h2 { margin: 0; }
+.about-head span { color: var(--ink-3); font-size: 12px; }
+.warnline { padding: 10px 12px; border-radius: 10px; background: var(--warn-soft); color: var(--warn) !important; font-size: 12.5px !important; }
+.sheet-actions { display: flex; justify-content: flex-end; margin-top: 16px; }
+
+/* 좁은 화면: 셸 요소를 줄여 주소창 공간을 확보 */
+@media (max-width: 560px) {
+  .toolbar { gap: 2px; padding: 6px; }
+  #fwd, #reload { display: none; }
+  .iconbtn { width: 30px; height: 30px; }
+  .pill { padding: 0 9px; }
+  .menu { right: -4px; width: min(280px, calc(100vw - 16px)); }
+  .popover { left: 8px !important; width: calc(100vw - 16px); }
+  .facts, .blocked ul { grid-template-columns: 1fr; }
+}
