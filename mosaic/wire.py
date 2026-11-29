@@ -23,7 +23,7 @@ import struct
 from . import crypto as C
 from .sphinx import PACKET_LEN
 
-MAGIC = b"MOSAIC/1"
+MAGIC = b"MOSAIC/2"         # v2: 하이브리드 PQ Sphinx. 버전이 다른 노드와는 링크를 맺지 않는다
 FRAME_PT = 1 + 16 + PACKET_LEN + 7     # 2456 (F_FORWARD가 가장 큼)
 FRAME_CT = FRAME_PT + 16
 

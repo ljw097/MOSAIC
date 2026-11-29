@@ -20,12 +20,12 @@ from collections import deque
 
 from . import sphinx as S
 from . import wire as W
-from . import crypto as C
 from . import directory as D
 from .directory import Consensus, Descriptor, NodeKeys, fetch_consensus, register
 
 log = logging.getLogger("mosaic.node")
 MAX_DELAY_MS = 30_000
+GATEWAY_MEAN_DELAY = 0.02       # 게이트웨이가 클라이언트 패킷을 첫 믹스로 넘기기 전 평균 지연(초, 지수분포)
 MAILBOX_LIMIT = 4096
 MAILBOX_TTL = 600
 MAX_MAILBOXES = 100_000
@@ -124,7 +124,7 @@ class Mailbox:
 class Node:
     def __init__(self, keys: NodeKeys, role: str, host: str, port: int,
                  authorities: list[tuple[str, int, bytes]], threshold: int,
-                 loop_rate: float = 1.0, downstream_rate: float = 100.0, exit_service=None,
+                 loop_rate: float = 1.0, downstream_rate: float = 30.0, exit_service=None,
                  public_host: str | None = None, name: str | None = None, family: str = ""):
         self.keys, self.role, self.host, self.port = keys, role, host, port
         self.public_host = public_host or host
@@ -155,7 +155,8 @@ class Node:
         changed = False
         for x in (e, e + 1):
             if x not in self.epoch_keys:
-                self.epoch_keys[x] = C.x25519_keygen()
+                k = S.keygen()                   # X25519 + ML-KEM-768 (패킷 포맷 v2)
+                self.epoch_keys[x] = (k, k.pub)
                 self.replays[x] = ReplayCache()
                 changed = True
         for x in [x for x in self.epoch_keys if x < e - 1]:
@@ -223,10 +224,12 @@ class Node:
                 if ftype == W.F_PACKET:
                     self.on_packet(body[: S.PACKET_LEN])
                 elif ftype == W.F_FORWARD and self.role == "gateway" and mailbox_id is not None:
-                    # 네이티브 서비스가 SURB로 응답할 때: 서비스 IP가 믹스에 드러나지 않게 게이트웨이가 대신 보낸다
+                    # 클라이언트의 모든 패킷(v2에서 게이트웨이는 Sphinx 홉이 아니다)과 서비스의 SURB 응답.
+                    # 게이트웨이가 자기 무작위 지연을 거쳐 첫 홉에 전달한다. 클라이언트 IP는 첫 믹스에 드러나지 않는다.
                     target, pkt = body[:16], body[16:16 + S.PACKET_LEN]
-                    self.stats["relayed"] += 1
-                    asyncio.create_task(self.pool.send(target, pkt))
+                    if target in (self.consensus.nodes if self.consensus else {}):
+                        delay = rng.expovariate(1 / GATEWAY_MEAN_DELAY)
+                        asyncio.get_running_loop().call_later(delay, self._forward, target, pkt)
                 elif ftype == W.F_REGISTER and self.role == "gateway":
                     # 비밀값 증명: 공개된 우편함 id(예: 서비스 intro)만으로는 남의 우편함을 가로챌 수 없다
                     mailbox_id = W.mailbox_id(body[:32])

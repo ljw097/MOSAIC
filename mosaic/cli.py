@@ -294,7 +294,8 @@ def main(argv=None):
     n.add_argument("--public-host")
     n.add_argument("--family", default="", help="운영자 패밀리 이름. 같은 운영자의 노드에는 같은 값을 쓴다")
     n.add_argument("--loop-rate", type=float, default=1.0)
-    n.add_argument("--downstream-rate", type=float, default=100.0)
+    n.add_argument("--downstream-rate", type=float, default=30.0,
+                   help="게이트웨이: 클라이언트마다 내려보내는 Poisson 프레임 속도 (실제가 없으면 더미, 프레임당 약 14KB)")
     n.add_argument("--allow-private", action="store_true", help="출구: 사설 주소 허용 (테스트용)")
     n.add_argument("--upstream-proxy", help="출구: 상위 HTTP CONNECT 프록시 host:port")
     add_auth(n)

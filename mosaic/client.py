@@ -47,16 +47,18 @@ log = logging.getLogger("mosaic.client")
 @dataclass
 class Profile:
     name: str = "interactive"
-    rate_payload: float = 40.0      # λ_P  (packets/s, 게이트웨이 링크당)
-    rate_loop: float = 2.0          # λ_L
-    rate_drop: float = 2.0          # λ_D
+    # 패킷 v2는 14KB(하이브리드 PQ 헤더 5.9KB + 페이로드 8KB)라서 v1(2.4KB)보다 초당 패킷 수를 낮췄다.
+    # λ_P 15 × 14KB ≈ 210KB/s가 링크당 상시 상향 대역이다 (실제 트래픽이 없어도 커버로 채운다).
+    rate_payload: float = 15.0      # λ_P  (packets/s, 게이트웨이 링크당)
+    rate_loop: float = 1.0          # λ_L
+    rate_drop: float = 1.0          # λ_D
     mean_delay_ms: float = 20.0     # 홉별 평균 지연 (1/μ)
-    window: int = 12                # 세션당 미리 건넬 SURB 묶음 수
+    window: int = 8                 # 세션당 미리 건넬 SURB 묶음 수 (최대)
     gateways: int = 2               # 동시에 쓰는 게이트웨이 수 (마름모 왼쪽 꼭짓점의 폭)
     split_k: tuple[int, int] = (2, 3)       # 정방향: 메시지마다 k ∈ [lo, hi]
     split_extra: tuple[int, int] = (1, 2)   # 정방향: n = k + extra, extra ∈ [lo, hi]
-    reply_k: int = 2                # 응답 분할 k
-    reply_n: int = 3                # 응답 분할 n (= SURB 묶음 크기)
+    reply_k: int = 3                # 응답 분할 k
+    reply_n: int = 4                # 응답 분할 n (= SURB 묶음 크기)
 
     @property
     def max_cell_data(self) -> int:
@@ -65,12 +67,12 @@ class Profile:
 
 PROFILES = {
     "interactive": Profile(),
-    "balanced": Profile("balanced", 25, 3, 3, 100, 12, 2, (2, 3), (1, 2), 2, 3),
-    "paranoid": Profile("paranoid", 10, 4, 4, 800, 8, 3, (3, 4), (2, 3), 3, 5),
+    "balanced": Profile("balanced", 10, 1.5, 1.5, 100, 8, 2, (2, 3), (1, 2), 3, 4),
+    "paranoid": Profile("paranoid", 6, 2, 2, 800, 6, 3, (3, 4), (2, 3), 3, 5),
 }
 
 
-INITIAL_SETS = 4
+INITIAL_SETS = 2        # SURB 묶음 하나가 PQ 헤더 n개(약 18KB)라서 작게 시작한다
 
 
 class StreamError(Exception):
@@ -394,11 +396,13 @@ class MosaicClient:
 
     def _forward_packet(self, gw: Descriptor, mixes: list[Descriptor], final: Descriptor,
                         final_routing: S.Routing, body: bytes) -> bytes:
-        path = [self._fresh(d) for d in [gw] + mixes + [final]]
+        """패킷 v2: 게이트웨이는 Sphinx 홉이 아니다. L1부터 시작하는 패킷을 만들고, 게이트웨이에게 'L1로 보내 달라'고
+        맡긴다 (F_FORWARD 본문 = L1 id ‖ 패킷). 게이트웨이는 자기 무작위 지연을 거쳐 전달한다."""
+        path = [self._fresh(d) for d in mixes + [final]]
         hops = [S.Hop(d.node_id, d.sphinx_key()) for d in path]
         routes = [S.Routing(S.RELAY, self._delay(), path[i + 1].node_id, b"") for i in range(len(path) - 1)]
         pkt, _ = S.create_packet(hops, routes + [final_routing], body)
-        return pkt
+        return path[0].node_id + pkt
 
     def _send_message(self, dest, msg: bytes):
         """메시지 하나를 k-of-n으로 쪼개 마름모 경로로 보낸다.
@@ -408,7 +412,9 @@ class MosaicClient:
         k = rng.randint(*p.split_k)
         cap = dest.cap if isinstance(dest, EndpointDest) else P.FRAG_CAP
         need = -(-(len(msg) + P.TAG_LEN) // cap)           # 크기상 필요한 최소 k
-        k = max(k, need)
+        # 패킷 하나에 들어가는 작은 메시지는 k=1(서로 다른 경로로 복제)로 보낸다. 중간 노드는 Sphinx 때문에 어차피
+        # 내용을 못 보고, 손실 내성(n-k)과 조각 수의 무작위성은 그대로다. PQ 패킷(14KB)에서 상향 패킷을 크게 줄인다.
+        k = 1 if need == 1 else max(k, need)
         n = min(P.MAX_N, k + rng.randint(*p.split_extra))
         # 경로 독립성: 독립 그룹이 n보다 적으면 노드를 재사용하지 않고 n을 줄인다 (2차 외부 감사).
         # 가능하면 여유 조각 하나(n-k ≥ 1)는 남긴다.
@@ -440,7 +446,7 @@ class MosaicClient:
             else:
                 pkt = self._forward_packet(lane.gateway, mixes, dest,
                                            S.Routing(S.DELIVER_EXIT, 0, b"", b""), frag.pack())
-            lane.queue.put_nowait((W.F_PACKET, pkt))
+            lane.queue.put_nowait((W.F_FORWARD, pkt))
         if self.path_log is not None:
             self.path_log.append([[l.gateway.node_id] + [m.node_id for m in mp] + finals[i:i + 1]
                                   for i, (l, mp) in enumerate(zip(lanes, paths))])
@@ -504,7 +510,8 @@ class MosaicClient:
         body = K.Cell(K.C_DROP, os.urandom(16), 0, b"").pack()
         self.stats["sent_cover"] += 1
         await self._transmit(lane, self._forward_packet(
-            lane.gateway, disjoint_paths(self.consensus, 1)[0], x, S.Routing(S.DELIVER_EXIT, 0, b"", b""), body))
+            lane.gateway, disjoint_paths(self.consensus, 1)[0], x, S.Routing(S.DELIVER_EXIT, 0, b"", b""), body),
+            W.F_FORWARD)
 
     async def _send_loop(self, lane: Lane):
         lid = os.urandom(S.SURB_ID_LEN)
@@ -512,7 +519,7 @@ class MosaicClient:
         self.stats["sent_loop"] += 1
         await self._transmit(lane, self._forward_packet(
             lane.gateway, disjoint_paths(self.consensus, 1)[0], lane.gateway,
-            S.Routing(S.DELIVER_MAILBOX, 0, lane.mailbox, lid), b""))
+            S.Routing(S.DELIVER_MAILBOX, 0, lane.mailbox, lid), b""), W.F_FORWARD)
 
     # ------------------------------------------------------------ 수신
     async def _receiver(self, lane: Lane, link: W.Link):
