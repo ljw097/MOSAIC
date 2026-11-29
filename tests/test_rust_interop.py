@@ -247,11 +247,12 @@ def test_descriptors_and_consensus_cross(rs):
     for _ in range(3):
         a = Authority(C.ed_keygen()[0], "127.0.0.1", 0)
         for x in descs:
-            a.descs[x.node_id] = x
+            a.add_descriptor(x, at=0)
         docs.append(a.signed_document())
         pks.append(a.pk)
     py = build_consensus(docs, pks, 2)
     r = rs("consensus", docs=docs, pks=[p.hex() for p in pks], threshold=2)
     assert sorted(r["nodes"]) == sorted(n.hex() for n in py.nodes)
     assert r["epoch"] == py.epoch
+    assert r["valid_after"] == py.valid_after > 0
     assert {k: v for k, v in r["layers"].items()} == {d.node_id.hex(): d.layer for d in py.nodes.values()}

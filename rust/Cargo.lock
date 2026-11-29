@@ -993,7 +993,7 @@ dependencies = [
 
 [[package]]
 name = "mosaic-browser"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "encoding_rs",
  "flate2",
@@ -1017,7 +1017,7 @@ dependencies = [
 
 [[package]]
 name = "mosaic-cli"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "clap",
  "hex",
@@ -1034,7 +1034,7 @@ dependencies = [
 
 [[package]]
 name = "mosaic-core"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "base32",
  "blake2",
@@ -1057,7 +1057,7 @@ dependencies = [
 
 [[package]]
 name = "mosaic-net"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "hex",
  "mosaic-core",

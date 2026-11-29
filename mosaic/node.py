@@ -102,6 +102,10 @@ class LinkPool:
             except Exception:          # noqa: BLE001
                 link.close()
         self.node.stats["send_failed"] += 1
+        if self.node.stats["send_failed"] <= 20:
+            c = self.node.consensus
+            log.warning("%s: dropped packet to %s (in consensus: %s, size %s)", self.node.name, node_id.hex()[:8],
+                        bool(c and node_id in c.nodes), len(c.nodes) if c else 0)
         return False
 
 
@@ -203,10 +207,13 @@ class Node:
             log.warning("%s: consensus fetch failed: %s", self.name, e)
 
     async def refresh_if_stale(self):
-        """알 수 없는 다음 홉을 만났을 때. 2초에 한 번까지만 합의를 다시 받는다."""
-        async with self._stale_lock:
-            if time.time() - self._last_stale_refresh < 2.0:
-                return
+        """알 수 없는 다음 홉을 만났을 때. 내 합의가 지난 주기의 것이면 바로 새 주기 문서를 받는다
+        (클라이언트가 나보다 먼저 새 주기 목록을 받은 경우). 같은 주기라면 다시 받아도 같은 목록이므로,
+        권한 서버에 닿지 못했던 경우를 위한 재시도만 2초에 한 번 한다."""
+        async with self._stale_lock:            # 동시에 여러 패킷이 기다려도 한 번만 받는다
+            if self.consensus is not None and not self.consensus.stale():
+                if time.time() - self._last_stale_refresh < 2.0:
+                    return
             self._last_stale_refresh = time.time()
             await self.refresh()
 
@@ -229,8 +236,9 @@ class Node:
             if rotated or now - last_register > 300:
                 await register(self.authorities, self.descriptor())
                 last_register = now
-            interval = min(60.0, max(1.0, D.EPOCH_LEN / 4))
-            if rotated or not (self.consensus and self.consensus.usable()) or now - last_refresh > interval:
+            # 새 주기가 시작되면 곧바로 그 주기의 목록을 받는다 (틱이 2초 이하이므로 경계 직후)
+            fresh = self.consensus is not None and self.consensus.usable() and not self.consensus.stale(now)
+            if rotated or not fresh or now - last_refresh > 60:
                 await self.refresh()
                 last_refresh = now
             await asyncio.sleep(min(2.0, max(0.25, D.EPOCH_LEN / 8)))

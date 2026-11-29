@@ -202,8 +202,45 @@ fn subnet(host: &str) -> Option<String> {
 
 #[derive(Default)]
 struct AuthState {
+    /// 노드별 최신 기술자 (등록 상한 판정용)
     descs: HashMap<[u8; 16], Descriptor>,
+    /// 노드별 등록 이력 (등록 시각, 기술자). 주기 문서는 "주기 시작 전 마지막 등록"으로 만든다.
+    history: HashMap<[u8; 16], Vec<(u64, Descriptor)>>,
+    /// 주기별 노드 목록 캐시 (주기 시작, JSON 목록)
+    snap: Option<(u64, Vec<Value>)>,
     services: HashMap<String, ServiceDescriptor>,
+}
+
+impl AuthState {
+    fn add(&mut self, d: Descriptor, at: u64) {
+        let h = self.history.entry(d.node_id).or_default();
+        h.push((at, d.clone()));
+        h.sort_by_key(|x| x.0);
+        if h.len() > 4 {
+            h.drain(..h.len() - 4); // 주기 경계 앞뒤를 덮을 만큼만 남긴다
+        }
+        self.descs.insert(d.node_id, d);
+        self.snap = None;
+    }
+
+    /// 주기 start의 노드 목록: 노드마다 start 전에 등록된 마지막 기술자. 언제 계산해도 같은 결과다.
+    fn snapshot(&mut self, start: u64) -> Vec<Value> {
+        if let Some((s, v)) = &self.snap {
+            if *s == start {
+                return v.clone();
+            }
+        }
+        let mut ids: Vec<&[u8; 16]> = self.history.keys().collect();
+        ids.sort();
+        let out: Vec<Value> = ids
+            .into_iter()
+            .filter_map(|id| self.history[id].iter().rev().find(|(t, _)| *t < start).map(|(_, d)| d))
+            .filter(|d| start.saturating_sub(d.published) < D::DESCRIPTOR_TTL)
+            .map(Descriptor::to_json)
+            .collect();
+        self.snap = Some((start, out.clone()));
+        out
+    }
 }
 
 pub struct Authority {
@@ -243,7 +280,7 @@ impl Authority {
                 let Ok(mut st) = self.state.lock() else { return json!({"ok": false}) };
                 let ok = d.verify() && fresh(d.published) && self.admit(&st, &d);
                 if ok && st.descs.get(&d.node_id).is_none_or(|o| o.published <= d.published) {
-                    st.descs.insert(d.node_id, d);
+                    st.add(d, now);
                 }
                 json!({"ok": ok})
             }
@@ -261,16 +298,24 @@ impl Authority {
         }
     }
 
+    /// 검증을 마친 기술자를 등록 시각 at으로 넣는다 (테스트와 상호운용 벡터용).
+    pub fn add_descriptor(&self, d: Descriptor, at: u64) {
+        if let Ok(mut st) = self.state.lock() {
+            st.add(d, at);
+        }
+    }
+
     pub fn signed_document(&self) -> Value {
         let now = unix_now();
-        let Ok(st) = self.state.lock() else { return json!({}) };
-        let mut descs: Vec<&Descriptor> = st.descs.values().filter(|d| now.saturating_sub(d.published) < D::DESCRIPTOR_TTL).collect();
-        descs.sort_by_key(|d| d.node_id);
+        let start = crate::period_start();
+        let Ok(mut st) = self.state.lock() else { return json!({}) };
+        let descs = st.snapshot(start);
         let mut svcs: Vec<&ServiceDescriptor> = st.services.values().filter(|d| now.saturating_sub(d.published) < 3600).collect();
         svcs.sort_by(|a, b| a.address.cmp(&b.address));
         let doc = json!({
             "epoch": now / epoch_len(),
-            "descriptors": descs.iter().map(|d| d.to_json()).collect::<Vec<_>>(),
+            "valid_after": start,
+            "descriptors": descs,
             "services": svcs.iter().map(|d| d.to_json()).collect::<Vec<_>>(),
         });
         sign_document(&self.sk, &doc)
@@ -300,3 +345,40 @@ impl Authority {
 }
 
 use tokio::io::AsyncReadExt as _;
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+
+    fn desc(port: u16, keys: &NodeKeys) -> Descriptor {
+        let mut d = Descriptor {
+            node_id: keys.node_id(), role: "mix".into(), host: "127.0.0.1".into(), port,
+            identity_pk: keys.identity_pk.to_vec(), sphinx_pk: keys.sphinx_pk.to_vec(), link_pk: keys.link_pk.to_vec(),
+            mlkem_pk: keys.mlkem_pk.clone(), published: unix_now(), exit_policy: json!({}), sig: vec![], layer: -1,
+            sphinx_epochs: Default::default(), family: String::new(),
+        };
+        d.sign(&keys.identity_sk);
+        d
+    }
+
+    /// 같은 주기 안에서는 언제 받아도 같은 노드 목록. 주기 중간의 합류·재등록은 다음 주기부터 보인다.
+    #[test]
+    fn period_snapshot_is_fixed() {
+        let a = Authority::new(*C::ed_keygen().0, 0, None);
+        let start = crate::period_start();
+        let k1 = NodeKeys::generate();
+        a.add_descriptor(desc(1, &k1), start.saturating_sub(10));
+        let d1 = a.signed_document();
+        assert_eq!(d1["doc"]["valid_after"].as_u64(), Some(start));
+        let k2 = NodeKeys::generate();
+        a.add_descriptor(desc(2, &k2), start + 1); // 주기 중간 합류
+        a.add_descriptor(desc(3, &k1), start + 1); // 주기 중간 재등록 (다른 내용)
+        let d2 = a.signed_document();
+        if crate::period_start() == start {
+            assert_eq!(d1["doc"]["descriptors"], d2["doc"]["descriptors"]);
+            assert_eq!(d2["doc"]["descriptors"].as_array().unwrap().len(), 1);
+            assert_eq!(d2["doc"]["descriptors"][0]["port"].as_u64(), Some(1));
+        }
+    }
+}

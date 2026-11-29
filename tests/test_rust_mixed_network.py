@@ -92,7 +92,7 @@ class Net:
     def __init__(self, tmp):
         self.tmp = tmp
         self.procs = []
-        self.env = dict(os.environ, NO_PROXY="*", PYTHONUNBUFFERED="1")
+        self.env = dict(os.environ, NO_PROXY="*", PYTHONUNBUFFERED="1", MOSAIC_CONSENSUS_PERIOD="2")
 
     def spawn(self, args, name):
         log = open(self.tmp / f"{name}.log", "w+")
@@ -166,18 +166,8 @@ def net(tmp_path_factory):
         n.wait_for(log, r"SOCKS5", 90)
         log = n.rs("client", *common, "--socks", str(n.socks_rs), "--no-browser", name="client-rs")
         n.wait_for(log, r"SOCKS5", 90)
-        # 워밍업: 새로 띄운 망은 노드들의 합의가 수렴하는 첫 1~2분 동안 패킷을 잃을 수 있다.
-        # 두 클라이언트가 각각 한 번 왕복에 성공한 뒤에 검증을 시작한다 (정상 상태의 호환성을 보는 테스트이므로).
-        for sp in (n.socks_py, n.socks_rs):
-            end = time.time() + 150
-            while True:
-                try:
-                    _socks_http(sp, "127.0.0.1", n.web_port, timeout=30)
-                    break
-                except (AssertionError, OSError):
-                    if time.time() > end:
-                        raise
-                    time.sleep(2)
+        # 워밍업 없음: 합의가 주기마다 고정되므로 망이 뜨자마자 모든 참여자가 같은 노드 목록을 본다.
+        # (전에는 첫 1~2분 동안 클라이언트가 고른 다음 홉을 믹스가 몰라 패킷을 잃었다. 이 테스트가 그 회귀를 잡는다.)
         yield n
     finally:
         n.close()
@@ -202,3 +192,16 @@ def test_mosaic_service_cross_impl(net, client, svc):
     up = os.urandom(100_000)
     got = _socks_http(sp, addr, 80, method="POST", body=up)
     assert got.decode() == hashlib.sha256(up).hexdigest()
+
+
+def test_no_packet_loss_anywhere(net):
+    """요청이 성공해도 k-of-n 여유가 손실을 가릴 수 있다. 모든 노드·클라이언트 로그에 버려진 패킷(드롭, 전송 실패,
+    복호 실패)이나 잃어버린 루프 패킷이 없어야 한다. (이 파일의 마지막 테스트: 앞선 트래픽 전체를 검사한다.)"""
+    import re as _re
+    bad = _re.compile(r"dropped packet|loop packets lost|send_failed=[1-9]|undecryptable=[1-9]|replays=[1-9]")
+    hits = []
+    for p, log in net.procs:
+        log.flush()
+        log.seek(0)
+        hits += [line.strip()[:160] for line in log.read().splitlines() if bad.search(line)]
+    assert not hits, "\n".join(hits[:10])

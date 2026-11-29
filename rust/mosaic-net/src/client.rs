@@ -723,10 +723,17 @@ impl Client {
                     }
                 }
             }
-            if last_refresh.elapsed().as_secs_f64() > (epoch_len() as f64 / 4.0).clamp(1.0, 60.0) {
+            // 새 합의 주기가 시작되면 (약간의 무작위 지연 뒤) 그 주기의 목록을 받는다. 노드들도 경계 직후에 받으므로
+            // 모두가 같은 목록으로 넘어간다. 서비스 기술자를 위해 60초마다도 받는다.
+            let start = crate::period_start();
+            let jitter = Duration::from_secs_f64(C::uniform(1000) as f64 / 1000.0 * (crate::consensus_period() as f64 / 4.0).min(2.0));
+            let since_boundary = Duration::from_secs(mosaic_core::directory::unix_now().saturating_sub(start));
+            let new_period = self.consensus().stale(start) && since_boundary >= jitter;
+            if new_period || last_refresh.elapsed() > Duration::from_secs(60) {
                 last_refresh = Instant::now();
+                let cur_valid = self.consensus().valid_after;
                 if let Ok(c) = fetch_consensus(&self.authorities, self.threshold).await {
-                    if c.usable() {
+                    if c.usable() && c.valid_after >= cur_valid {
                         if let Ok(mut g) = self.consensus.write() {
                             *g = Arc::new(c);
                         }

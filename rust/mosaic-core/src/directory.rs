@@ -350,9 +350,16 @@ pub struct Consensus {
     pub epoch: u64,
     pub nodes: HashMap<[u8; 16], Descriptor>,
     pub services: HashMap<String, ServiceDescriptor>,
+    /// 이 노드 목록이 유효해지는 합의 주기의 시작 시각. 같은 주기 안에서는 모든 참여자가 같은 목록을 본다.
+    pub valid_after: u64,
 }
 
 impl Consensus {
+    /// 새 주기(period_start)가 시작되어 더 새 노드 목록이 있을 수 있는가
+    pub fn stale(&self, period_start: u64) -> bool {
+        self.valid_after < period_start
+    }
+
     pub fn by_role(&self, role: &str) -> Vec<&Descriptor> {
         let mut v: Vec<&Descriptor> = self.nodes.values().filter(|d| d.role == role).collect();
         v.sort_by_key(|d| d.node_id);
@@ -404,6 +411,7 @@ pub fn build_consensus(documents: &[Value], authority_pks: &[Vec<u8>], threshold
     let mut votes: HashMap<String, usize> = HashMap::new();
     let mut seen: HashMap<String, Descriptor> = HashMap::new();
     let mut epochs: HashMap<u64, usize> = HashMap::new();
+    let mut periods: HashMap<u64, usize> = HashMap::new();
     let mut services: HashMap<String, ServiceDescriptor> = HashMap::new();
     for doc in documents {
         let a = doc.get("authority").and_then(Value::as_str).unwrap_or_default().to_string();
@@ -423,6 +431,7 @@ pub fn build_consensus(documents: &[Value], authority_pks: &[Vec<u8>], threshold
         let svcs = body.get("services").and_then(Value::as_array).cloned().unwrap_or_default();
         voted.insert(a);
         *epochs.entry(epoch).or_default() += 1;
+        *periods.entry(body.get("valid_after").and_then(Value::as_u64).unwrap_or(0)).or_default() += 1;
         for sj in &svcs {
             if let Ok(sd) = ServiceDescriptor::from_json(sj) {
                 if sd.verify() && services.get(&sd.address).is_none_or(|o| o.published < sd.published) {
@@ -458,7 +467,8 @@ pub fn build_consensus(documents: &[Value], authority_pks: &[Vec<u8>], threshold
         }
     }
     let epoch = epochs.into_iter().max_by_key(|(e, n)| (*n, *e)).map(|(e, _)| e).unwrap_or(0);
-    let mut c = Consensus { epoch, nodes, services };
+    let valid_after = periods.into_iter().max_by_key(|(e, n)| (*n, *e)).map(|(e, _)| e).unwrap_or(0);
+    let mut c = Consensus { epoch, nodes, services, valid_after };
     c.assign_layers();
     Ok(c)
 }

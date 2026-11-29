@@ -60,7 +60,7 @@ def test_consensus_larger_than_64kb():
         roles = ["gateway"] * 5 + ["mix"] * 45 + ["exit"] * 10
         for i, r in enumerate(roles):
             d = Descriptor.create(NodeKeys.generate(), r, "10.0.0.1", 7000 + i)
-            a.descs[d.node_id] = d
+            a.add_descriptor(d, at=0)
         c = await fetch_consensus([("127.0.0.1", port, a.pk)], 1)
         assert len(c.nodes) == 60 and c.usable()
         a.server.close()
