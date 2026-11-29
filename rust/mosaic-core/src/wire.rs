@@ -10,6 +10,9 @@ use crate::crypto::{self as C, DecapKey, MLKEM_CT_LEN, MLKEM_PK_LEN};
 use crate::sphinx::PACKET_LEN;
 use crate::Error;
 
+/// (송신 키, 수신 키, 채널 바인딩)
+type DerivedKeys = (Zeroizing<[u8; 32]>, Zeroizing<[u8; 32]>, Zeroizing<[u8; 32]>);
+
 pub const MAGIC: &[u8; 8] = b"MOSAIC/2";
 pub const MSG1_LEN: usize = 8 + 32 + MLKEM_CT_LEN;
 pub const MSG2_LEN: usize = 64;
@@ -29,7 +32,7 @@ pub struct LinkKeys {
     pub recv: Zeroizing<[u8; 32]>,
 }
 
-fn derive(ss1: &[u8], ss2: &[u8], ss3: &[u8], transcript: &[u8]) -> (Zeroizing<[u8; 32]>, Zeroizing<[u8; 32]>, Zeroizing<[u8; 32]>) {
+fn derive(ss1: &[u8], ss2: &[u8], ss3: &[u8], transcript: &[u8]) -> DerivedKeys {
     let th = C::h(&[b"transcript", transcript], 32);
     let mut ikm = Zeroizing::new(ss1.to_vec());
     ikm.extend_from_slice(ss2);
@@ -132,6 +135,49 @@ impl FrameCodec {
         }
         let pt = C::aead_open(&self.keys.recv, &C::aead_nonce_counter(self.nrx), ct, b"")?;
         self.nrx += 1;
+        Ok((pt[0], pt[1..].to_vec()))
+    }
+}
+
+/// 송신 전용 반쪽 (동시에 다른 태스크가 수신할 수 있게 코덱을 둘로 나눈다).
+pub struct Sealer {
+    key: Zeroizing<[u8; 32]>,
+    n: u64,
+}
+
+/// 수신 전용 반쪽.
+pub struct Opener {
+    key: Zeroizing<[u8; 32]>,
+    n: u64,
+}
+
+impl FrameCodec {
+    pub fn into_split(self) -> (Sealer, Opener) {
+        (Sealer { key: self.keys.send, n: self.ntx }, Opener { key: self.keys.recv, n: self.nrx })
+    }
+}
+
+impl Sealer {
+    pub fn seal(&mut self, ftype: u8, body: &[u8]) -> Result<Vec<u8>, Error> {
+        if body.len() > FRAME_PT - 1 {
+            return Err(Error::Format("frame body too large"));
+        }
+        let mut pt = vec![0u8; FRAME_PT];
+        pt[0] = ftype;
+        pt[1..1 + body.len()].copy_from_slice(body);
+        let ct = C::aead_seal(&self.key, &C::aead_nonce_counter(self.n), &pt, b"");
+        self.n += 1;
+        Ok(ct)
+    }
+}
+
+impl Opener {
+    pub fn open(&mut self, ct: &[u8]) -> Result<(u8, Vec<u8>), Error> {
+        if ct.len() != FRAME_CT {
+            return Err(Error::Format("bad frame length"));
+        }
+        let pt = C::aead_open(&self.key, &C::aead_nonce_counter(self.n), ct, b"")?;
+        self.n += 1;
         Ok((pt[0], pt[1..].to_vec()))
     }
 }

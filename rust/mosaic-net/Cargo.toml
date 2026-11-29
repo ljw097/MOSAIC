@@ -1,0 +1,21 @@
+[package]
+name = "mosaic-net"
+description = "MOSAIC network: nodes, directory authority, client, SOCKS5, .mosaic services, multi-entry endpoints"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "mosaic-rs"
+path = "src/main.rs"
+
+[dependencies]
+mosaic-core = { path = "../mosaic-core" }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "io-util", "time", "sync", "signal"] }
+serde_json = { version = "1", features = ["preserve_order"] }
+hex = "0.4"
+zeroize = "1"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+thiserror = "1"
+clap = { version = "4", features = ["derive"] }

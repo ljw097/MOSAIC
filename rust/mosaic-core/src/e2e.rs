@@ -7,6 +7,9 @@ use zeroize::Zeroizing;
 use crate::crypto::{self as C, DecapKey, MLKEM_CT_LEN, MLKEM_PK_LEN};
 use crate::Error;
 
+/// (송신 키, 수신 키)
+type KeyPair = (Zeroizing<[u8; 32]>, Zeroizing<[u8; 32]>);
+
 pub const T_INIT: u8 = 0xE1;
 pub const T_UP: u8 = 0xE2;
 pub const T_DOWN: u8 = 0xE3;
@@ -99,7 +102,7 @@ pub struct ClientSession {
     k_down: Zeroizing<[u8; 32]>,
     ek: Option<DecapKey>,
     ek_pk: Vec<u8>,
-    k2: Option<(Zeroizing<[u8; 32]>, Zeroizing<[u8; 32]>)>,
+    k2: Option<KeyPair>,
     sent_init: bool,
 }
 

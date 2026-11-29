@@ -5,6 +5,9 @@ use zeroize::Zeroizing;
 use crate::crypto::{self as C, DecapKey, MLKEM_CT_LEN, MLKEM_PK_LEN};
 use crate::Error;
 
+/// 홉별 공유 비밀 (SURB 응답 복호와 테스트에 쓰인다). drop 시 소거된다.
+pub type HopSecrets = Vec<Zeroizing<Vec<u8>>>;
+
 pub const VERSION: u8 = 2;
 pub const MAX_HOPS: usize = 4;
 pub const ROUTING_LEN: usize = 32;
@@ -149,7 +152,7 @@ fn decap(key: &HopKey, e: &[u8]) -> Result<Zeroizing<Vec<u8>>, Error> {
 }
 
 /// routes[i] = hops[i]가 처리 후 따를 지시. 반환: (헤더, 홉별 비밀).
-pub fn create_header(hops: &[Hop], routes: &[Routing]) -> Result<(Vec<u8>, Vec<Zeroizing<Vec<u8>>>), Error> {
+pub fn create_header(hops: &[Hop], routes: &[Routing]) -> Result<(Vec<u8>, HopSecrets), Error> {
     let n = hops.len();
     if n == 0 || n > MAX_HOPS || routes.len() != n {
         return Err(Error::Sphinx("bad path length"));
@@ -208,7 +211,7 @@ pub fn wrap_payload(secrets: &[Zeroizing<Vec<u8>>], body: &[u8]) -> Result<Vec<u
     Ok(p)
 }
 
-pub fn create_packet(hops: &[Hop], routes: &[Routing], body: &[u8]) -> Result<(Vec<u8>, Vec<Zeroizing<Vec<u8>>>), Error> {
+pub fn create_packet(hops: &[Hop], routes: &[Routing], body: &[u8]) -> Result<(Vec<u8>, HopSecrets), Error> {
     let (mut header, secrets) = create_header(hops, routes)?;
     header.extend_from_slice(&wrap_payload(&secrets, body)?);
     Ok((header, secrets))

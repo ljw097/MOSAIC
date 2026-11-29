@@ -78,6 +78,10 @@ class LinkPool:
                 return link
             d = self.node.consensus.nodes.get(node_id) if self.node.consensus else None
             if d is None:
+                # 내 합의가 상대 노드 등록 전에 받은 부분본일 수 있다 → 즉시 다시 받아 한 번 더 찾는다 (속도 제한)
+                await self.node.refresh_if_stale()
+                d = self.node.consensus.nodes.get(node_id) if self.node.consensus else None
+            if d is None:
                 return None
             try:
                 link = await W.connect(d.host, d.port, d.link_pk, d.mlkem_pk)
@@ -139,6 +143,8 @@ class Node:
         self.replays: dict[int, ReplayCache] = {}
         self.rotate()
         self.pool = LinkPool(self)
+        self._last_stale_refresh = 0.0
+        self._stale_lock = asyncio.Lock()
         self.mailboxes: dict[bytes, Mailbox] = {}
         self.exit_service = exit_service
         if exit_service is not None:
@@ -194,6 +200,14 @@ class Node:
             self.consensus = await fetch_consensus(self.authorities, self.threshold)
         except Exception as e:      # noqa: BLE001
             log.warning("%s: consensus fetch failed: %s", self.name, e)
+
+    async def refresh_if_stale(self):
+        """알 수 없는 다음 홉을 만났을 때. 2초에 한 번까지만 합의를 다시 받는다."""
+        async with self._stale_lock:
+            if time.time() - self._last_stale_refresh < 2.0:
+                return
+            self._last_stale_refresh = time.time()
+            await self.refresh()
 
     async def _maintenance(self):
         last_refresh = last_register = 0.0

@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["mosaic-core"]
+members = ["mosaic-core", "mosaic-net"]
 
 [workspace.package]
 version = "0.1.0"
