@@ -1,12 +1,17 @@
-//! `mosaic`: Rust 구현 MOSAIC 노드/권한 서버/클라이언트/서비스/엔드포인트. 플래그는 Python `mosaic` CLI와 호환된다.
+//! `mosaic`: MOSAIC 익명 네트워크의 단일 실행 파일 — 클라이언트와 브라우저, 노드, 권한 서버, `.mosaic` 서비스,
+//! 다중 입구 엔드포인트, 로컬 데모 망, 운영 도구(init, status, check).
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
 
 mod check;
+mod config;
+mod init;
+mod ops;
 
 use clap::{Parser, Subcommand};
+use mosaic_browser::i18n::LANG_CODES;
 use mosaic_browser::server::BrowserServer;
 use mosaic_core::crypto as C;
 use mosaic_net::client::{profile, Client};
@@ -15,24 +20,103 @@ use mosaic_net::endpoint::{EndpointHost, EndpointKeys};
 use mosaic_net::node::{Node, NodeConfig};
 use mosaic_net::service::{ServiceHost, ServiceKeys};
 use mosaic_net::{socks, testnet, NetError};
+use ops::{banner, shutdown_signal, MetricsSource};
+use serde_json::json;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 
+const PROFILES: [&str; 3] = ["interactive", "balanced", "paranoid"];
+
 #[derive(Parser)]
-#[command(name = "mosaic", version, about = "MOSAIC anonymity network (Rust implementation)")]
+#[command(name = "mosaic", version, args_override_self = true,
+          about = "MOSAIC: an anonymity network with a post-quantum mixnet and a script-free browser",
+          after_help = "Getting started:\n  mosaic demo                 Local network + browser, opens automatically\n  mosaic init client          Create a client config for a real network\n  mosaic client --config client.toml\n  mosaic status               Show the running client\n\nDocs: https://github.com/ljw097/MOSAIC/tree/main/docs")]
 struct Cli {
-    #[arg(short, long)]
+    /// More logging (debug)
+    #[arg(short, long, global = true)]
     verbose: bool,
+    /// Less logging (warnings only)
+    #[arg(short, long, global = true)]
+    quiet: bool,
+    /// Log format
+    #[arg(long, global = true, default_value = "text", value_parser = ["text", "json"])]
+    log_format: String,
+    /// TOML config file; keys are flag names (see docs/en/configuration.md). Command-line flags win.
+    #[arg(long, global = true)]
+    config: Option<PathBuf>,
     #[command(subcommand)]
     cmd: Cmd,
 }
 
 #[derive(Subcommand)]
 enum Cmd {
-    /// Generate node keys
-    Keygen {
+    /// Run a local demo network, a demo .mosaic service and endpoint, and the browser
+    #[command(alias = "testnet")]
+    Demo {
+        #[arg(long, default_value_t = 17000)]
+        base_port: u16,
+        #[arg(long, default_value_t = 3)]
+        gateways: usize,
+        /// Mixes per layer
+        #[arg(long, default_value_t = 5)]
+        mixes: usize,
+        #[arg(long, default_value_t = 5)]
+        exits: usize,
+        /// Let exits reach private/loopback addresses (testing)
         #[arg(long)]
-        out: PathBuf,
+        allow_private: bool,
+        #[arg(long)]
+        upstream_proxy: Option<String>,
+        #[command(flatten)]
+        ui: UiArgs,
+    },
+    /// Connect to a MOSAIC network: browser + SOCKS5 proxy
+    Client {
+        /// Directory authority, host:port:pubkey (repeat)
+        #[arg(long, required = true)]
+        authority: Vec<String>,
+        #[arg(long, default_value_t = 1)]
+        threshold: usize,
+        #[arg(long, default_value = "interactive", value_parser = PROFILES)]
+        profile: String,
+        /// Trusted endpoint descriptor JSON (repeat)
+        #[arg(long)]
+        endpoint_file: Vec<PathBuf>,
+        #[command(flatten)]
+        ui: UiArgs,
+    },
+    /// Show the running client (browser address, network, traffic)
+    Status,
+    /// Open the running client's browser in your default browser
+    Open,
+    /// Create keys and a commented config file for a role
+    Init {
+        #[arg(value_parser = ["authority", "node", "client", "serve", "endpoint"])]
+        kind: String,
+        /// Directory for the key and config
+        #[arg(long, default_value = ".")]
+        dir: PathBuf,
+        /// Node role (node only)
+        #[arg(long, value_parser = ["gateway", "mix", "exit"])]
+        role: Option<String>,
+        #[arg(long)]
+        public_host: Option<String>,
+        #[arg(long)]
+        listen: Option<String>,
+        #[arg(long)]
+        authority: Vec<String>,
+        #[arg(long)]
+        threshold: Option<usize>,
+        /// Backend for `serve`, host:port
+        #[arg(long)]
+        target: Option<String>,
+        #[arg(long)]
+        domain: Option<String>,
+        #[arg(long)]
+        backend: Vec<String>,
+        /// Overwrite existing files
+        #[arg(long)]
+        force: bool,
     },
     /// Run a directory authority
     Authority {
@@ -46,8 +130,11 @@ enum Cmd {
         max_per_subnet: usize,
         #[arg(long)]
         allowlist: Option<PathBuf>,
+        /// Serve Prometheus metrics on this address (e.g. 127.0.0.1:9100)
+        #[arg(long)]
+        metrics: Option<String>,
     },
-    /// Run a gateway / mix / exit node
+    /// Run a gateway, mix or exit node
     Node {
         #[arg(long, value_parser = ["gateway", "mix", "exit"])]
         role: String,
@@ -71,37 +158,22 @@ enum Cmd {
         allow_private: bool,
         #[arg(long)]
         upstream_proxy: Option<String>,
-    },
-    /// Run a client with a local SOCKS5 proxy
-    Client {
-        #[arg(long, required = true)]
-        authority: Vec<String>,
-        #[arg(long, default_value_t = 1)]
-        threshold: usize,
-        #[arg(long, default_value = "interactive", value_parser = ["interactive", "balanced", "paranoid"])]
-        profile: String,
-        #[arg(long, default_value_t = 9050)]
-        socks: u16,
+        /// Serve Prometheus metrics on this address (e.g. 127.0.0.1:9101)
         #[arg(long)]
-        endpoint_file: Vec<PathBuf>,
-        #[arg(long, default_value_t = 8118)]
-        browser_port: u16,
-        #[arg(long = "no-browser", action = clap::ArgAction::SetFalse)]
-        browser: bool,
-        #[arg(long, default_value = "en", value_parser = ["en", "ko"])]
-        lang: String,
+        metrics: Option<String>,
     },
-    /// Publish a local server as a .mosaic native service (no exit, end-to-end)
+    /// Publish a local web server as a .mosaic service (no exit, end-to-end encrypted)
     Serve {
         #[arg(long)]
         key: PathBuf,
+        /// Backend, host:port (loopback)
         #[arg(long)]
         target: String,
         #[arg(long, required = true)]
         authority: Vec<String>,
         #[arg(long, default_value_t = 1)]
         threshold: usize,
-        #[arg(long, default_value = "interactive", value_parser = ["interactive", "balanced", "paranoid"])]
+        #[arg(long, default_value = "interactive", value_parser = PROFILES)]
         profile: String,
     },
     /// Run a public server as a multi-entry endpoint
@@ -116,65 +188,86 @@ enum Cmd {
         public_host: String,
         #[arg(long, default_value = "7001,7002,7003")]
         ports: String,
+        /// virtual-port=host:port (repeat)
         #[arg(long, required = true)]
         backend: Vec<String>,
         #[arg(long)]
         well_known_out: Option<PathBuf>,
     },
-    /// Check a site against the MOSAIC Hosting Standard (MHS-1, docs/HOSTING_STANDARD.md)
+    /// Check a site against the MOSAIC Hosting Standard (MHS-1)
     Check {
-        /// Backend to inspect directly, host:port (e.g. 127.0.0.1:8080)
+        /// Backend to inspect directly, host:port
         #[arg(long)]
         target: String,
-        /// The site's public name: its .mosaic address or endpoint domain (used as Host and as "self")
+        /// The site's .mosaic address or endpoint domain
         #[arg(long)]
         site: String,
         /// Paths to inspect (repeat). Default: /
         #[arg(long)]
         path: Vec<String>,
-        /// Endpoint well-known document to verify (the file served at /.well-known/mosaic.json)
+        /// Endpoint well-known document to verify
         #[arg(long)]
         well_known: Option<PathBuf>,
     },
-    /// Local testnet + demo service + demo endpoint + client SOCKS5
-    Testnet {
-        #[arg(long, default_value_t = 17000)]
-        base_port: u16,
-        #[arg(long, default_value_t = 3)]
-        gateways: usize,
-        #[arg(long, default_value_t = 5)]
-        mixes: usize,
-        #[arg(long, default_value_t = 5)]
-        exits: usize,
+    /// Generate node keys
+    Keygen {
         #[arg(long)]
-        allow_private: bool,
-        #[arg(long)]
-        upstream_proxy: Option<String>,
-        #[arg(long, default_value_t = 9050)]
-        socks: u16,
-        #[arg(long, default_value_t = 8118)]
-        browser_port: u16,
-        #[arg(long = "no-browser", action = clap::ArgAction::SetFalse)]
-        browser: bool,
-        #[arg(long, default_value = "en", value_parser = ["en", "ko"])]
-        lang: String,
+        out: PathBuf,
     },
 }
 
+#[derive(clap::Args)]
+struct UiArgs {
+    #[arg(long, default_value_t = 9050)]
+    socks: u16,
+    #[arg(long, default_value_t = 8118)]
+    browser_port: u16,
+    /// Do not start the browser server (SOCKS5 only)
+    #[arg(long = "no-browser", action = clap::ArgAction::SetFalse)]
+    browser: bool,
+    /// Open the browser in your default browser (default for `demo`)
+    #[arg(long)]
+    open: bool,
+    /// Do not open the browser automatically
+    #[arg(long)]
+    no_open: bool,
+    #[arg(long, default_value = "en", value_parser = LANG_CODES.to_vec())]
+    lang: String,
+}
+
+struct Running {
+    socks: String,
+    browser: Option<String>,
+}
+
 /// SOCKS5 + (선택) 브라우저 서버를 띄운다. 브라우저 서버는 로컬 SOCKS를 거쳐 믹스넷에 나간다.
-async fn client_stack(c: Arc<Client>, socks_port: u16, browser: bool, browser_port: u16, lang: &str) -> Result<(), NetError> {
-    let l = TcpListener::bind(("127.0.0.1", socks_port)).await?;
+async fn client_stack(c: Arc<Client>, ui: &UiArgs) -> Result<Running, NetError> {
+    let l = TcpListener::bind(("127.0.0.1", ui.socks)).await?;
     let sp = l.local_addr()?.port();
-    println!("[mosaic] SOCKS5 (socks5h) on 127.0.0.1:{sp}");
     tokio::spawn(socks::serve(c.clone(), l));
-    if browser {
-        let bl = TcpListener::bind(("127.0.0.1", browser_port)).await?;
+    let mut browser = None;
+    if ui.browser {
+        let bl = TcpListener::bind(("127.0.0.1", ui.browser_port)).await?;
         let port = bl.local_addr()?.port();
-        let b = BrowserServer::new(("127.0.0.1".into(), sp), "127.0.0.1", port, Some(c), lang);
-        println!("[mosaic] browser: {}", b.url());
+        let b = BrowserServer::new(("127.0.0.1".into(), sp), "127.0.0.1", port, Some(c), &ui.lang);
+        browser = Some(b.url());
         tokio::spawn(b.serve(bl));
     }
-    Ok(())
+    let r = Running { socks: format!("127.0.0.1:{sp}"), browser };
+    ops::write_state(&json!({"browser": r.browser, "socks": r.socks, "pid": std::process::id(), "version": ops::VERSION}));
+    Ok(r)
+}
+
+fn client_banner(title: &str, c: &Client, r: &Running, opened: bool, extra: Vec<(&str, String)>) {
+    let pr = c.profile.read().map(|p| p.name).unwrap_or("interactive");
+    let mut rows = vec![];
+    if let Some(b) = &r.browser {
+        rows.push(("browser:", format!("{b}{}", if opened { "   (opened)" } else { "   ← open this in your browser" })));
+    }
+    rows.push(("SOCKS5", format!("socks5h://{}   (for other apps)", r.socks)));
+    rows.push(("Profile", format!("{pr} · {} gateway(s) · {} nodes", c.lanes.len(), c.consensus().nodes.len())));
+    rows.extend(extra);
+    banner(title, &rows, "Status: mosaic status    Stop: Ctrl+C");
 }
 
 fn hostport(s: &str) -> Result<(String, u16), NetError> {
@@ -184,14 +277,13 @@ fn hostport(s: &str) -> Result<(String, u16), NetError> {
 }
 
 fn auths(v: &[String]) -> Result<Vec<AuthoritySpec>, NetError> {
+    if v.is_empty() {
+        return Err(NetError::Other("no --authority given (set it in your config file, see `mosaic init client`)".into()));
+    }
     v.iter().map(|s| AuthoritySpec::parse(s)).collect()
 }
 
-async fn forever() {
-    let _ = tokio::signal::ctrl_c().await;
-}
-
-/// 데모 웹 서버 (테스트망 전용). 바이트 그대로의 작은 HTML 페이지를 돌려준다.
+/// 데모 웹 서버. 작은 HTML 페이지를 돌려준다.
 async fn demo_web(title: &'static str, lead: &'static str) -> Result<(String, u16), NetError> {
     let l = TcpListener::bind(("127.0.0.1", 0)).await?;
     let port = l.local_addr()?.port();
@@ -211,8 +303,8 @@ async fn demo_web(title: &'static str, lead: &'static str) -> Result<(String, u1
                     }
                 }
                 let body = format!("<!doctype html><html lang=en><meta charset=utf-8><title>MOSAIC demo</title>\
-                    <body style='font:16px system-ui;max-width:640px;margin:40px auto'><h1>{title}</h1><p>{lead}</p>\
-                    <p>Served by the Rust implementation (mosaic).</p></body></html>");
+                    <body style='font:16px/1.6 system-ui;max-width:640px;margin:40px auto;padding:0 16px'><h1>{title}</h1><p>{lead}</p>\
+                    <p>This page is served by a demo site running inside <code>mosaic demo</code>.</p></body></html>");
                 let resp = format!("HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nConnection: close\r\n\
                     Content-Length: {}\r\n\r\n{body}", body.len());
                 let _ = s.write_all(resp.as_bytes()).await;
@@ -225,12 +317,86 @@ async fn demo_web(title: &'static str, lead: &'static str) -> Result<(String, u1
 
 async fn run(cli: Cli) -> Result<(), NetError> {
     match cli.cmd {
-        Cmd::Keygen { out } => {
-            let k = NodeKeys::load_or_create(&out)?;
-            println!("{}", serde_json::json!({"node_id": hex::encode(k.node_id()), "file": out}));
+        Cmd::Demo { base_port, gateways, mixes, exits, allow_private, upstream_proxy, ui } => {
+            if std::env::var("MOSAIC_CONSENSUS_PERIOD").is_err() {
+                mosaic_net::set_consensus_period(2); // 로컬 망은 몇 초 안에 수렴하도록 짧은 합의 주기
+            }
+            println!("Starting a local MOSAIC network ({} nodes)…", gateways + 3 * mixes + exits);
+            let tn = testnet::start(testnet::TestnetConfig {
+                base_port, gateways, mixes_per_layer: mixes, exits, allow_private,
+                upstream_proxy: upstream_proxy.as_deref().map(hostport).transpose()?, ..Default::default()
+            }).await?;
+            let svc_target = demo_web("◇ Communication without an exit",
+                                      "This page came from a <b>.mosaic</b> service: no exit node, end-to-end encrypted, and neither side learns the other's IP address.").await?;
+            let svc = ServiceHost::start(ServiceKeys::generate(), tn.authorities.clone(), tn.threshold, profile("interactive"), svc_target).await?;
+            let ep_target = demo_web("◇ Multi-entry endpoint",
+                                     "Your request reached this server as fragments through several different exits. The server put them back together itself.").await?;
+            let ep = EndpointHost::start(EndpointKeys::generate(), "demo-shop.example", "127.0.0.1", "127.0.0.1", &[0, 0, 0],
+                                         Some(ep_target), HashMap::new()).await?;
+            let c = Client::start(tn.authorities.clone(), tn.threshold, profile("interactive")).await?;
+            c.add_endpoint(ep.descriptor());
+            let r = client_stack(c.clone(), &ui).await?;
+            let opened = !ui.no_open && r.browser.as_deref().is_some_and(ops::open_url);
+            let auth_list = tn.authorities.iter().map(|a| format!("{}:{}:{}", a.host, a.port, hex::encode(&a.pk))).collect::<Vec<_>>();
+            let mut rows = vec![
+                ("Try", format!("http://{}/   (.mosaic service)", svc.address())),
+                ("", format!("http://{}/   (multi-entry endpoint)", ep.domain)),
+            ];
+            for (i, a) in auth_list.iter().enumerate() {
+                rows.push((if i == 0 { "Authorities" } else { "" }, a.clone()));
+            }
+            client_banner("demo network ready", &c, &r, opened, rows);
+            let _keep = (tn, svc, ep);
+            shutdown_signal().await;
+            ops::clear_state();
         }
-        Cmd::Authority { key, listen, public_host, max_per_subnet, allowlist } => {
+        Cmd::Client { authority, threshold, profile: pr, endpoint_file, ui } => {
+            println!("Connecting to the MOSAIC network…");
+            let c = Client::start(auths(&authority)?, threshold, profile(&pr)).await?;
+            for f in endpoint_file {
+                let v: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(f)?).map_err(|_| NetError::Proto("endpoint file"))?;
+                c.add_endpoint(mosaic_core::directory::EndpointDescriptor::from_json(&v)?);
+            }
+            let r = client_stack(c.clone(), &ui).await?;
+            let opened = ui.open && !ui.no_open && r.browser.as_deref().is_some_and(ops::open_url);
+            client_banner("connected", &c, &r, opened, vec![]);
+            shutdown_signal().await;
+            ops::clear_state();
+        }
+        Cmd::Status => {
+            let Some(st) = ops::read_state() else {
+                println!("No MOSAIC client is running for this user. Start one with `mosaic demo` or `mosaic client`.");
+                std::process::exit(1);
+            };
+            let Some(url) = st["browser"].as_str() else {
+                println!("A MOSAIC client is running (SOCKS5 {}), without the browser server.", st["socks"].as_str().unwrap_or("-"));
+                return Ok(());
+            };
+            match ops::fetch_status(url).await {
+                Ok(s) => ops::print_status(&s, &st),
+                Err(e) => {
+                    println!("The client recorded in {} is not responding ({e}). It may have stopped.", ops::state_file().display());
+                    std::process::exit(1);
+                }
+            }
+        }
+        Cmd::Open => match ops::read_state().and_then(|s| s["browser"].as_str().map(str::to_string)) {
+            Some(u) => {
+                if !ops::open_url(&u) {
+                    println!("Open this address in your browser: {u}");
+                }
+            }
+            None => {
+                println!("No MOSAIC browser is running. Start one with `mosaic demo` or `mosaic client`.");
+                std::process::exit(1);
+            }
+        },
+        Cmd::Init { kind, dir, role, public_host, listen, authority, threshold, target, domain, backend, force } => {
+            init::run(init::InitArgs { kind, dir, role, public_host, listen, authority, threshold, target, domain, backend, force })?;
+        }
+        Cmd::Authority { key, listen, public_host, max_per_subnet, allowlist, metrics } => {
             let sk: [u8; 32] = if key.exists() {
+                ops::check_key_permissions(&key);
                 hex::decode(std::fs::read_to_string(&key)?.trim()).ok().and_then(|b| b.try_into().ok())
                     .ok_or(NetError::Proto("authority key file"))?
             } else {
@@ -249,11 +415,18 @@ async fn run(cli: Cli) -> Result<(), NetError> {
             let l = TcpListener::bind((h.as_str(), p)).await?;
             let p = l.local_addr()?.port();
             println!("[mosaic] authority spec: {}:{}:{}", public_host.unwrap_or(h), p, hex::encode(a.pk));
+            if let Some(m) = metrics {
+                ops::serve_metrics(&m, MetricsSource::Authority(a.clone())).await?;
+            }
             tokio::spawn(a.serve(l));
-            forever().await;
+            shutdown_signal().await;
+            tracing::info!("authority stopped");
         }
         Cmd::Node { role, key, listen, public_host, authority, threshold, family, loop_rate, downstream_rate,
-                    allow_private, upstream_proxy } => {
+                    allow_private, upstream_proxy, metrics } => {
+            if key.exists() {
+                ops::check_key_permissions(&key);
+            }
             let keys = NodeKeys::load_or_create(&key)?;
             let (h, p) = hostport(&listen)?;
             let nc = NodeConfig {
@@ -264,24 +437,25 @@ async fn run(cli: Cli) -> Result<(), NetError> {
             let n = Node::new(nc, keys)?;
             n.start().await?;
             println!("[mosaic] {role} node {} on {h}:{p}", hex::encode(n.node_id()));
-            forever().await;
-        }
-        Cmd::Client { authority, threshold, profile: pr, socks: sp, endpoint_file, browser_port, browser, lang } => {
-            let c = Client::start(auths(&authority)?, threshold, profile(&pr)).await?;
-            for f in endpoint_file {
-                let v: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(f)?).map_err(|_| NetError::Proto("endpoint file"))?;
-                c.add_endpoint(mosaic_core::directory::EndpointDescriptor::from_json(&v)?);
+            if let Some(m) = metrics {
+                ops::serve_metrics(&m, MetricsSource::Node(n.clone())).await?;
             }
-            client_stack(c, sp, browser, browser_port, &lang).await?;
-            forever().await;
+            shutdown_signal().await;
+            tracing::info!("node stopped");
         }
         Cmd::Serve { key, target, authority, threshold, profile: pr } => {
+            if key.exists() {
+                ops::check_key_permissions(&key);
+            }
             let keys = ServiceKeys::load_or_create(&key)?;
             let host = ServiceHost::start(keys, auths(&authority)?, threshold, profile(&pr), hostport(&target)?).await?;
             println!("[mosaic] service address: http://{}/  ->  {target}", host.address());
-            forever().await;
+            shutdown_signal().await;
         }
         Cmd::Endpoint { key, domain, listen, public_host, ports, backend, well_known_out } => {
+            if key.exists() {
+                ops::check_key_permissions(&key);
+            }
             let keys = EndpointKeys::load_or_create(&key)?;
             let mut port_map = HashMap::new();
             for b in &backend {
@@ -298,7 +472,7 @@ async fn run(cli: Cli) -> Result<(), NetError> {
             println!("[mosaic] endpoint {domain}: entry ports {:?}, backends {port_map:?}", ep.ports);
             println!("[mosaic] Publish this at https://{domain}/.well-known/mosaic.json and send the response header \
                       'Mosaic-Endpoint: /.well-known/mosaic.json'.");
-            forever().await;
+            shutdown_signal().await;
         }
         Cmd::Check { target, site, path, well_known } => {
             let (h, p) = hostport(&target)?;
@@ -321,51 +495,36 @@ async fn run(cli: Cli) -> Result<(), NetError> {
                 std::process::exit(1);
             }
         }
-        Cmd::Testnet { base_port, gateways, mixes, exits, allow_private, upstream_proxy, socks: sp, browser_port, browser, lang } => {
-            if std::env::var("MOSAIC_CONSENSUS_PERIOD").is_err() {
-                mosaic_net::set_consensus_period(2); // 로컬 테스트망은 몇 초 안에 수렴하도록 짧은 합의 주기
-            }
-            let tn = testnet::start(testnet::TestnetConfig {
-                base_port, gateways, mixes_per_layer: mixes, exits, allow_private,
-                upstream_proxy: upstream_proxy.as_deref().map(hostport).transpose()?, ..Default::default()
-            }).await?;
-            println!("[mosaic] testnet ready. Authorities:");
-            for a in &tn.authorities {
-                println!("    --authority {}:{}:{}", a.host, a.port, hex::encode(&a.pk));
-            }
-            let svc_target = demo_web("◇ Communication without an exit", "This page came from a .mosaic native service.").await?;
-            let svc = ServiceHost::start(ServiceKeys::generate(), tn.authorities.clone(), tn.threshold, profile("interactive"), svc_target).await?;
-            println!("[mosaic] demo .mosaic service: http://{}/", svc.address());
-            let ep_target = demo_web("◇ Multi-entry endpoint", "Your request reached this server through several exits.").await?;
-            let ep = EndpointHost::start(EndpointKeys::generate(), "demo-shop.example", "127.0.0.1", "127.0.0.1", &[0, 0, 0],
-                                         Some(ep_target), HashMap::new()).await?;
-            let c = Client::start(tn.authorities.clone(), tn.threshold, profile("interactive")).await?;
-            c.add_endpoint(ep.descriptor());
-            println!("[mosaic] demo multi-entry endpoint: http://{}/  (entry ports {:?})", ep.domain, ep.ports);
-            client_stack(c, sp, browser, browser_port, &lang).await?;
-            let _keep = (tn, svc, ep);
-            forever().await;
+        Cmd::Keygen { out } => {
+            let k = NodeKeys::load_or_create(&out)?;
+            println!("{}", json!({"node_id": hex::encode(k.node_id()), "file": out}));
         }
     }
     Ok(())
 }
 
 fn main() {
-    let cli = Cli::parse();
+    let args = match config::expand(std::env::args_os().collect()) {
+        Ok(a) => a,
+        Err(e) => {
+            eprintln!("mosaic: {e}");
+            std::process::exit(2);
+        }
+    };
+    let cli = Cli::parse_from(args);
     if let Some(v) = std::env::var("MOSAIC_EPOCH_LEN").ok().and_then(|v| v.parse().ok()) {
         mosaic_net::set_epoch_len(v);
     }
-    tracing_subscriber::fmt().with_max_level(if cli.verbose { tracing::Level::DEBUG } else { tracing::Level::INFO })
-        .with_writer(std::io::stderr).init();
+    ops::init_logging(cli.verbose, cli.quiet, cli.log_format == "json");
     let rt = match tokio::runtime::Builder::new_multi_thread().enable_all().build() {
         Ok(rt) => rt,
         Err(e) => {
-            eprintln!("runtime: {e}");
+            eprintln!("mosaic: runtime: {e}");
             std::process::exit(1);
         }
     };
     if let Err(e) = rt.block_on(run(cli)) {
-        eprintln!("[mosaic] error: {e}");
+        eprintln!("mosaic: error: {e}");
         std::process::exit(1);
     }
 }

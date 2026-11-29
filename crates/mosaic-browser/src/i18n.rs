@@ -9,6 +9,9 @@ const TABLES: &[(&str, &str)] = &[
     ("ko", include_str!("../i18n/ko.json")),
 ];
 
+/// 지원 언어 코드 (CLI 선택지용, TABLES와 같은 순서)
+pub const LANG_CODES: &[&str] = &["en", "ko"];
+
 /// 지원 언어 (첫 번째가 기본)
 pub static LANGS: LazyLock<Vec<&'static str>> = LazyLock::new(|| TABLES.iter().map(|(l, _)| *l).collect());
 
@@ -37,5 +40,6 @@ mod tests {
         assert_eq!(tr("en", "bar.go"), "Go");
         assert_eq!(tr("ko", "bar.go"), "이동");
         assert_eq!(tr("xx", "bar.go"), "Go");
+        assert_eq!(LANG_CODES, LANGS.as_slice());
     }
 }

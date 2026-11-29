@@ -298,6 +298,11 @@ impl Authority {
         }
     }
 
+    /// (등록된 노드 수, 게시된 서비스 수). 운영 지표용.
+    pub fn counts(&self) -> (usize, usize) {
+        self.state.lock().map(|st| (st.descs.len(), st.services.len())).unwrap_or((0, 0))
+    }
+
     /// 검증을 마친 기술자를 등록 시각 at으로 넣는다 (테스트와 상호운용 벡터용).
     pub fn add_descriptor(&self, d: Descriptor, at: u64) {
         if let Ok(mut st) = self.state.lock() {
