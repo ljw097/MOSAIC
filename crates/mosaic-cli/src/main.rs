@@ -237,6 +237,31 @@ struct UiArgs {
     no_open: bool,
     #[arg(long, default_value = "en", value_parser = LANG_CODES.to_vec())]
     lang: String,
+    /// Compatibility mode: launch Chromium/Chrome locked to MOSAIC (DNS, WebRTC and QUIC leaks blocked)
+    #[arg(long)]
+    chromium: bool,
+    /// Path to the Chromium/Chrome executable
+    #[arg(long)]
+    chromium_path: Option<PathBuf>,
+    /// Allow JavaScript in compatibility mode (weaker: exposes a Chromium fingerprint)
+    #[arg(long)]
+    allow_js: bool,
+}
+
+/// 브라우저를 연다: 호환 모드면 MOSAIC 전용 Chromium, 아니면 (요청 시) 시스템 기본 브라우저.
+fn open_ui(ui: &UiArgs, r: &Running, default_open: bool) -> (bool, Option<ops::Chromium>) {
+    let Some(url) = r.browser.as_deref() else { return (false, None) };
+    if ui.chromium {
+        return match ops::launch_chromium(ui.chromium_path.clone(), &r.socks, url, ui.allow_js) {
+            Ok(c) => (true, Some(c)),
+            Err(e) => {
+                eprintln!("mosaic: compatibility mode: {e}");
+                (false, None)
+            }
+        };
+    }
+    let want = if default_open { !ui.no_open } else { ui.open && !ui.no_open };
+    (want && ops::open_url(url), None)
 }
 
 struct Running {
@@ -371,7 +396,7 @@ async fn run(cli: Cli) -> Result<(), NetError> {
             let c = Client::start(tn.authorities.clone(), tn.threshold, profile("interactive")).await?;
             c.add_endpoint(ep.descriptor());
             let r = client_stack(c.clone(), &ui).await?;
-            let opened = !ui.no_open && r.browser.as_deref().is_some_and(ops::open_url);
+            let (opened, _chromium) = open_ui(&ui, &r, true);
             let auth_list = tn
                 .authorities
                 .iter()
@@ -398,7 +423,7 @@ async fn run(cli: Cli) -> Result<(), NetError> {
                 c.add_endpoint(mosaic_core::directory::EndpointDescriptor::from_json(&v)?);
             }
             let r = client_stack(c.clone(), &ui).await?;
-            let opened = ui.open && !ui.no_open && r.browser.as_deref().is_some_and(ops::open_url);
+            let (opened, _chromium) = open_ui(&ui, &r, false);
             client_banner("connected", &c, &r, opened, vec![]);
             shutdown_signal().await;
             ops::clear_state();

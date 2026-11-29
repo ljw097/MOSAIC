@@ -347,3 +347,107 @@ mod tests {
         assert!(read_state().is_none());
     }
 }
+
+// ---------------------------------------------------------------- Chromium 호환 모드
+/// 실제 Chromium을 MOSAIC SOCKS에 묶어 실행할 때의 플래그. 로컬 DNS, WebRTC, QUIC 누출을 막고 기본으로 JS를 끈다.
+/// 정화 모드(스크립트 없음)보다 지문 방어가 약하므로 호환이 필요할 때만 쓴다.
+pub fn chromium_flags(socks_port: u16, profile_dir: &Path, allow_js: bool) -> Vec<String> {
+    let mut f = vec![
+        format!("--proxy-server=socks5://127.0.0.1:{socks_port}"),
+        "--host-resolver-rules=MAP * ~NOTFOUND , EXCLUDE 127.0.0.1".into(), // 로컬 DNS 누출 차단
+        "--force-webrtc-ip-handling-policy=disable_non_proxied_udp".into(), // WebRTC IP 누출 차단
+        "--disable-quic".into(),
+        "--incognito".into(),
+        "--no-first-run".into(),
+        "--no-default-browser-check".into(),
+        "--disable-background-networking".into(),
+        "--disable-sync".into(),
+        "--disable-component-update".into(),
+        "--disable-domain-reliability".into(),
+        "--disable-breakpad".into(),
+        "--metrics-recording-only".into(),
+        "--disable-features=Translate,OptimizationHints,MediaRouter,InterestFeedContentSuggestions,\
+AutofillServerCommunication,CertificateTransparencyComponentUpdater,DnsOverHttps"
+            .into(),
+        "--lang=en-US".into(),
+        "--window-size=1400,900".into(),
+        format!("--user-data-dir={}", profile_dir.display()),
+    ];
+    if !allow_js {
+        f.push("--blink-settings=scriptEnabled=false".into());
+    }
+    f
+}
+
+pub fn find_chromium() -> Option<PathBuf> {
+    let names = ["chromium", "chromium-browser", "google-chrome", "google-chrome-stable", "chrome"];
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    for dir in std::env::split_paths(&path) {
+        for n in names {
+            for cand in [dir.join(n), dir.join(format!("{n}.exe"))] {
+                if cand.is_file() {
+                    return Some(cand);
+                }
+            }
+        }
+    }
+    [
+        "/Applications/Chromium.app/Contents/MacOS/Chromium",
+        "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+        r"C:\Program Files\Google\Chrome\Application\chrome.exe",
+        r"C:\Program Files (x86)\Google\Chrome\Application\chrome.exe",
+    ]
+    .iter()
+    .map(PathBuf::from)
+    .find(|p| p.is_file())
+}
+
+/// Chromium 프로세스와 임시 프로필. 놓으면(drop) Chromium을 닫고 프로필을 지운다.
+pub struct Chromium {
+    child: std::process::Child,
+    profile: PathBuf,
+}
+
+impl Drop for Chromium {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+        let _ = std::fs::remove_dir_all(&self.profile);
+    }
+}
+
+pub fn launch_chromium(exe: Option<PathBuf>, socks: &str, url: &str, allow_js: bool) -> Result<Chromium, String> {
+    let exe = exe.or_else(find_chromium).ok_or("Chromium or Chrome not found; pass --chromium-path")?;
+    let port: u16 = socks.rsplit_once(':').and_then(|(_, p)| p.parse().ok()).ok_or("bad SOCKS address")?;
+    let profile =
+        std::env::temp_dir().join(format!("mosaic-chromium-{}", hex::encode(mosaic_core::crypto::rand_bytes::<8>())));
+    std::fs::create_dir_all(&profile).map_err(|e| e.to_string())?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&profile, std::fs::Permissions::from_mode(0o700));
+    }
+    let child = std::process::Command::new(&exe)
+        .args(chromium_flags(port, &profile, allow_js))
+        .arg(url)
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .map_err(|e| format!("{}: {e}", exe.display()))?;
+    Ok(Chromium { child, profile })
+}
+
+#[cfg(test)]
+mod chromium_tests {
+    use super::*;
+
+    #[test]
+    fn flags_force_proxy_and_block_leaks() {
+        let f = chromium_flags(9050, Path::new("/tmp/p"), false);
+        assert!(f.contains(&"--proxy-server=socks5://127.0.0.1:9050".to_string()));
+        assert!(f.iter().any(|x| x.starts_with("--host-resolver-rules=MAP * ~NOTFOUND")));
+        assert!(f.iter().any(|x| x == "--disable-quic"));
+        assert!(f.iter().any(|x| x == "--blink-settings=scriptEnabled=false"));
+        assert!(!chromium_flags(9050, Path::new("/tmp/p"), true).iter().any(|x| x.contains("scriptEnabled")));
+    }
+}
