@@ -2,6 +2,14 @@
 
 All notable changes. The release workflow uses the section of the tagged version as the release notes.
 
+## 0.4.2 — 2026-11-30
+
+### Security
+- **Upgraded the dalek crates** for RUSTSEC-2026-0620 (scalar multiplication bug in the `curve25519-dalek` AVX-512
+  backend, fixed in 5.1.0): `curve25519-dalek` 4.1.3 → 5.1.0, `x25519-dalek` 2 → 3, `ed25519-dalek` 2 → 3. No API
+  or wire changes; the Rust↔Python byte-level interop tests and the mixed network pass unchanged. Minimum Rust
+  version stays 1.88.
+
 ## 0.4.1 — 2026-11-30
 
 Fixes from an external static review (threat model, round 9).
