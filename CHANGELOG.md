@@ -2,6 +2,21 @@
 
 All notable changes. The release workflow uses the section of the tagged version as the release notes.
 
+## 0.4.1 — 2026-11-30
+
+Fixes from an external static review (threat model, round 9).
+
+### Security
+- **Exit closed-session record is bounded.** Sessions that never opened (first cell not C_OPEN, or expired before
+  opening) leave no record; at most 100 000 records; when full, new sessions are refused rather than records
+  dropped. Before, cells with fresh session ids grew the record for an hour each.
+- **Reassembler completed-id limit is real.** `max_done` now caps completed plus in-progress messages; at the limit
+  new messages are refused and records are kept until they expire. The Python reference used to evict the oldest
+  ids at the limit, which re-allowed replays; it now does the same as Rust.
+
+### Added
+- CI job `cargo audit` (RustSec advisories), reported but not blocking yet.
+
 ## 0.4.0 — 2026-11-30
 
 Sybil resistance, and fixes from an external review (F-01, F-02).

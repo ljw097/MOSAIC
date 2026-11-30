@@ -212,6 +212,13 @@ class Reassembler:
         size = len(f.piece) + len(f.key_share)
         p = self.pending.get(f.msg_id)
         if p is None:
+            # 완료 기록은 재전송 방지에 쓰이므로 만료 전에는 지우지 않는다. 상한이 차면 새 메시지를 받지 않는다
+            # (fail-closed). 진행 중인 메시지도 끝나면 완료 기록이 되므로 함께 센다. Rust와 같다.
+            if len(self.done) + len(self.pending) >= self.max_done:
+                self.gc()
+                if len(self.done) + len(self.pending) >= self.max_done:
+                    self.stats["rejected"] += 1
+                    return None
             if self._full(size):
                 self.gc(force=True)
                 if self._full(size):           # 정리 뒤에도 꽉 찼다 → 거부 (상한을 넘겨 늘어나지 않는다)
@@ -247,10 +254,6 @@ class Reassembler:
                 continue
             self._drop(f.msg_id)
             self.done[f.msg_id] = time.time()
-            if len(self.done) > self.max_done:
-                self.gc()
-                while len(self.done) > self.max_done:
-                    self.done.pop(next(iter(self.done)))
             self.stats["messages"] += 1
             return msg
         return None

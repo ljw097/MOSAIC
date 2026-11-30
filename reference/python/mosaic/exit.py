@@ -26,7 +26,8 @@ SESSION_IDLE = 300
 MAX_UP_BUFFER = 512
 MAX_UP_BUFFER_UNOPENED = 64     # C_OPEN 전에 쌓아 둘 수 있는 셀 수
 UNOPENED_IDLE = 30
-MAX_SURB_SETS = 32              # 세션 하나가 쌓아 둘 수 있는 SURB 묶음 (Rust와 같다)
+MAX_SURB_SETS = 32
+MAX_CLOSED = 100_000            # 닫힌 세션 id 기록 상한 (Rust와 같다)              # 세션 하나가 쌓아 둘 수 있는 SURB 묶음 (Rust와 같다)
 
 
 class Session:
@@ -159,6 +160,11 @@ class ExitService:
         if s is None:
             if len(self.sessions) > 10_000:
                 return
+            if len(self.closed_ids) >= MAX_CLOSED:      # 기록이 가득 찼다: 재전송 방지를 버리지 않고 새 세션을 받지 않는다
+                now = time.time()
+                self.closed_ids = {k: t for k, t in self.closed_ids.items() if now - t < 3600}
+                if len(self.closed_ids) >= MAX_CLOSED:
+                    return
             s = self.sessions[cell.session] = Session(cell.session)
         s.last = time.time()
         cap = MAX_UP_BUFFER if s.opened else MAX_UP_BUFFER_UNOPENED
@@ -174,7 +180,7 @@ class ExitService:
         if not s.opened:
             # 세션의 첫 셀(seq 0)은 C_OPEN이어야 한다. 연결 없이 SURB만 쌓는 세션을 만들지 못하게 (외부 감사 7차)
             if c.type != K.C_OPEN:
-                self._teardown(s)
+                self._teardown(s, remember=False)    # 연결도 응답도 없었다: 기록을 남기지 않는다
                 return
             s.opened = True
         if c.type == K.C_SURBS:
@@ -317,7 +323,7 @@ class ExitService:
             s.surb_sets.pop(0)
         return len(s.surb_sets)
 
-    def _teardown(self, s: Session):
+    def _teardown(self, s: Session, remember: bool = True):
         if s.closed:
             return
         s.closed = True
@@ -327,7 +333,8 @@ class ExitService:
             except Exception:     # noqa: BLE001
                 pass
         self.sessions.pop(s.sid, None)
-        self.closed_ids[s.sid] = time.time()
+        if remember:
+            self.closed_ids[s.sid] = time.time()
 
     async def _gc_loop(self):
         while True:
@@ -339,4 +346,4 @@ class ExitService:
                 if now - s.last > (SESSION_IDLE if s.opened else UNOPENED_IDLE):
                     if s.reader_task:
                         s.reader_task.cancel()
-                    self._teardown(s)
+                    self._teardown(s, remember=s.opened)

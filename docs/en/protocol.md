@@ -252,7 +252,11 @@ Defaults in parentheses; `mosaic node --help` lists the flags.
 - **Exit sessions**: the first cell a session handles (seq 0) must be C_OPEN, or the session is torn down; before
   that, at most 64 out-of-order cells wait, and an unopened session is dropped after 30 s. A session keeps at most
   32 SURB sets. SURB sets, waiting cells and data received before the connection opens share one 256 MiB budget per
-  exit; beyond it they are dropped.
+  exit; beyond it they are dropped. Closed session ids are remembered for an hour (replay protection), at most
+  100 000; sessions that never opened are not recorded, and when the record is full new sessions are refused rather
+  than records dropped.
+- **Reassembler**: completed message ids are kept for 6 minutes (replay protection), at most 200 000 together with
+  messages in progress; at the limit new messages are refused, old records are never dropped early.
 - **Client receive buffer**: data the application hasn't read is limited to 4 MiB per stream and 64 MiB per client.
   At the limit the client stops supplying SURB sets, so the sender can't send more; reading resumes the supply.
 

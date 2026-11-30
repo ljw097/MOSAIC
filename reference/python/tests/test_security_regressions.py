@@ -277,3 +277,27 @@ def test_socks_handshake_timeout_and_cap(monkeypatch):
         assert first == b"", "a silent connection is closed after the handshake timeout"
         srv.server.close()
     asyncio.run(run())
+
+
+def test_reassembler_done_cap_is_fail_closed_and_unopened_sessions_unrecorded():
+    """외부 감사 9차: 완료 기록 상한은 진짜 상한이고(넘치면 새 메시지 거부, 옛 기록은 지우지 않는다), OPEN되지 않은
+    세션은 닫힌 id 기록을 남기지 않는다."""
+    import os
+    from mosaic import cells as K
+    from mosaic import split as P
+    from mosaic.exit import ExitService
+    r = P.Reassembler(max_done=10)
+    first = None
+    for i in range(10):
+        frags = P.split(bytes([i]) * 100, 1, 2)
+        first = first or frags[1]
+        assert r.add(frags[0]) is not None
+    assert r.add(P.split(b"one too many", 1, 1)[0]) is None and len(r.done) == 10
+    assert r.add(first) is None                      # 완료된 메시지의 재전송은 여전히 막힌다
+
+    async def run():
+        x = ExitService(allow_private=True)
+        for _ in range(200):
+            x.on_cell(K.Cell(K.C_DATA, os.urandom(16), 0, b"x"))
+        assert not x.sessions and not x.closed_ids
+    asyncio.run(run())

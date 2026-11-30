@@ -67,3 +67,15 @@ async fn surb_sets_are_capped_per_session() {
     assert!(n <= MAX_SURB_SETS, "{n} sets kept");
     assert!(x.budget.used() <= MAX_SURB_SETS * 4 * S::SURB_LEN + 64 * 1024, "{}", x.budget.used());
 }
+
+/// Review: sessions that never opened leave no closed-id record, so cells with fresh ids can't grow that table.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn unopened_sessions_leave_no_closed_record() {
+    let x = exit();
+    for _ in 0..500 {
+        x.on_cell(surb_cell(C::rand_bytes(), 0, 1));
+    }
+    sleep(Duration::from_millis(500)).await;
+    assert_eq!(x.session_count(), 0);
+    assert_eq!(x.closed_count(), 0, "nothing to protect against replay: nothing recorded");
+}

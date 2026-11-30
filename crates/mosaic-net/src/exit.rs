@@ -26,6 +26,8 @@ use crate::{current_epoch, NetError};
 type EndpointKey = (String, u16, Vec<u8>);
 
 pub const SESSION_IDLE: Duration = Duration::from_secs(300);
+/// 닫힌 세션 id를 기억하는 시간
+pub const CLOSED_TTL: Duration = Duration::from_secs(3600);
 pub const MAX_UP_BUFFER: usize = 512;
 /// C_OPEN을 아직 처리하지 않은 세션이 쌓아 둘 수 있는 셀 수 (순서가 바뀌어 OPEN보다 먼저 온 셀)
 pub const MAX_UP_BUFFER_UNOPENED: usize = 64;
@@ -67,6 +69,8 @@ fn set_bytes(set: &[Surb]) -> usize {
     set.len() * S::SURB_LEN
 }
 pub const MAX_SESSIONS: usize = 10_000;
+/// 닫힌 세션 id 기록(재전송 방지, 1시간)의 상한. 차면 새 세션을 받지 않는다 (기록을 버리지 않는다).
+pub const MAX_CLOSED: usize = 100_000;
 pub const BLOCKED_PORTS: [u16; 3] = [25, 465, 587];
 
 pub type PacketSink = mpsc::Sender<([u8; 16], Vec<u8>)>;
@@ -197,7 +201,7 @@ impl ExitService {
     fn gc(&self) {
         let now = Instant::now();
         if let Ok(mut c) = self.closed_ids.lock() {
-            c.retain(|_, t| now.duration_since(*t) < Duration::from_secs(3600));
+            c.retain(|_, t| now.duration_since(*t) < CLOSED_TTL);
         }
         if let Ok(mut r) = self.reasm.lock() {
             r.gc(false);
@@ -207,8 +211,9 @@ impl ExitService {
             if let Ok(st) = s.st.try_lock() {
                 let limit = if st.opened { SESSION_IDLE } else { UNOPENED_IDLE };
                 if st.last.elapsed() > limit {
+                    let opened = st.opened;
                     drop(st);
-                    self.teardown(&s.sid);
+                    self.teardown_as(&s.sid, opened);
                 }
             }
         }
@@ -242,8 +247,18 @@ impl ExitService {
         if cell.kind == K::C_DROP {
             return;
         }
-        if self.closed_ids.lock().map(|c| c.contains_key(&cell.session)).unwrap_or(true) {
-            return;
+        {
+            let Ok(mut c) = self.closed_ids.lock() else { return };
+            if c.contains_key(&cell.session) {
+                return;
+            }
+            if c.len() >= MAX_CLOSED && !self.sessions.lock().is_ok_and(|m| m.contains_key(&cell.session)) {
+                let now = Instant::now();
+                c.retain(|_, t| now.duration_since(*t) < CLOSED_TTL);
+                if c.len() >= MAX_CLOSED {
+                    return; // 기록이 가득 찼다: 재전송 방지를 포기하지 않고 새 세션을 받지 않는다
+                }
+            }
         }
         let sess = {
             let Ok(mut map) = self.sessions.lock() else { return };
@@ -314,7 +329,7 @@ impl ExitService {
             // 세션의 첫 셀(seq 0)은 C_OPEN이어야 한다. 연결 없이 SURB만 쌓는 세션을 만들지 못하게.
             if c.kind != K::C_OPEN {
                 drop(st);
-                self.teardown(&s.sid);
+                self.teardown_as(&s.sid, false);
                 return;
             }
             st.opened = true;
@@ -507,10 +522,23 @@ impl ExitService {
         }
     }
 
+    /// 닫힌 세션 id 수 (지표·테스트용)
+    pub fn closed_count(&self) -> usize {
+        self.closed_ids.lock().map(|c| c.len()).unwrap_or(0)
+    }
+
     fn teardown(&self, sid: &[u8; 16]) {
+        self.teardown_as(sid, true);
+    }
+
+    /// remember: 닫힌 id를 재전송 방지 기록에 남기는가. OPEN되지 않은 세션(첫 셀이 C_OPEN이 아니었거나 OPEN 없이
+    /// 만료된 것)은 남기지 않는다: 연결도 응답도 없었으니 막을 재전송이 없고, 남기면 아무 id로나 기록을 채울 수 있다.
+    fn teardown_as(&self, sid: &[u8; 16], remember: bool) {
         let s = self.sessions.lock().ok().and_then(|mut m| m.remove(sid));
-        if let Ok(mut c) = self.closed_ids.lock() {
-            c.insert(*sid, Instant::now());
+        if remember {
+            if let Ok(mut c) = self.closed_ids.lock() {
+                c.insert(*sid, Instant::now());
+            }
         }
         if let Some(s) = s {
             tokio::spawn(async move {
