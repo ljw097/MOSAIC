@@ -70,7 +70,7 @@ Connects to a network and runs the browser and a SOCKS5 proxy.
 | Option | Default | Meaning |
 |---|---|---|
 | `--authority` | required | Directory authority `host:port:pubkey` (repeat for each) |
-| `--threshold` | 1 | How many authorities must agree on a node (use the network's published value) |
+| `--threshold` | majority | How many authorities must agree on a node (default: a majority of the `--authority` list; use the network's published value) |
 | `--profile` | `interactive` | Security level: `interactive` (Fast), `balanced`, `paranoid` (Maximum) |
 | `--endpoint-file` | — | Trusted endpoint descriptor JSON to pre-register (repeat) |
 | + browser options | | See below |
@@ -136,10 +136,12 @@ Prints `authority spec: host:port:pubkey` on start.
 | `--key` | required | Node key file (created if missing) |
 | `--listen` | `0.0.0.0:7100` | Listen address |
 | `--public-host` | listen host | IP address others connect to. A host name is resolved once at start; descriptors carry only IP addresses |
-| `--authority`, `--threshold` | required, 1 | Authorities and agreement threshold |
+| `--authority`, `--threshold` | required, majority | Authorities and agreement threshold |
 | `--max-conns`, `--max-conns-per-ip` | 4096, 32 | Accepted links in total and per source address |
 | `--idle-timeout` | 120 | Seconds without a frame before a link is closed |
 | `--client-rate` | 200 | Gateway: FORWARD frames per second per client link (bursts of twice this) |
+| `--client-rate-per-ip` | 1600 | Gateway: the same, shared by all client links from one IPv4 address or IPv6 /64 |
+| `--unauthenticated-rate` | 20000 | Frames per second from all links that haven't proven a node identity, together |
 | `--mailbox-budget-mb` | 256 | Gateway: memory for queued mailbox messages |
 | `--family` | — | Operator family (same on all your nodes) |
 | `--loop-rate` | 1.0 | Node loop cover packets per second |
@@ -156,7 +158,7 @@ Publishes a local web server as a `.mosaic` service and prints its address.
 |---|---|---|
 | `--key` | required | Service key file — it **is** the address; back it up |
 | `--target` | required | Backend `host:port` (loopback) |
-| `--authority`, `--threshold` | required, 1 | |
+| `--authority`, `--threshold` | required, majority | |
 | `--profile` | `interactive` | Security level of the service's own client |
 
 ### `mosaic endpoint`
@@ -210,6 +212,6 @@ Generates a node key file and prints the node id.
 
 | Path | Contents |
 |---|---|
-| `<dir>/<role>.key` | Keys (0600). JSON with hex fields, except `authority.key` (hex Ed25519 seed) |
+| `<dir>/<role>.key` | Keys (0600). JSON with hex fields, except `authority.key` (hex Ed25519 seed). A key file that other users can read or write is refused at start |
 | `<dir>/<role>.toml` | Config written by `mosaic init` |
 | `$MOSAIC_STATE_DIR/client.json` | Running client's browser URL (with its access token) and SOCKS address (0600; removed on exit) |

@@ -61,8 +61,8 @@ impl NodeKeys {
 
     pub fn load_or_create(path: &Path) -> Result<Self, NetError> {
         if path.exists() {
-            let v: Value =
-                serde_json::from_str(&std::fs::read_to_string(path)?).map_err(|_| NetError::Proto("key file"))?;
+            let v: Value = serde_json::from_str(&crate::directory_net::read_private(path)?)
+                .map_err(|_| NetError::Proto("key file"))?;
             let g = |k: &str| {
                 v.get(k)
                     .and_then(Value::as_str)
@@ -92,6 +92,25 @@ impl NodeKeys {
         write_private(path, v.to_string().as_bytes())?;
         Ok(k)
     }
+}
+
+/// 비밀키 파일을 읽는다. 소유자 외에게 읽기·쓰기 권한이 있으면 거부한다 (Unix). 다른 계정이 노드·서비스 키를 읽을
+/// 수 있는 상태로 계속 쓰지 않는다.
+pub fn read_private(path: &Path) -> Result<String, NetError> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(path)?.permissions().mode();
+        if mode & 0o077 != 0 {
+            return Err(NetError::Other(format!(
+                "key file {} is accessible by other users (mode {:o}); fix it with: chmod 600 {}",
+                path.display(),
+                mode & 0o777,
+                path.display()
+            )));
+        }
+    }
+    Ok(std::fs::read_to_string(path)?)
 }
 
 /// 0600 권한으로 비밀키 파일을 쓴다.

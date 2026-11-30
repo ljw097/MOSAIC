@@ -16,7 +16,7 @@ use mosaic_browser::i18n::LANG_CODES;
 use mosaic_browser::server::BrowserServer;
 use mosaic_core::crypto as C;
 use mosaic_net::client::{profile, Client};
-use mosaic_net::directory_net::{write_private, AdmissionPolicy, Authority, AuthoritySpec, NodeKeys};
+use mosaic_net::directory_net::{read_private, write_private, AdmissionPolicy, Authority, AuthoritySpec, NodeKeys};
 use mosaic_net::endpoint::{EndpointHost, EndpointKeys};
 use mosaic_net::node::{Node, NodeConfig, NodeLimits};
 use mosaic_net::service::{ServiceHost, ServiceKeys};
@@ -84,9 +84,9 @@ enum Cmd {
         /// Directory authority, host:port:pubkey (repeat)
         #[arg(long, required = true)]
         authority: Vec<String>,
-        /// How many authorities must agree on a node
-        #[arg(long, default_value_t = 1)]
-        threshold: usize,
+        /// How many authorities must agree on a node (default: a majority of the --authority list)
+        #[arg(long)]
+        threshold: Option<usize>,
         /// Security level: interactive (Fast), balanced, paranoid (Maximum)
         #[arg(long, default_value = "interactive", value_parser = PROFILES)]
         profile: String,
@@ -174,9 +174,9 @@ enum Cmd {
         /// Directory authority, host:port:pubkey (repeat)
         #[arg(long, required = true)]
         authority: Vec<String>,
-        /// How many authorities must agree on a node
-        #[arg(long, default_value_t = 1)]
-        threshold: usize,
+        /// How many authorities must agree on a node (default: a majority of the --authority list)
+        #[arg(long)]
+        threshold: Option<usize>,
         /// Maximum accepted links at once
         #[arg(long, default_value_t = 4096)]
         max_conns: usize,
@@ -189,6 +189,12 @@ enum Cmd {
         /// Gateway: frames per second one client link may send (bursts of twice this)
         #[arg(long, default_value_t = 200.0)]
         client_rate: f64,
+        /// Gateway: the same, shared by all client links from one IPv4 address or IPv6 /64
+        #[arg(long, default_value_t = 1600.0)]
+        client_rate_per_ip: f64,
+        /// Frames per second from all links that haven't proven a node identity, together
+        #[arg(long, default_value_t = 20_000.0)]
+        unauthenticated_rate: f64,
         /// Gateway: memory for queued mailbox messages, in MiB
         #[arg(long, default_value_t = 256)]
         mailbox_budget_mb: usize,
@@ -222,9 +228,9 @@ enum Cmd {
         /// Directory authority, host:port:pubkey (repeat)
         #[arg(long, required = true)]
         authority: Vec<String>,
-        /// How many authorities must agree on a node
-        #[arg(long, default_value_t = 1)]
-        threshold: usize,
+        /// How many authorities must agree on a node (default: a majority of the --authority list)
+        #[arg(long)]
+        threshold: Option<usize>,
         /// Security level of the service's own client
         #[arg(long, default_value = "interactive", value_parser = PROFILES)]
         profile: String,
@@ -374,6 +380,24 @@ fn level_name(profile: &str) -> &'static str {
     }
 }
 
+/// 합의 임계값. 지정하지 않으면 권한 서버 목록의 과반수다. 여러 권한 서버를 두는 목적(한 서버가 악의적이어도
+/// 노드 목록을 바꾸지 못함)과 어긋나는 값이면 경고한다 (외부 감사 MOSAIC-03).
+fn threshold_for(given: Option<usize>, authorities: usize) -> Result<usize, NetError> {
+    let majority = authorities / 2 + 1;
+    let t = given.unwrap_or(majority);
+    if t == 0 || t > authorities {
+        return Err(NetError::Other(format!(
+            "--threshold must be between 1 and the number of authorities ({authorities})"
+        )));
+    }
+    if t < majority {
+        tracing::warn!(
+            "--threshold {t} with {authorities} authorities: fewer than a majority ({majority}) can decide the node list"
+        );
+    }
+    Ok(t)
+}
+
 /// 기술자에 실을 IP 주소. 이름이면 시작할 때 한 번 해석한다 (기술자는 IP 리터럴만 받는다).
 async fn public_ip(host: &str, port: u16) -> Result<String, NetError> {
     let ip = match host.parse::<std::net::IpAddr>() {
@@ -507,7 +531,7 @@ async fn run(cli: Cli) -> Result<(), NetError> {
         }
         Cmd::Client { authority, threshold, profile: pr, endpoint_file, ui } => {
             println!("Connecting to the MOSAIC network…");
-            let c = Client::start(auths(&authority)?, threshold, profile(&pr)).await?;
+            let c = Client::start(auths(&authority)?, threshold_for(threshold, authority.len())?, profile(&pr)).await?;
             for f in endpoint_file {
                 let v: serde_json::Value =
                     serde_json::from_str(&std::fs::read_to_string(f)?).map_err(|_| NetError::Proto("endpoint file"))?;
@@ -579,8 +603,7 @@ async fn run(cli: Cli) -> Result<(), NetError> {
             metrics,
         } => {
             let sk: [u8; 32] = if key.exists() {
-                ops::check_key_permissions(&key);
-                hex::decode(std::fs::read_to_string(&key)?.trim())
+                hex::decode(read_private(&key)?.trim())
                     .ok()
                     .and_then(|b| b.try_into().ok())
                     .ok_or(NetError::Proto("authority key file"))?
@@ -635,6 +658,8 @@ async fn run(cli: Cli) -> Result<(), NetError> {
             max_conns_per_ip,
             idle_timeout,
             client_rate,
+            client_rate_per_ip,
+            unauthenticated_rate,
             mailbox_budget_mb,
             family,
             loop_rate,
@@ -643,9 +668,6 @@ async fn run(cli: Cli) -> Result<(), NetError> {
             upstream_proxy,
             metrics,
         } => {
-            if key.exists() {
-                ops::check_key_permissions(&key);
-            }
             let keys = NodeKeys::load_or_create(&key)?;
             let (h, p) = hostport(&listen)?;
             let public_ip = public_ip(public_host.as_deref().unwrap_or(&h), p).await?;
@@ -655,7 +677,7 @@ async fn run(cli: Cli) -> Result<(), NetError> {
                 port: p,
                 public_host: public_ip,
                 authorities: auths(&authority)?,
-                threshold,
+                threshold: threshold_for(threshold, authority.len())?,
                 loop_rate,
                 downstream_rate,
                 family,
@@ -667,6 +689,8 @@ async fn run(cli: Cli) -> Result<(), NetError> {
                     max_conns_per_ip,
                     idle_timeout: Duration::from_secs(idle_timeout.max(10)),
                     client_frames_per_sec: client_rate,
+                    client_frames_per_ip: client_rate_per_ip,
+                    unauthenticated_frames_per_sec: unauthenticated_rate,
                     mailbox_bytes: mailbox_budget_mb << 20,
                     ..NodeLimits::default()
                 },
@@ -681,19 +705,19 @@ async fn run(cli: Cli) -> Result<(), NetError> {
             tracing::info!("node stopped");
         }
         Cmd::Serve { key, target, authority, threshold, profile: pr } => {
-            if key.exists() {
-                ops::check_key_permissions(&key);
-            }
             let keys = ServiceKeys::load_or_create(&key)?;
-            let host =
-                ServiceHost::start(keys, auths(&authority)?, threshold, profile(&pr), hostport(&target)?).await?;
+            let host = ServiceHost::start(
+                keys,
+                auths(&authority)?,
+                threshold_for(threshold, authority.len())?,
+                profile(&pr),
+                hostport(&target)?,
+            )
+            .await?;
             println!("[mosaic] service address: http://{}/  ->  {target}", host.address());
             shutdown_signal().await;
         }
         Cmd::Endpoint { key, domain, listen, public_host, ports, backend, well_known_out } => {
-            if key.exists() {
-                ops::check_key_permissions(&key);
-            }
             let keys = EndpointKeys::load_or_create(&key)?;
             let mut port_map = HashMap::new();
             for b in &backend {
@@ -772,5 +796,20 @@ fn main() {
     if let Err(e) = rt.block_on(run(cli)) {
         eprintln!("mosaic: error: {e}");
         std::process::exit(1);
+    }
+}
+
+#[cfg(test)]
+mod threshold_tests {
+    use super::threshold_for;
+
+    #[test]
+    fn default_threshold_is_a_majority() {
+        assert_eq!(threshold_for(None, 1).unwrap(), 1);
+        assert_eq!(threshold_for(None, 2).unwrap(), 2);
+        assert_eq!(threshold_for(None, 3).unwrap(), 2);
+        assert_eq!(threshold_for(None, 5).unwrap(), 3);
+        assert_eq!(threshold_for(Some(1), 3).unwrap(), 1, "explicit values are kept (with a warning)");
+        assert!(threshold_for(Some(4), 3).is_err() && threshold_for(Some(0), 3).is_err());
     }
 }

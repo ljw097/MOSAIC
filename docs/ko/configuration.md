@@ -68,7 +68,7 @@ profile = "balanced"
 | 옵션 | 기본값 | 뜻 |
 |---|---|---|
 | `--authority` | 필수 | 디렉터리 권한 서버 `host:port:pubkey` (각각 반복) |
-| `--threshold` | 1 | 노드를 받아들이려면 일치해야 하는 권한 서버 수 (망이 공개한 값을 쓸 것) |
+| `--threshold` | 과반수 | 노드를 받아들이려면 일치해야 하는 권한 서버 수 (기본: `--authority` 목록의 과반수. 망이 공개한 값을 쓸 것) |
 | `--profile` | `interactive` | 보안 수준: `interactive`(빠름), `balanced`(균형), `paranoid`(최고) |
 | `--endpoint-file` | — | 미리 등록할 신뢰 엔드포인트 기술자 JSON (반복) |
 | + 브라우저 옵션 | | 아래 참고 |
@@ -133,10 +133,12 @@ profile = "balanced"
 | `--key` | 필수 | 노드 키 파일 (없으면 만듦) |
 | `--listen` | `0.0.0.0:7100` | 대기 주소 |
 | `--public-host` | 대기 호스트 | 다른 쪽이 접속할 IP 주소. 호스트 이름은 시작할 때 한 번 해석한다. 기술자에는 IP 주소만 실린다 |
-| `--authority`, `--threshold` | 필수, 1 | 권한 서버와 일치 기준 |
+| `--authority`, `--threshold` | 필수, 과반수 | 권한 서버와 일치 기준 |
 | `--max-conns`, `--max-conns-per-ip` | 4096, 32 | 받는 링크 수 (전체, 출발 주소당) |
 | `--idle-timeout` | 120 | 프레임이 없으면 링크를 닫기까지의 초 |
 | `--client-rate` | 200 | 게이트웨이: 클라이언트 링크 하나의 초당 FORWARD 프레임 (순간 허용량은 두 배) |
+| `--client-rate-per-ip` | 1600 | 게이트웨이: 같은 값을 한 IPv4 주소 또는 IPv6 /64의 모든 클라이언트 링크에 합쳐서 |
+| `--unauthenticated-rate` | 20000 | 노드 신원을 증명하지 않은 모든 링크를 합친 초당 프레임 |
 | `--mailbox-budget-mb` | 256 | 게이트웨이: 우편함 메시지에 쓰는 메모리 |
 | `--family` | — | 운영자 패밀리 (내 모든 노드에 같은 값) |
 | `--loop-rate` | 1.0 | 노드 루프 커버, 초당 패킷 |
@@ -153,7 +155,7 @@ profile = "balanced"
 |---|---|---|
 | `--key` | 필수 | 서비스 키 파일. **그 자체가** 주소이니 백업할 것 |
 | `--target` | 필수 | 백엔드 `host:port` (루프백) |
-| `--authority`, `--threshold` | 필수, 1 | |
+| `--authority`, `--threshold` | 필수, 과반수 | |
 | `--profile` | `interactive` | 서비스 자체 클라이언트의 보안 수준 |
 
 ### `mosaic endpoint`
@@ -207,6 +209,6 @@ profile = "balanced"
 
 | 경로 | 내용 |
 |---|---|
-| `<dir>/<역할>.key` | 키 (0600). hex 필드의 JSON. `authority.key`만 hex Ed25519 시드 |
+| `<dir>/<역할>.key` | 키 (0600). hex 필드의 JSON. `authority.key`만 hex Ed25519 시드. 다른 사용자가 읽거나 쓸 수 있는 키 파일은 시작할 때 거부한다 |
 | `<dir>/<역할>.toml` | `mosaic init`이 만든 설정 |
 | `$MOSAIC_STATE_DIR/client.json` | 떠 있는 클라이언트의 브라우저 URL(접근 토큰 포함)과 SOCKS 주소 (0600, 종료 시 삭제) |

@@ -101,6 +101,8 @@ class EndpointKeys:
     def load_or_create(cls, path: str) -> "EndpointKeys":
         import os
         if os.path.exists(path):
+            from .directory import check_private
+            check_private(path)
             with open(path) as f:
                 d = json.load(f)
             return cls(**{k: bytes.fromhex(d[k]) for k in cls.__dataclass_fields__})

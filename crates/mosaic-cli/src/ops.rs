@@ -47,27 +47,6 @@ pub fn init_logging(verbose: bool, quiet: bool, json: bool) {
     }
 }
 
-/// 키 파일이 소유자 외에게 읽히면 경고한다 (생성은 항상 0600으로 한다).
-pub fn check_key_permissions(path: &Path) {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        if let Ok(m) = std::fs::metadata(path) {
-            let mode = m.permissions().mode();
-            if mode & 0o077 != 0 {
-                tracing::warn!(
-                    "key file {} is readable by other users (mode {:o}); run: chmod 600 {}",
-                    path.display(),
-                    mode & 0o777,
-                    path.display()
-                );
-            }
-        }
-    }
-    #[cfg(not(unix))]
-    let _ = path;
-}
-
 // ---------------------------------------------------------------- 지표 (Prometheus 텍스트 형식)
 pub enum MetricsSource {
     Node(Arc<Node>),

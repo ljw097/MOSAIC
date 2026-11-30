@@ -97,9 +97,24 @@ def cmd_keygen(args):
     print(json.dumps({"node_id": k.node_id.hex(), "file": args.out}))
 
 
+log = logging.getLogger("mosaic.cli")
+
+
+def _threshold(args) -> int:
+    """합의 임계값. 지정하지 않으면 권한 서버 목록의 과반수 (Rust와 같다)."""
+    n = len(args.authority)
+    t = args.threshold if args.threshold is not None else n // 2 + 1
+    if not 1 <= t <= n:
+        raise SystemExit(f"--threshold must be between 1 and the number of authorities ({n})")
+    if t < n // 2 + 1:
+        log.warning("--threshold %d with %d authorities: fewer than a majority can decide the node list", t, n)
+    return t
+
+
 def cmd_authority(args):
     async def main():
         if os.path.exists(args.key):
+            D.check_private(args.key)
             sk = bytes.fromhex(open(args.key).read().strip())
         else:
             sk, _ = C.ed_keygen()
@@ -133,7 +148,7 @@ def cmd_node(args):
             ipaddress.ip_address(public)
         except ValueError:      # 기술자에는 IP 리터럴만 실린다: 이름은 시작할 때 한 번 해석한다
             public = socket.getaddrinfo(public, p, type=socket.SOCK_STREAM)[0][4][0]
-        n = Node(keys, args.role, h, p, parse_authorities(args.authority), args.threshold,
+        n = Node(keys, args.role, h, p, parse_authorities(args.authority), _threshold(args),
                  loop_rate=args.loop_rate, downstream_rate=args.downstream_rate, exit_service=svc,
                  public_host=public, family=args.family)
         await n.start()
@@ -145,7 +160,7 @@ def cmd_node(args):
 
 def cmd_client(args):
     async def main():
-        client, _s, browser, proc = await _run_client_stack(args, parse_authorities(args.authority), args.threshold)
+        client, _s, browser, proc = await _run_client_stack(args, parse_authorities(args.authority), _threshold(args))
         await _forever()
         if proc:
             proc.terminate()
@@ -159,7 +174,7 @@ def cmd_serve(args):
 
     async def main():
         keys = ServiceKeys.load_or_create(args.key)
-        host = ServiceHost(keys, parse_authorities(args.authority), args.threshold, _hostport(args.target),
+        host = ServiceHost(keys, parse_authorities(args.authority), _threshold(args), _hostport(args.target),
                            args.profile)
         await host.start()
         print(f"[mosaic] 서비스 주소: http://{host.address}/  →  {args.target}", flush=True)
@@ -292,7 +307,8 @@ def main(argv=None):
 
     def add_auth(p):
         p.add_argument("--authority", action="append", required=True, help="host:port:pubkeyhex (여러 번)")
-        p.add_argument("--threshold", type=int, default=1)
+        p.add_argument("--threshold", type=int, default=None,
+                       help="노드 하나에 동의해야 하는 권한 서버 수 (기본: --authority 목록의 과반수)")
 
     def add_client(p):
         p.add_argument("--profile", choices=sorted(PROFILES), default="interactive")

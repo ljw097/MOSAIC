@@ -51,8 +51,8 @@ impl ServiceKeys {
 
     pub fn load_or_create(path: &Path) -> Result<Self, NetError> {
         if path.exists() {
-            let v: Value =
-                serde_json::from_str(&std::fs::read_to_string(path)?).map_err(|_| NetError::Proto("key file"))?;
+            let v: Value = serde_json::from_str(&crate::directory_net::read_private(path)?)
+                .map_err(|_| NetError::Proto("key file"))?;
             let g = |k: &str| {
                 v.get(k).and_then(Value::as_str).and_then(|s| hex::decode(s).ok()).ok_or(NetError::Proto("key field"))
             };

@@ -19,6 +19,7 @@ from .rand import rng
 import time
 from collections import deque
 
+from . import crypto as C
 from . import sphinx as S
 from . import wire as W
 from . import directory as D
@@ -90,6 +91,9 @@ class LinkPool:
                 return None
             try:
                 link = await W.connect(d.host, d.port, d.link_pk, d.mlkem_pk)
+                # 노드 신원 증명 (Rust 노드는 이것으로 노드 트래픽을 구분해 속도 제한을 면제한다)
+                k = self.node.keys
+                await link.send(W.F_AUTH, k.node_id + C.ed_sign(k.identity_sk, W.auth_message(link.binding)))
             except Exception as e:     # noqa: BLE001
                 log.warning("%s: connect to %s failed: %s", self.node.name, node_id.hex()[:8], e)
                 return None

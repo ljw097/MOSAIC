@@ -48,7 +48,7 @@ This starts, in one process, everything a real network has — 3 directory autho
 your browser opens the MOSAIC browser and the terminal shows:
 
 ```
-  MOSAIC 0.3.1 · demo network ready
+  MOSAIC 0.3.2 · demo network ready
   ────────────────────────────────────────────────────────────
   browser:     http://127.0.0.1:8118/3f9c…/   (opened)
   SOCKS5       socks5h://127.0.0.1:9050   (for other apps)

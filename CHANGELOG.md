@@ -2,6 +2,26 @@
 
 All notable changes. The release workflow uses the section of the tagged version as the release notes.
 
+## 0.3.2 — 2026-11-30
+
+Fixes from an external static review (threat model, round 6). **Operators:** key files that other users can read
+are now refused, and `--threshold` defaults to a majority of the authorities.
+
+### Security
+- **Node links authenticate (MOSAIC-01).** New frame `F_AUTH`: a node signs the handshake's channel binding with its
+  identity key on every link it opens; receivers verify it against the consensus. Rate-limit exemptions no longer
+  depend on the source IP. Untrusted traffic is limited per link, per source (IPv4 address or IPv6 /64, shared by
+  all its links), and node-wide (`--unauthenticated-rate`); gateway FORWARD frames also per source
+  (`--client-rate-per-ip`). Connection caps count IPv6 per /64. Older peers ignore `F_AUTH`.
+- **Mailboxes can't be pinned (MOSAIC-02).** One REGISTER per link, and mailboxes whose link has closed are always
+  collected after the TTL.
+- **Majority threshold by default (MOSAIC-03)** for `client`, `node` and `serve` (Rust and Python CLIs, `mosaic
+  init`); out-of-range values are refused, values below a majority warned about.
+- **Release workflow least privilege (MOSAIC-04).** Read-only by default, write access only in the publishing jobs,
+  no persisted checkout credentials; Dependabot for actions and crates.
+- **Insecure key files are refused (MOSAIC-05)** instead of warned about.
+- **Browser server limits (MOSAIC-06):** 256 concurrent connections and a 30 s deadline per request.
+
 ## 0.3.1 — 2026-11-30
 
 ### Security

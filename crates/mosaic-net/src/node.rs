@@ -40,8 +40,14 @@ pub struct NodeLimits {
     pub idle_timeout: Duration,
     /// 게이트웨이: 클라이언트 링크 하나가 초당 보낼 수 있는 F_FORWARD 프레임 수 (순간 허용량은 두 배)
     pub client_frames_per_sec: f64,
-    /// 합의에 없는 IP에서 온 링크 하나가 초당 보낼 수 있는 F_PACKET 수. 합의에 있는 노드는 제한하지 않는다.
+    /// 게이트웨이: 한 출발지(IPv4 주소, IPv6 /64)의 모든 클라이언트 링크를 합쳐 초당 F_FORWARD 프레임 수
+    pub client_frames_per_ip: f64,
+    /// 노드 신원을 증명하지 않은 링크 하나가 초당 보낼 수 있는 F_PACKET 수. 증명한 노드(F_AUTH)는 제한하지 않는다.
     pub untrusted_packets_per_sec: f64,
+    /// 같은 값을 한 출발지(IPv4 주소, IPv6 /64)의 모든 미인증 링크에 합쳐서 적용
+    pub untrusted_packets_per_ip: f64,
+    /// 노드 전체: 미인증 링크에서 받는 F_FORWARD + F_PACKET의 초당 합
+    pub unauthenticated_frames_per_sec: f64,
     /// 모든 우편함에 쌓인 바이트 합의 상한
     pub mailbox_bytes: usize,
     /// 우편함 메시지의 수명, 그리고 링크가 끊긴 우편함을 지우기까지의 시간
@@ -57,7 +63,10 @@ impl Default for NodeLimits {
             max_conns_per_ip: 32,
             idle_timeout: Duration::from_secs(120),
             client_frames_per_sec: 200.0,
+            client_frames_per_ip: 1600.0,
             untrusted_packets_per_sec: 50.0,
+            untrusted_packets_per_ip: 50.0,
+            unauthenticated_frames_per_sec: 20_000.0,
             mailbox_bytes: 256 << 20,
             mailbox_ttl: MAILBOX_TTL,
             max_inflight: 32_768,
@@ -154,6 +163,11 @@ impl Mailboxes {
                     freed += b.len();
                 }
             }
+            // 닫힌 링크는 없는 것으로 본다 (끊김을 늦게 알아챈 경우도 정리되게)
+            if mb.link.as_ref().is_some_and(|l| l.is_closed()) {
+                mb.link = None;
+                mb.idle_since.get_or_insert_with(Instant::now);
+            }
             let keep = mb.link.is_some() || mb.idle_since.is_none_or(|t| t.elapsed() < ttl);
             if !keep {
                 freed += mb.queue.iter().map(|(_, b)| b.len()).sum::<usize>();
@@ -178,6 +192,7 @@ struct ConnGuard {
 
 impl ConnTracker {
     fn acquire(self: &Arc<Self>, ip: IpAddr, l: &NodeLimits) -> Option<ConnGuard> {
+        let ip = source_key(ip);
         let mut m = self.per_ip.lock().ok()?;
         if self.total.load(Ordering::Relaxed) >= l.max_conns {
             return None;
@@ -206,6 +221,44 @@ impl Drop for ConnGuard {
     }
 }
 
+/// 출발지 묶음: IPv4는 주소, IPv6는 /64 (주소를 바꿔 가며 상한을 피하지 못하게). IPv4 매핑 IPv6는 IPv4로.
+pub fn source_key(ip: IpAddr) -> IpAddr {
+    match ip {
+        IpAddr::V4(_) => ip,
+        IpAddr::V6(v) => match v.to_ipv4_mapped() {
+            Some(v4) => IpAddr::V4(v4),
+            None => {
+                let s = v.segments();
+                IpAddr::V6(std::net::Ipv6Addr::new(s[0], s[1], s[2], s[3], 0, 0, 0, 0))
+            }
+        },
+    }
+}
+
+/// 출발지 묶음별로 공유하는 토큰 버킷
+struct RateTable {
+    rate: f64,
+    map: Mutex<HashMap<IpAddr, Bucket>>,
+}
+
+impl RateTable {
+    fn new(rate: f64) -> Self {
+        Self { rate, map: Mutex::new(HashMap::new()) }
+    }
+
+    fn take(&self, src: IpAddr) -> bool {
+        let Ok(mut m) = self.map.lock() else { return false };
+        m.entry(source_key(src)).or_insert_with(|| Bucket::new(self.rate)).take()
+    }
+
+    /// 가득 찬(한동안 쓰지 않은) 버킷을 지운다
+    fn gc(&self) {
+        if let Ok(mut m) = self.map.lock() {
+            m.retain(|_, b| b.at.elapsed() < Duration::from_secs(60));
+        }
+    }
+}
+
 /// 초당 rate개, 순간 2·rate개까지 허용하는 토큰 버킷
 struct Bucket {
     rate: f64,
@@ -228,6 +281,39 @@ impl Bucket {
         } else {
             false
         }
+    }
+}
+
+/// 수신 링크의 노드 인증 상태. F_AUTH의 서명을 합의에 있는 그 노드의 신원 키로 검증한다. 처음 받을 때 내 합의가
+/// 그 노드를 아직 모르면, 합의가 바뀔 때마다 다시 검증한다.
+#[derive(Default)]
+struct LinkAuth {
+    claim: Option<([u8; 16], Vec<u8>)>,
+    verified: bool,
+    checked_at: Option<u64>,
+}
+
+impl LinkAuth {
+    fn claim(&mut self, body: &[u8]) {
+        if self.claim.is_none() && body.len() >= W::AUTH_LEN {
+            let mut id = [0u8; 16];
+            id.copy_from_slice(&body[..16]);
+            self.claim = Some((id, body[16..W::AUTH_LEN].to_vec()));
+        }
+    }
+
+    fn trusted(&mut self, node: &Node, binding: &[u8; 32]) -> bool {
+        if self.verified {
+            return true;
+        }
+        let Some((id, sig)) = &self.claim else { return false };
+        let Some(c) = node.consensus() else { return false };
+        if self.checked_at == Some(c.valid_after) {
+            return false;
+        }
+        self.checked_at = Some(c.valid_after);
+        self.verified = c.nodes.get(id).is_some_and(|d| C::ed_verify(&d.identity_pk, sig, &W::auth_message(binding)));
+        self.verified
     }
 }
 
@@ -272,8 +358,9 @@ pub struct Node {
     mailboxes: Mutex<Mailboxes>,
     conns: Arc<ConnTracker>,
     inflight: Arc<AtomicUsize>,
-    /// 합의에 있는 노드들의 IP (F_PACKET 속도 제한 면제)
-    node_ips: RwLock<HashSet<IpAddr>>,
+    forward_per_ip: RateTable,
+    untrusted_per_ip: RateTable,
+    unauthenticated: Mutex<Bucket>,
     mailbox_notify: Notify,
     pub exit: Option<Arc<ExitService>>,
     pub stats: NodeStats,
@@ -300,6 +387,7 @@ impl Node {
                 None,
             )
         });
+        let lim = cfg.limits.clone();
         let node = Arc::new(Self {
             cfg,
             keys,
@@ -311,7 +399,9 @@ impl Node {
             mailboxes: Mutex::new(Mailboxes::default()),
             conns: Arc::default(),
             inflight: Arc::default(),
-            node_ips: RwLock::new(HashSet::new()),
+            forward_per_ip: RateTable::new(lim.client_frames_per_ip),
+            untrusted_per_ip: RateTable::new(lim.untrusted_packets_per_ip),
+            unauthenticated: Mutex::new(Bucket::new(lim.unauthenticated_frames_per_sec)),
             mailbox_notify: Notify::new(),
             exit,
             stats: NodeStats::default(),
@@ -424,9 +514,6 @@ impl Node {
     pub async fn refresh(&self) {
         match fetch_consensus(&self.cfg.authorities, self.cfg.threshold).await {
             Ok(c) => {
-                if let Ok(mut ips) = self.node_ips.write() {
-                    *ips = c.nodes.values().filter_map(Descriptor::host_ip).collect();
-                }
                 if let Ok(mut g) = self.consensus.write() {
                     *g = Some(Arc::new(c));
                 }
@@ -466,6 +553,8 @@ impl Node {
             if let Ok(mut mbs) = self.mailboxes.lock() {
                 mbs.gc(self.cfg.limits.mailbox_ttl);
             }
+            self.forward_per_ip.gc();
+            self.untrusted_per_ip.gc();
             // 보내는 쪽 링크가 조용해도 상대의 유휴 시간 제한에 닫히지 않게 (닫힌 링크에 쓴 패킷은 사라질 수 있다)
             if last_keepalive.elapsed() > self.cfg.limits.idle_timeout / 4 {
                 let links: Vec<Arc<LinkTx>> = self.pool.lock().await.values().cloned().collect();
@@ -497,19 +586,25 @@ impl Node {
         let lim = &self.cfg.limits;
         let mut forward_bucket = Bucket::new(lim.client_frames_per_sec);
         let mut packet_bucket = Bucket::new(lim.untrusted_packets_per_sec);
+        // 노드 신원 (F_AUTH). 출발지 IP로는 신뢰하지 않는다: 같은 IP를 쓰는 다른 접속자도 있을 수 있다.
+        let mut auth = LinkAuth::default();
         loop {
             let Ok(Ok((ftype, body))) = timeout(lim.idle_timeout, rx.recv()).await else { break };
             match ftype {
+                W::F_AUTH => auth.claim(&body),
                 W::F_PACKET => {
-                    let trusted = self.node_ips.read().is_ok_and(|ips| ips.contains(&peer));
-                    if !trusted && !packet_bucket.take() {
-                        self.stats.rate_limited.fetch_add(1, Ordering::Relaxed);
-                        continue;
+                    if !auth.trusted(&self, &tx.binding) {
+                        let ok =
+                            packet_bucket.take() && self.untrusted_per_ip.take(peer) && self.take_unauthenticated();
+                        if !ok {
+                            self.stats.rate_limited.fetch_add(1, Ordering::Relaxed);
+                            continue;
+                        }
                     }
                     self.on_packet(body[..S::PACKET_LEN.min(body.len())].to_vec());
                 }
                 W::F_FORWARD if self.cfg.role == "gateway" && mailbox.is_some() && body.len() >= 16 + S::PACKET_LEN => {
-                    if !forward_bucket.take() {
+                    if !(forward_bucket.take() && self.forward_per_ip.take(peer) && self.take_unauthenticated()) {
                         self.stats.rate_limited.fetch_add(1, Ordering::Relaxed);
                         continue;
                     }
@@ -528,7 +623,9 @@ impl Node {
                         me.forward(target, pkt).await;
                     });
                 }
-                W::F_REGISTER if self.cfg.role == "gateway" => {
+                // 링크 하나에 우편함 하나. 클라이언트는 게이트웨이 링크마다 한 번만 등록한다. 여러 번 받으면 앞서 등록한
+                // 우편함이 링크에 묶인 채 남아 GC되지 않았다 (외부 감사 MOSAIC-02).
+                W::F_REGISTER if self.cfg.role == "gateway" && mailbox.is_none() => {
                     let id = W::mailbox_id(&body[..32.min(body.len())]); // 비밀값 증명
                     let gen = {
                         let Ok(mut mbs) = self.mailboxes.lock() else { break };
@@ -558,6 +655,10 @@ impl Node {
                 }
             }
         }
+    }
+
+    fn take_unauthenticated(&self) -> bool {
+        self.unauthenticated.lock().is_ok_and(|mut b| b.take())
     }
 
     /// 지연 대기 칸 하나를 잡는다. 상한을 넘으면 None (패킷을 버린다).
@@ -814,6 +915,12 @@ impl Node {
         let x: [u8; 32] = d.link_pk.as_slice().try_into().ok()?;
         match link::connect(&d.host, d.port, &x, &d.mlkem_pk).await {
             Ok((tx, mut rx)) => {
+                // 노드 신원 증명: 상대가 이 링크의 패킷을 노드 트래픽으로 받게 (속도 제한 면제)
+                let mut auth = self.node_id().to_vec();
+                auth.extend_from_slice(&C::ed_sign(&self.keys.identity_sk, &W::auth_message(&tx.binding)));
+                if tx.send(W::F_AUTH, &auth).await.is_err() {
+                    return None;
+                }
                 // 송신 전용 링크지만, 상대가 닫으면 알 수 있게 읽기 태스크를 둔다
                 let tx2 = tx.clone();
                 tokio::spawn(async move {
@@ -837,8 +944,12 @@ impl Node {
             sleep(Duration::from_secs_f64(C::expovariate(rate))).await;
             let body = {
                 let Ok(mut mbs) = self.mailboxes.lock() else { return };
-                let Some(mb) = mbs.map.get(&id) else { return };
+                let Some(mb) = mbs.map.get_mut(&id) else { return };
                 if mb.generation != gen || link.is_closed() {
+                    if link.is_closed() && mb.link.as_ref().is_some_and(|l| Arc::ptr_eq(l, &link)) {
+                        mb.link = None;
+                        mb.idle_since = Some(Instant::now());
+                    }
                     return;
                 }
                 mbs.pop(&id, self.cfg.limits.mailbox_ttl).flatten()

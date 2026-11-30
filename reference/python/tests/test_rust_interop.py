@@ -206,6 +206,8 @@ def test_link_handshake_and_frames_cross(rs):
     e_r, confirm = msg2[:32], msg2[32:]
     k_ir, k_ri, k_c = W._derive(C.x25519(e_sk, nk.link_pk), ss2, C.x25519(e_sk, e_r), msg1 + e_r + nk.link_pk)
     assert C.ct_eq(confirm, C.mac(k_c, b"responder-confirm"))
+    # 채널 바인딩(F_AUTH 서명 대상)이 두 구현에서 같다
+    assert bytes.fromhex(rs("link_binding", id="r1")) == C.mac(k_c, b"MOSAIC link binding")
     ct1 = _py_frame(k_ir, 0, W.F_PACKET, b"hello rust")
     r = rs("frame_open", id="r1", ct=ct1.hex())
     assert r["type"] == W.F_PACKET and bytes.fromhex(r["body"]).startswith(b"hello rust")
@@ -219,6 +221,7 @@ def test_link_handshake_and_frames_cross(rs):
     er_sk, er_pk = C.x25519_keygen()
     k_ir, k_ri, k_c = W._derive(ss1, ss2, C.x25519(er_sk, e_i), msg1 + er_pk + nk.link_pk)
     assert rs("link_finish", id="i1", msg2=(er_pk + C.mac(k_c, b"responder-confirm")).hex()) is True
+    assert bytes.fromhex(rs("link_binding", id="i1")) == C.mac(k_c, b"MOSAIC link binding")
     ct = bytes.fromhex(rs("frame_seal", id="i1", type=W.F_REGISTER, body=hx(b"S" * 32)))
     assert C.AEAD(k_ir).open(0, ct)[:33] == bytes([W.F_REGISTER]) + b"S" * 32
     with pytest.raises(RuntimeError):            # 사칭 응답자 거부

@@ -26,10 +26,23 @@ pub const F_REGISTER: u8 = 3;
 pub const F_DUMMY: u8 = 4;
 pub const F_FORWARD: u8 = 5;
 pub const F_ENDPOINT_FRAG: u8 = 6;
+/// 노드 → 노드: 링크를 연 쪽이 자기 노드 신원을 증명한다. 본문 = node_id(16) ‖ Ed25519 서명(64),
+/// 서명 대상 = "MOSAIC link auth v1" ‖ 링크 바인딩. 바인딩은 핸드셰이크마다 다르므로 재사용할 수 없다.
+pub const F_AUTH: u8 = 7;
+pub const AUTH_LEN: usize = 16 + 64;
 
 pub struct LinkKeys {
     pub send: Zeroizing<[u8; 32]>,
     pub recv: Zeroizing<[u8; 32]>,
+    /// 채널 바인딩: 양쪽이 같은 값을 갖고, 핸드셰이크마다 다르다 (`MAC(k_c, "MOSAIC link binding")`).
+    pub binding: [u8; 32],
+}
+
+/// F_AUTH에서 서명하는 메시지
+pub fn auth_message(binding: &[u8; 32]) -> Vec<u8> {
+    let mut m = b"MOSAIC link auth v1".to_vec();
+    m.extend_from_slice(binding);
+    m
 }
 
 fn derive(ss1: &[u8], ss2: &[u8], ss3: &[u8], transcript: &[u8]) -> DerivedKeys {
@@ -81,7 +94,8 @@ impl Initiator {
         if !C::ct_eq(&msg2[32..], &C::mac(&*k_c, b"responder-confirm")) {
             return Err(Error::Crypto("responder authentication failed"));
         }
-        Ok(LinkKeys { send: k_ir, recv: k_ri })
+        let binding = C::mac(&*k_c, b"MOSAIC link binding");
+        Ok(LinkKeys { send: k_ir, recv: k_ri, binding })
     }
 }
 
@@ -101,7 +115,8 @@ pub fn respond(msg1: &[u8], static_x25519_sk: &[u8; 32], kem: &DecapKey) -> Resu
     let (k_ir, k_ri, k_c) = derive(&*ss1, &*ss2, &*ss3, &transcript);
     let mut msg2 = er_pk.to_vec();
     msg2.extend_from_slice(&C::mac(&*k_c, b"responder-confirm"));
-    Ok((msg2, LinkKeys { send: k_ri, recv: k_ir }))
+    let binding = C::mac(&*k_c, b"MOSAIC link binding");
+    Ok((msg2, LinkKeys { send: k_ri, recv: k_ir, binding }))
 }
 
 /// 고정 길이 프레임의 암·복호 (방향별 카운터 nonce).
@@ -114,6 +129,10 @@ pub struct FrameCodec {
 impl FrameCodec {
     pub fn new(keys: LinkKeys) -> Self {
         Self { keys, ntx: 0, nrx: 0 }
+    }
+
+    pub fn binding(&self) -> [u8; 32] {
+        self.keys.binding
     }
 
     pub fn seal(&mut self, ftype: u8, body: &[u8]) -> Result<Vec<u8>, Error> {

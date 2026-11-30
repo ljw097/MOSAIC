@@ -136,7 +136,8 @@ docker run -d --name mosaic-node --restart unless-stopped -p 7100:7100 \
 | `serve.key` | **Is** the `.mosaic` address | Impersonation of the service in future sessions | **The address is lost** — back it up |
 | `endpoint.key` | Endpoint identity, E2E and link keys | Impersonation (still bound to your domain's TLS) | Generate a new one and republish `.well-known` |
 
-- Keys are created 0600; MOSAIC warns at start if a key file is readable by others.
+- Keys are created 0600. MOSAIC refuses to start with a key file that other users can read or write; fix it with
+  `chmod 600 <file>` (for Kubernetes secrets, set `defaultMode: 0400`).
 - Per-epoch Sphinx keys are generated in memory every hour and erased after one epoch; they're never written to disk.
 - Back up `serve.key` and `authority.key` to encrypted storage. Node keys are cheap to replace.
 
