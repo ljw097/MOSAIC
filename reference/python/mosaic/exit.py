@@ -20,6 +20,7 @@ import time
 from . import cells as K
 from . import sphinx as S
 from . import split as P
+from .directory import is_global
 
 log = logging.getLogger("mosaic.exit")
 SESSION_IDLE = 300
@@ -49,6 +50,12 @@ class Session:
         self.opened = False             # 첫 셀(C_OPEN)을 처리했는가
 
 
+MAX_ENDPOINT_INFLIGHT = 256     # 동시에 처리하는 엔드포인트 조각 (Rust와 같다)
+MAX_ENDPOINT_LINKS = 1024       # 열어 두는 엔드포인트 링크 수
+ENDPOINT_REPLY_RATE = 1600.0    # 엔드포인트 링크 하나가 믹스넷에 넣는 응답 패킷의 초당 수
+ENDPOINT_REPLY_RATE_TOTAL = 20_000.0   # 모든 엔드포인트 링크 합계
+
+
 def valid_host(host: str) -> bool:
     """DNS 이름 또는 IP 리터럴만 (CONNECT 줄에 헤더를 끼워 넣지 못하게)."""
     if not host or len(host) > 253:
@@ -74,7 +81,10 @@ class ExitService:
         self.wrap = None            # 응답 셀 래퍼 (네이티브 서비스의 E2E 암호화)
         self.endpoint_links: dict[tuple, object] = {}
         self.endpoint_locks: dict[tuple, asyncio.Lock] = {}
-        self.endpoint_stats = {"fragments_relayed": 0, "replies_relayed": 0}
+        self.endpoint_stats = {"fragments_relayed": 0, "replies_relayed": 0, "fragments_dropped": 0}
+        self.endpoint_inflight = 0
+        self.endpoint_used: dict[tuple, float] = {}
+        self._reply_total = [ENDPOINT_REPLY_RATE_TOTAL, time.monotonic()]   # 모든 엔드포인트 링크 합계 (토큰, 시각)
         self.reply_overhead = 0
 
     def policy(self) -> dict:
@@ -112,12 +122,52 @@ class ExitService:
         except S.SphinxError:
             return
         e = parse_entry(body)
-        if e is not None:
-            asyncio.create_task(self._to_endpoint(*e))
+        if e is None:
+            return
+        # 처리 중인 조각 수에 상한 (Rust MAX_ENDPOINT_INFLIGHT): 닿지 않는 목적지로 태스크를 쌓지 못하게
+        if self.endpoint_inflight >= MAX_ENDPOINT_INFLIGHT:
+            self.endpoint_stats["fragments_dropped"] += 1
+            return
+        self.endpoint_inflight += 1
+        task = asyncio.create_task(self._to_endpoint(*e))
+        task.add_done_callback(lambda _t: self._endpoint_done())
+
+    def _endpoint_done(self):
+        self.endpoint_inflight -= 1
+
+    def _endpoint_room(self, key) -> bool:
+        """링크 표에 자리가 있는가. 가득 차면 쓰지 않는 자리(잠기지 않았고 링크가 없거나 닫힘)부터 지우고, 그래도
+        가득하면 가장 오래 쓰지 않은 열린 링크를 끊는다 (Rust와 같다)."""
+        now = time.monotonic()
+        if key in self.endpoint_locks or len(self.endpoint_locks) < MAX_ENDPOINT_LINKS:
+            self.endpoint_used[key] = now
+            return True
+        idle = [k for k, lk in self.endpoint_locks.items() if not lk.locked()]
+        for k in idle:
+            link = self.endpoint_links.get(k)
+            if link is None or link.closed:
+                self._drop_endpoint(k)
+        if len(self.endpoint_locks) >= MAX_ENDPOINT_LINKS:
+            idle = [k for k in idle if k in self.endpoint_locks]
+            if not idle:
+                return False
+            self._drop_endpoint(min(idle, key=lambda k: self.endpoint_used.get(k, 0.0)))
+        self.endpoint_used[key] = now
+        return True
+
+    def _drop_endpoint(self, k):
+        self.endpoint_locks.pop(k, None)
+        self.endpoint_used.pop(k, None)
+        link = self.endpoint_links.pop(k, None)
+        if link is not None and not link.closed:
+            link.close()
 
     async def _to_endpoint(self, host: str, port: int, fp: bytes, frag: bytes):
         from . import wire as W
         key = (host, port, fp)
+        if not self._endpoint_room(key):
+            self.endpoint_stats["fragments_dropped"] += 1
+            return
         link = self.endpoint_links.get(key)
         if link is None or link.closed:
             async with self.endpoint_locks.setdefault(key, asyncio.Lock()):
@@ -127,7 +177,7 @@ class ExitService:
                         r, w = await self._connect(host, port)      # 출구 정책·상위 프록시 그대로 적용
                         link = await W.connect_pinned(r, w, fp)
                     except Exception as e:      # noqa: BLE001
-                        log.info("endpoint %s:%d unreachable: %s", host, port, e)
+                        log.debug("an endpoint entry port was unreachable: %s", e)   # 목적지는 기록하지 않는다
                         return
                     self.endpoint_links[key] = link
                     asyncio.create_task(self._endpoint_reader(link))
@@ -140,10 +190,22 @@ class ExitService:
     async def _endpoint_reader(self, link):
         """엔드포인트가 이 링크로 돌려보내는 응답 SURB 패킷을 믹스넷에 넣는다."""
         from . import wire as W
+        rate = ENDPOINT_REPLY_RATE      # 엔드포인트가 믹스넷에 넣는 응답에도 속도 제한 (토큰 버킷)
+        tokens, at = rate, time.monotonic()
         try:
             while True:
                 ftype, body = await link.recv()
                 if ftype == W.F_FORWARD:
+                    now = time.monotonic()
+                    tokens, at = min(rate, tokens + (now - at) * rate), now
+                    if tokens < 1:
+                        continue
+                    tot = self._reply_total
+                    tot[0], tot[1] = min(ENDPOINT_REPLY_RATE_TOTAL, tot[0] + (now - tot[1]) * ENDPOINT_REPLY_RATE_TOTAL), now
+                    if tot[0] < 1:
+                        continue
+                    tokens -= 1
+                    tot[0] -= 1
                     self.endpoint_stats["replies_relayed"] += 1
                     await self.node.send_packet(body[:16], body[16:16 + S.PACKET_LEN])
         except Exception:      # noqa: BLE001
@@ -214,7 +276,7 @@ class ExitService:
             return False
         if self.allow_private:
             return True
-        return ipaddress.ip_address(addr).is_global
+        return is_global(addr)
 
     async def _open(self, s: Session, data: bytes):
         try:

@@ -925,7 +925,14 @@ impl BrowserServer {
             secure_hosts: &[],
         };
         let r = match self.fetcher.fetch(rq, false).await {
-            Ok(r) if r.status == 200 && r.url.scheme() == "https" => r,
+            // 리디렉션으로 다른 호스트에서 받은 기술자는 쓰지 않는다 (그 도메인의 인증서가 보증하는 것이 아니다)
+            Ok(r)
+                if r.status == 200
+                    && r.url.scheme() == "https"
+                    && r.url.host_str().map(str::to_lowercase).as_deref() == Some(host.as_str()) =>
+            {
+                r
+            }
             _ => return,
         };
         let Ok(v) = serde_json::from_slice::<serde_json::Value>(&r.body) else { return };

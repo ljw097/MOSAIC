@@ -130,12 +130,14 @@ class BrowserServer:
         try:
             r = _fetch(self.socks, f"https://{sp.netloc}{WELL_KNOWN}", "site:" + site_of(sp.hostname), None, "",
                        extra={"Accept": "application/json"})
-            if r.status == 200 and urlsplit(r.url).scheme == "https":
+            final = urlsplit(r.url)
+            # 리디렉션으로 다른 호스트에서 받은 기술자는 쓰지 않는다 (그 도메인의 인증서가 보증하는 것이 아니다)
+            if r.status == 200 and final.scheme == "https" and final.hostname == sp.hostname:
                 d = parse_well_known(sp.hostname, r.body)
                 self.loop.call_soon_threadsafe(self.client.add_endpoint, d)
-                log.info("endpoint discovered for %s: %d entry ports", sp.hostname, len(d.ports))
+                log.debug("endpoint discovered for %s: %d entry ports", sp.hostname, len(d.ports))
         except Exception as e:      # noqa: BLE001
-            log.info("endpoint discovery for %s failed: %s", sp.hostname, e)
+            log.debug("endpoint discovery for %s failed: %s", sp.hostname, e)   # 목적지는 디버그 로그에만
 
     def new_route(self, host: str):
         """이 사이트만 새 출구·새 연결. 쿠키와 다른 사이트는 그대로."""

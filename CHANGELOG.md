@@ -2,6 +2,33 @@
 
 All notable changes. The release workflow uses the section of the tagged version as the release notes.
 
+## 0.4.6 — 2026-11-30
+
+Fixes from an internal review in two passes (threat model, round 13).
+
+### Security
+- **Browser crash on a huge chunk size (BR-03, High).** A site could answer with a chunked body whose second chunk
+  size was near `usize::MAX`; adding it to the body length overflowed, and since release builds keep overflow checks
+  and abort on panic, the whole process (browser and mixnet client) stopped. The size is now compared before adding.
+- **Exit endpoint relay no longer stalls (EXIT-01, Medium).** The exit connected to a multi-entry endpoint while
+  holding one lock over all endpoint links, so one destination that never answered held up fragments for every
+  endpoint, and each fragment spawned a task without limit. Now each destination has its own slot, at most 256
+  fragments are in flight (the rest are dropped; the split path tolerates n−k losses), and at most 1024 endpoint
+  links are kept. When the table is full, unused slots go first, then the least recently used open link is closed,
+  so open links can't lock other endpoints out. Rust and Python.
+- **Endpoint replies are rate limited (EXIT-02, Medium).** Packets an endpoint sends back over its link entered the
+  mixnet without limit: 1600 packets/s per link and 20 000/s over all endpoint links. Rust and Python.
+- **Exit policy on IPv6 forms of private IPv4 (EXIT-03, Medium).** NAT64 (`64:ff9b::/96`) and 6to4 (`2002::/16`)
+  addresses are judged by the IPv4 address they embed, so `64:ff9b::a9fe:a9fe` no longer reaches 169.254.169.254
+  through a NAT64 gateway. IPv4-compatible addresses, local-use NAT64, Teredo, site-local, multicast (IPv4 and IPv6)
+  and 192.88.99.0/24 are no longer public either. Same rule for descriptor hosts. Rust and Python (which used
+  `ipaddress.is_global` and now shares the Rust rule).
+- **Endpoint descriptor only from its own host (BR-04, Low).** `/.well-known/mosaic.json` reached through a
+  redirect to another host is ignored. Rust and Python.
+- **`sha2` 0.11.2 → 0.11.3:** 0.11.2 was yanked from crates.io, which failed the blocking `cargo audit` gate.
+- **Destinations out of info logs (LOG-01, Low).** The Python exit logged unreachable endpoint addresses and the
+  Python browser logged endpoint discovery at info level; both are debug now, as in Rust.
+
 ## 0.4.5 — 2026-11-30
 
 Fixes from an external static review (threat model, round 12).

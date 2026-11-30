@@ -532,7 +532,8 @@ async fn exchange(c: &mut Conn, req: &[u8], head_only: bool) -> Result<RawResp, 
                     while !c.read_line().await?.is_empty() {} // 트레일러
                     break;
                 }
-                if body.len() + sz > MAX_BODY {
+                // 덧셈 전에 비교한다: 릴리스도 overflow-checks라서 `body.len() + sz`가 넘치면 패닉 → 프로세스 중단
+                if sz > MAX_BODY - body.len() {
                     return err("response too large");
                 }
                 body.extend(c.read_exact_n(sz).await?);
@@ -837,6 +838,23 @@ mod limit_tests {
     fn conn() -> Conn {
         let (a, _b) = tokio::io::duplex(64);
         Conn { io: Box::pin(a), buf: vec![] }
+    }
+
+    /// BR-03: a chunk size near usize::MAX after a first chunk is refused, not added (overflow → panic → abort).
+    #[tokio::test]
+    async fn huge_chunk_size_is_an_error_not_a_panic() {
+        let (a, mut b) = tokio::io::duplex(1 << 16);
+        let mut c = Conn { io: Box::pin(a), buf: vec![] };
+        tokio::spawn(async move {
+            let mut req = [0u8; 64];
+            let _ = b.read(&mut req).await;
+            let _ = b
+                .write_all(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n1\r\nA\r\nffffffffffffffff\r\n")
+                .await;
+            tokio::time::sleep(Duration::from_secs(1)).await;
+        });
+        let e = exchange(&mut c, b"GET / HTTP/1.1\r\n\r\n", false).await.err().unwrap();
+        assert_eq!(e.0, "response too large");
     }
 
     /// BR-01: idle connections are capped in total (and so are pool keys), not only per key.

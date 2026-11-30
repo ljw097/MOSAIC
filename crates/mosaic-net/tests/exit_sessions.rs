@@ -79,3 +79,60 @@ async fn unopened_sessions_leave_no_closed_record() {
     assert_eq!(x.session_count(), 0);
     assert_eq!(x.closed_count(), 0, "nothing to protect against replay: nothing recorded");
 }
+
+/// Endpoint fragment for `127.0.0.1:port` with link fingerprint `fp`, as the exit receives it.
+fn endpoint_payload(port: u16, fp: [u8; 32]) -> Vec<u8> {
+    let frag = mosaic_core::split::split(b"hello", 1, 1, 512).unwrap().remove(0);
+    let mut v = vec![0u8; S::INTEGRITY_LEN];
+    v.extend(mosaic_net::exit::entry_header("127.0.0.1", port, &fp));
+    v.extend(frag.pack());
+    v
+}
+
+/// A listener that accepts connections and never answers (a link handshake there waits until it times out).
+async fn black_hole() -> (u16, std::sync::Arc<std::sync::atomic::AtomicUsize>) {
+    let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = l.local_addr().unwrap().port();
+    let accepted = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let a = accepted.clone();
+    tokio::spawn(async move {
+        let mut keep = vec![];
+        while let Ok((s, _)) = l.accept().await {
+            a.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            keep.push(s);
+        }
+    });
+    (port, accepted)
+}
+
+/// Round 13: an endpoint that never completes the handshake doesn't hold up fragments for other endpoints (the
+/// exit used to connect while holding one lock over all endpoint links).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn slow_endpoint_does_not_block_others() {
+    let x = exit();
+    let (slow, _) = black_hole().await;
+    let (other, accepted) = black_hole().await;
+    x.on_endpoint_payload(&endpoint_payload(slow, [1; 32]));
+    sleep(Duration::from_millis(100)).await;
+    x.on_endpoint_payload(&endpoint_payload(other, [2; 32]));
+    sleep(Duration::from_millis(500)).await;
+    assert_eq!(accepted.load(std::sync::atomic::Ordering::Relaxed), 1, "the second endpoint was dialled at once");
+}
+
+/// Round 13: fragments in flight to endpoints are capped; past the cap they are dropped, not queued as tasks.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn endpoint_fragments_in_flight_are_capped() {
+    use mosaic_net::exit::MAX_ENDPOINT_INFLIGHT;
+    let x = exit();
+    let (port, accepted) = black_hole().await;
+    for i in 0..(MAX_ENDPOINT_INFLIGHT + 200) {
+        let mut fp = [0u8; 32];
+        fp[..8].copy_from_slice(&(i as u64).to_be_bytes());
+        x.on_endpoint_payload(&endpoint_payload(port, fp));
+    }
+    sleep(Duration::from_millis(500)).await;
+    let dropped = x.endpoint_dropped.load(std::sync::atomic::Ordering::Relaxed);
+    assert!(dropped >= 200, "{dropped} dropped");
+    assert!(x.endpoint_link_count() <= MAX_ENDPOINT_INFLIGHT, "{} link slots", x.endpoint_link_count());
+    assert!(accepted.load(std::sync::atomic::Ordering::Relaxed) <= MAX_ENDPOINT_INFLIGHT);
+}

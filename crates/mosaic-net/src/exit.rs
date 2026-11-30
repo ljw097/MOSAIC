@@ -24,6 +24,23 @@ use crate::{current_epoch, NetError};
 
 /// (호스트, 포트, 링크 지문)
 type EndpointKey = (String, u16, Vec<u8>);
+/// 엔드포인트 하나로 가는 링크 자리. 연결은 이 자리의 잠금 안에서만 맺으므로, 느린 목적지가 다른 목적지를 막지 않는다.
+type EndpointSlot = Arc<tokio::sync::Mutex<Option<EndpointLink>>>;
+
+/// 엔드포인트로 열린 링크와 그 응답을 읽는 태스크 (자리를 비울 때 함께 끊는다)
+struct EndpointLink {
+    tx: Arc<LinkTx>,
+    reader: tokio::task::AbortHandle,
+}
+
+/// 동시에 처리하는 엔드포인트 조각 수 (연결 대기 포함). 넘치면 조각을 버린다 (분할 경로가 n−k개까지 견딘다).
+pub const MAX_ENDPOINT_INFLIGHT: usize = 256;
+/// 출구가 열어 두는 엔드포인트 링크(목적지·포트·지문) 수
+pub const MAX_ENDPOINT_LINKS: usize = 1024;
+/// 엔드포인트 링크 하나가 믹스넷에 넣을 수 있는 응답 패킷의 초당 수 (클라이언트 IP당 한도와 같다)
+pub const ENDPOINT_REPLY_RATE: f64 = 1600.0;
+/// 모든 엔드포인트 링크를 합친 응답 패킷의 초당 수 (미인증 링크 전체 한도와 같다)
+pub const ENDPOINT_REPLY_RATE_TOTAL: f64 = 20_000.0;
 
 pub const SESSION_IDLE: Duration = Duration::from_secs(300);
 /// 닫힌 세션 id를 기억하는 시간
@@ -149,10 +166,15 @@ pub struct ExitService {
     sessions: Mutex<HashMap<[u8; 16], Arc<Session>>>,
     closed_ids: Mutex<HashMap<[u8; 16], Instant>>,
     reasm: Mutex<Reassembler>,
-    endpoint_links: tokio::sync::Mutex<HashMap<EndpointKey, Arc<LinkTx>>>,
+    /// 목적지별 링크 자리와 마지막으로 쓴 때
+    endpoint_links: Mutex<HashMap<EndpointKey, (EndpointSlot, Instant)>>,
+    endpoint_replies: Arc<Mutex<ReplyBucket>>,
+    endpoint_inflight: Arc<tokio::sync::Semaphore>,
     pub budget: Arc<Budget>,
     pub fragments_seen: std::sync::atomic::AtomicU64,
     pub endpoint_relayed: std::sync::atomic::AtomicU64,
+    /// 상한(처리 중 조각, 링크 수) 때문에 버린 엔드포인트 조각
+    pub endpoint_dropped: std::sync::atomic::AtomicU64,
     #[cfg(feature = "test-hooks")]
     pub hooks: crate::hooks::ExitHooks,
 }
@@ -167,10 +189,13 @@ impl ExitService {
             sessions: Mutex::new(HashMap::new()),
             closed_ids: Mutex::new(HashMap::new()),
             reasm: Mutex::new(Reassembler::default()),
-            endpoint_links: tokio::sync::Mutex::new(HashMap::new()),
+            endpoint_links: Mutex::new(HashMap::new()),
+            endpoint_replies: Arc::new(Mutex::new(ReplyBucket::new(ENDPOINT_REPLY_RATE_TOTAL))),
+            endpoint_inflight: Arc::new(tokio::sync::Semaphore::new(MAX_ENDPOINT_INFLIGHT)),
             budget: Arc::default(),
             fragments_seen: 0.into(),
             endpoint_relayed: 0.into(),
+            endpoint_dropped: 0.into(),
             #[cfg(feature = "test-hooks")]
             hooks: Default::default(),
         });
@@ -563,16 +588,66 @@ impl ExitService {
         if !crate::hooks::filter(&self.hooks.on_endpoint_fragment, &frag) {
             return;
         }
+        // 처리 중인 조각 수에 상한: 닿지 않는 목적지로 조각을 쏟아부어 태스크와 메모리를 쌓지 못하게
+        let Ok(permit) = self.endpoint_inflight.clone().try_acquire_owned() else {
+            self.endpoint_dropped.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            return;
+        };
         let me = self.clone();
-        tokio::spawn(async move { me.to_endpoint(host, port, fp, frag).await });
+        tokio::spawn(async move {
+            let _permit = permit;
+            me.to_endpoint(host, port, fp, frag).await
+        });
+    }
+
+    /// 이 목적지의 링크 자리. 표가 가득 차면 쓰지 않는 자리를 비운다: 링크가 없거나 닫힌 자리부터, 그다음 가장 오래
+    /// 쓰지 않은 열린 링크를 끊는다 (열어 둔 링크로 표를 채워 다른 엔드포인트를 막지 못하게). 모두 사용 중이면 None.
+    fn endpoint_slot(&self, key: &EndpointKey) -> Option<EndpointSlot> {
+        let mut map = self.endpoint_links.lock().ok()?;
+        let now = Instant::now();
+        if let Some((slot, used)) = map.get_mut(key) {
+            *used = now;
+            return Some(slot.clone());
+        }
+        if map.len() >= MAX_ENDPOINT_LINKS {
+            map.retain(|_, (slot, _)| match slot.try_lock() {
+                Ok(l) => l.as_ref().is_some_and(|l| !l.tx.is_closed()),
+                Err(_) => true, // 사용 중
+            });
+        }
+        if map.len() >= MAX_ENDPOINT_LINKS {
+            let oldest = map
+                .iter()
+                .filter(|(_, (slot, _))| slot.try_lock().is_ok())
+                .min_by_key(|(_, (_, used))| *used)
+                .map(|(k, _)| k.clone())?;
+            if let Some((slot, _)) = map.remove(&oldest) {
+                if let Some(l) = slot.try_lock().ok().and_then(|mut g| g.take()) {
+                    l.reader.abort(); // 읽는 쪽을 끊고, 쓰는 쪽은 마지막 참조와 함께 닫힌다
+                    l.tx.mark_closed();
+                }
+            }
+        }
+        let slot: EndpointSlot = Arc::default();
+        map.insert(key.clone(), (slot.clone(), now));
+        Some(slot)
+    }
+
+    pub fn endpoint_link_count(&self) -> usize {
+        self.endpoint_links.lock().map(|m| m.len()).unwrap_or(0)
     }
 
     async fn to_endpoint(self: Arc<Self>, host: String, port: u16, fp: Vec<u8>, frag: Vec<u8>) {
         let key = (host.clone(), port, fp.clone());
+        let Some(slot) = self.endpoint_slot(&key) else {
+            self.endpoint_dropped.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            return;
+        };
         let link = {
-            let mut map = self.endpoint_links.lock().await;
-            match map.get(&key).filter(|l| !l.is_closed()) {
-                Some(l) => Some(l.clone()),
+            // 이 목적지의 자리만 잠근다: 연결을 맺는 동안(최대 수십 초) 다른 목적지로 가는 조각은 막히지 않는다
+            let mut cur = slot.lock().await;
+            match cur.as_ref().filter(|l| !l.tx.is_closed()) {
+                Some(l) => Some(l.tx.clone()),
                 None => {
                     let res = async {
                         let stream = self.connect_target(&host, port).await?;
@@ -581,12 +656,19 @@ impl ExitService {
                     .await;
                     match res {
                         Ok((tx, mut rx)) => {
-                            map.insert(key, tx.clone());
                             let sink = self.sink.clone();
                             let tx2 = tx.clone();
-                            tokio::spawn(async move {
+                            let total = self.endpoint_replies.clone();
+                            let reader = tokio::spawn(async move {
+                                // 엔드포인트(누구나 세울 수 있다)가 이 링크로 믹스넷에 넣는 응답에도 속도 제한을 둔다:
+                                // 링크마다, 그리고 모든 엔드포인트 링크를 합쳐서
+                                let mut bucket = ReplyBucket::new(ENDPOINT_REPLY_RATE);
                                 while let Ok((t, body)) = rx.recv().await {
-                                    if t == W::F_FORWARD && body.len() >= 16 + S::PACKET_LEN {
+                                    let ok = t == W::F_FORWARD
+                                        && body.len() >= 16 + S::PACKET_LEN
+                                        && bucket.take()
+                                        && total.lock().map(|mut b| b.take()).unwrap_or(false);
+                                    if ok {
                                         let mut first = [0u8; 16];
                                         first.copy_from_slice(&body[..16]);
                                         let _ = sink.send((first, body[16..16 + S::PACKET_LEN].to_vec())).await;
@@ -594,6 +676,7 @@ impl ExitService {
                                 }
                                 tx2.mark_closed();
                             });
+                            *cur = Some(EndpointLink { tx: tx.clone(), reader: reader.abort_handle() });
                             Some(tx)
                         }
                         Err(e) => {
@@ -608,6 +691,31 @@ impl ExitService {
             if l.send(W::F_ENDPOINT_FRAG, &frag).await.is_ok() {
                 self.endpoint_relayed.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             }
+        }
+    }
+}
+
+/// 초당 rate개, 순간 rate개까지 허용하는 토큰 버킷 (엔드포인트 응답용)
+struct ReplyBucket {
+    rate: f64,
+    tokens: f64,
+    at: Instant,
+}
+
+impl ReplyBucket {
+    fn new(rate: f64) -> Self {
+        Self { rate, tokens: rate, at: Instant::now() }
+    }
+
+    fn take(&mut self) -> bool {
+        let now = Instant::now();
+        self.tokens = (self.tokens + now.duration_since(self.at).as_secs_f64() * self.rate).min(self.rate);
+        self.at = now;
+        if self.tokens >= 1.0 {
+            self.tokens -= 1.0;
+            true
+        } else {
+            false
         }
     }
 }
