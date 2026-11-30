@@ -2,6 +2,26 @@
 
 All notable changes. The release workflow uses the section of the tagged version as the release notes.
 
+## 0.4.8 — 2026-12-01
+
+Fixes from an external report (threat model, round 15).
+
+### Security
+- **Authority connection slots per source (AUTH-01, Medium).** The authority capped connections only in total (512)
+  and gave each one 10 s to send its request line, so one host could hold every slot with silent connections.
+  Now at most 16 connections per source (IPv4 address, IPv6 /64) and 10 new connections/s per source, and 5 s
+  for the request line. Loopback is exempt from the per-source limits (same machine). Rust and Python.
+- **Cheap checks before reachability probes (AUTH-02, Medium).** Registration probed the descriptor's address
+  (an outbound link handshake, up to 5 s) before the hourly new-identity limit, and failed probes weren't
+  remembered, so descriptors pointing at a host that accepts TCP but never answers could keep all 32 probe slots
+  busy and block real registrations. Now, in order: 1 register request/s per source, signature and admission,
+  room for a new identity this hour (checked before probing, recorded only after success), then the probe. Probe
+  slots are split between new identities (16) and identities the authority already knows (16), only one probe
+  runs per public /24 (/48) at a time, and a failed probe is remembered for 60 s per identity and address (not per
+  address alone, so a bogus descriptor can't block the address's real owner). Rust and Python.
+- The Python reference now applies the same authority limits, including the hourly new-identity limit, and its
+  README says it isn't meant for production.
+
 ## 0.4.7 — 2026-11-30
 
 Fixes from an external report (threat model, round 14).

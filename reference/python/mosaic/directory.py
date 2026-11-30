@@ -324,6 +324,48 @@ def _subnet(host: str) -> str | None:
     return str(ipaddress.ip_network(f"{ip}/{24 if ip.version == 4 else 48}", strict=False))
 
 
+AUTH_MAX_CONNS = 512           # 동시에 처리하는 연결 수 (Rust와 같다)
+AUTH_MAX_CONNS_PER_IP = 16     # 출발지 묶음(IPv4 주소, IPv6 /64)마다. 루프백은 제외 (같은 기계)
+AUTH_CONN_RATE = 10.0          # 출발지 묶음마다 초당 새 연결 (순간 두 배까지)
+AUTH_REGISTER_RATE = 1.0       # 출발지 묶음마다 초당 등록 요청 (순간 두 배까지)
+AUTH_REQUEST_TIMEOUT = 5       # 요청 한 줄을 받는 기한 (초)
+PROBES_NEW = 16                # 동시에 하는 도달성 확인: 새 신원용
+PROBES_KNOWN = 16              # 이미 아는 신원용
+PROBE_FAIL_TTL = 60            # 실패한 확인을 기억하는 시간 (초)
+
+
+def _source_key(peer: str) -> str:
+    """출발지 묶음: IPv4는 주소, IPv6는 /64, IPv4 매핑 IPv6는 IPv4로 (Rust `node::source_key`와 같다)."""
+    try:
+        ip = ipaddress.ip_address(peer)
+    except ValueError:
+        return peer
+    if ip.version == 6:
+        if ip.ipv4_mapped is not None:
+            return str(ip.ipv4_mapped)
+        return str(ipaddress.ip_network(f"{ip}/64", strict=False))
+    return str(ip)
+
+
+class _Buckets:
+    """출발지 묶음마다 초당 rate개, 순간 2·rate개까지 허용하는 토큰 버킷."""
+
+    def __init__(self, rate: float):
+        self.rate, self.b = rate, {}
+
+    def take(self, key: str) -> bool:
+        now = time.monotonic()
+        if len(self.b) > 100_000:
+            self.b = {k: v for k, v in self.b.items() if now - v[1] < 60}
+        tokens, at = self.b.get(key, (2 * self.rate, now))
+        tokens = min(2 * self.rate, tokens + (now - at) * self.rate)
+        if tokens < 1:
+            self.b[key] = (tokens, now)
+            return False
+        self.b[key] = (tokens - 1, now)
+        return True
+
+
 class Authority:
     """Sybil 대응: 같은 대역(/24, /48)에서 등록할 수 있는 노드 수를 제한하고, 선택적으로 허가 목록(identity 공개키)만
     받는다. 이것만으로 Sybil을 막을 수는 없다 (공격자는 여러 대역을 빌릴 수 있다). 운영망에는 운영자 검증과
@@ -331,7 +373,7 @@ class Authority:
 
     def __init__(self, sk: bytes, host: str, port: int, max_per_subnet: int = 2,
                  allowlist: set[bytes] | None = None, allow_private_hosts: bool = False,
-                 verify_reachability: bool = True):
+                 verify_reachability: bool = True, max_new_per_hour: int = 30):
         self.sk, self.pk = sk, C.ed25519.Ed25519PrivateKey.from_private_bytes(sk).public_key().public_bytes_raw()
         self.host, self.port = host, port
         self.descs: dict[bytes, Descriptor] = {}           # 노드별 최신 기술자 (등록 상한 판정용)
@@ -343,6 +385,14 @@ class Authority:
         self.max_per_subnet, self.allowlist = max_per_subnet, allowlist
         self.allow_private_hosts, self.verify_reachability = allow_private_hosts, verify_reachability
         self._reached: dict[tuple[bytes, str, int], float] = {}     # (node, 주소, 포트) → 확인 시각
+        self._unreached: dict[tuple[bytes, str, int], float] = {}   # (node, 주소, 포트) → 실패한 시각
+        self._probes = {False: PROBES_NEW, True: PROBES_KNOWN}       # 남은 확인 자리 (새 신원, 아는 신원)
+        self._probing_nets: set[str] = set()
+        self.max_new_per_hour = max_new_per_hour
+        self._joins: list[float] = []                                # 최근 1시간에 받은 새 신원의 시각
+        self._conns: dict[str, int] = {}
+        self._conn_rate, self._register_rate = _Buckets(AUTH_CONN_RATE), _Buckets(AUTH_REGISTER_RATE)
+        self.conns_refused = 0
 
     def admit(self, d: "Descriptor") -> bool:
         if self.allowlist is not None and d.identity_pk not in self.allowlist:
@@ -358,20 +408,42 @@ class Authority:
         others = sum(1 for x in self.descs.values() if x.node_id != d.node_id and _subnet(x.host) == net)
         return others < self.max_per_subnet
 
-    async def reachable(self, d: "Descriptor") -> bool:
-        """기술자의 주소에서 그 링크 키를 가진 노드가 응답하는가 (주소를 사칭한 기술자를 거른다)."""
+    def _join_room(self, now: float) -> bool:
+        self._joins = [t for t in self._joins if now - t < 3600]
+        return self.max_new_per_hour <= 0 or len(self._joins) < self.max_new_per_hour
+
+    async def reachable(self, d: "Descriptor", known: bool = False) -> bool:
+        """기술자의 주소에서 그 링크 키를 가진 노드가 응답하는가 (주소를 사칭한 기술자를 거른다). Rust와 같은 자원
+        제한: 실패 캐시(신원·주소·포트), 새 신원과 아는 신원의 확인 자리를 따로, 공인 대역마다 한 번에 하나."""
         if not self.verify_reachability:
             return True
         key, now = (d.node_id, d.host, d.port), time.time()
         if now - self._reached.get(key, 0) < 1800:
             return True
+        if now - self._unreached.get(key, 0) < PROBE_FAIL_TTL:
+            return False
+        if self._probes[known] <= 0:
+            return False
+        net = _subnet(d.host)
+        if net is not None and net in self._probing_nets:
+            return False
+        self._probes[known] -= 1
+        if net is not None:
+            self._probing_nets.add(net)
         from . import wire as W
         try:
             link = await W.connect(d.host, d.port, d.link_pk, d.mlkem_pk, timeout=5)
             link.close()
         except Exception:      # noqa: BLE001
             log.info("authority: %s:%d did not answer with the descriptor's link key", d.host, d.port)
+            self._unreached = {k: t for k, t in self._unreached.items() if now - t < PROBE_FAIL_TTL}
+            if len(self._unreached) < 100_000:
+                self._unreached[key] = now
             return False
+        finally:
+            self._probes[known] += 1
+            self._probing_nets.discard(net)
+        self._unreached.pop(key, None)
         self._reached = {k: t for k, t in self._reached.items() if now - t < 1800}
         self._reached[key] = now
         return True
@@ -381,20 +453,56 @@ class Authority:
         log.info("authority %s listening on %s:%d", self.pk.hex()[:16], self.host, self.port)
 
     async def _handle(self, r: asyncio.StreamReader, w: asyncio.StreamWriter):
+        peer = (w.get_extra_info("peername") or ("?",))[0]
         try:
-            line = await asyncio.wait_for(r.readline(), 10)
+            local = ipaddress.ip_address(peer).is_loopback
+        except ValueError:
+            local = False
+        src = _source_key(peer)
+        per_ip = AUTH_MAX_CONNS if local else AUTH_MAX_CONNS_PER_IP
+        if ((not local and not self._conn_rate.take(src)) or sum(self._conns.values()) >= AUTH_MAX_CONNS
+                or self._conns.get(src, 0) >= per_ip):
+            self.conns_refused += 1
+            w.close()
+            return
+        self._conns[src] = self._conns.get(src, 0) + 1
+        try:
+            await self._serve(r, w, src, local)
+        finally:
+            self._conns[src] -= 1
+            if self._conns[src] <= 0:
+                del self._conns[src]
+
+    async def _register(self, req: dict, src: str, local: bool) -> bool:
+        """싼 검사부터, 밖으로 나가는 도달성 확인은 마지막에 (Rust `register_descriptor`와 같은 순서)."""
+        if not local and not self._register_rate.take(src):
+            return False
+        d = Descriptor.from_json(req["descriptor"])
+        if not (d.verify() and abs(time.time() - d.published) < 600 and self.admit(d)):
+            return False
+        known = d.node_id in self.history
+        if not known and not self._join_room(time.time()):
+            log.info("authority: new-identity rate limit reached; registration deferred")
+            return False
+        if not (await self.reachable(d, known) and self.admit(d)):
+            return False
+        if d.node_id not in self.history:
+            if not self._join_room(time.time()):
+                return False
+            self._joins.append(time.time())
+        old = self.descs.get(d.node_id)
+        if old is None or old.published <= d.published:
+            self.add_descriptor(d)
+        return True
+
+    async def _serve(self, r: asyncio.StreamReader, w: asyncio.StreamWriter, src: str, local: bool):
+        try:
+            line = await asyncio.wait_for(r.readline(), AUTH_REQUEST_TIMEOUT)
             if len(line) > 1 << 16:
                 return
             req = json.loads(line)
             if req.get("op") == "register":
-                d = Descriptor.from_json(req["descriptor"])
-                ok = d.verify() and abs(time.time() - d.published) < 600 and self.admit(d)
-                ok = ok and await self.reachable(d) and self.admit(d)
-                if ok:
-                    old = self.descs.get(d.node_id)
-                    if old is None or old.published <= d.published:
-                        self.add_descriptor(d)
-                resp = {"ok": ok}
+                resp = {"ok": await self._register(req, src, local)}
             elif req.get("op") == "publish_service":
                 d = ServiceDescriptor.from_json(req["descriptor"])
                 ok = d.verify() and abs(time.time() - d.published) < 600 and len(self.services) < 100_000

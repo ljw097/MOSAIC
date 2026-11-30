@@ -142,6 +142,18 @@ Three findings, all confirmed in the code. Regression tests: `crates/mosaic-net/
 | Medium | **Consensus replay and rollback.** Signed documents were accepted regardless of age; votes were counted across documents of different periods; `valid_after` and `epoch` were chosen independently; the start and service-lookup paths didn't check freshness | Votes counted only within one `valid_after`; the newest period that reaches the threshold wins. Every fetch path refuses documents more than three periods old (or in the future) and never goes back to an older period |
 | P3 | SOCKS5 password not verified | As documented: the username is an isolation key, not authentication; SOCKS binds to 127.0.0.1 |
 
+### Round 15 (external report, 0.4.8)
+
+Regression tests: `crates/mosaic-net/tests/directory.rs` (`failed_probes_are_not_repeated_at_once`,
+`no_probe_without_room_for_a_new_identity`, `authority_connections_are_capped_per_source`) and
+`reference/python/tests/test_round15.py`.
+
+| ID | Severity | Issue | Fix |
+|---|---|---|---|
+| AUTH-01 | Medium | The authority capped connections only in total (512), with 10 s to send a request line, so one host could hold every slot with silent connections | 16 connections and 10 new connections/s per source (IPv4 address, IPv6 /64); 5 s for the request line; loopback exempt from the per-source limits (Rust and Python) |
+| AUTH-02 | Medium | Registration probed the descriptor's address before the hourly new-identity limit, and failed probes weren't remembered, so descriptors pointing at a silent TCP listener could keep all 32 probe slots busy | 1 register request/s per source; room for a new identity checked before probing (recorded after success); separate probe slots for new (16) and known (16) identities; one probe per public /24 (/48) at a time; failures remembered for 60 s per identity and address (Rust and Python) |
+| — | Note | The Python authority lacked the Rust resource limits | Same limits now; the reference README says it isn't for production |
+
 ### Round 14 (external report, 0.4.7)
 
 Regression tests: `crates/mosaic-net/tests/endpoint_limits.rs`, `reference/python/tests/test_round14.py`.

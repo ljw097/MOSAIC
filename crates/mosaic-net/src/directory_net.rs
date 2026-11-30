@@ -17,6 +17,7 @@ use tokio::net::{TcpListener, TcpStream};
 use tokio::time::timeout;
 use zeroize::Zeroizing;
 
+use crate::node::{ConnTracker, RateTable};
 use crate::sybil::{AsnDb, JoinLimiter, NodeRecord, StateFile};
 use crate::{epoch_len, NetError};
 
@@ -332,7 +333,20 @@ const REACH_TTL: u64 = 1800;
 type ReachKey = ([u8; 16], String, u16);
 
 /// 권한 서버가 동시에 처리하는 연결 수
-const AUTH_MAX_CONNS: usize = 512;
+pub const AUTH_MAX_CONNS: usize = 512;
+/// 출발지 묶음(IPv4 주소, IPv6 /64)마다 동시에 처리하는 연결 수. 루프백은 제외한다 (같은 기계).
+pub const AUTH_MAX_CONNS_PER_IP: usize = 16;
+/// 출발지 묶음마다 초당 새 연결 수 (순간 두 배까지)
+pub const AUTH_CONN_RATE: f64 = 10.0;
+/// 출발지 묶음마다 초당 등록 요청 수 (순간 두 배까지). 노드는 5분마다 한 번 등록한다.
+pub const AUTH_REGISTER_RATE: f64 = 1.0;
+/// 요청 한 줄을 받는 기한
+pub const AUTH_REQUEST_TIMEOUT: Duration = Duration::from_secs(5);
+/// 동시에 하는 도달성 확인: 새 신원용과 이미 아는 신원용을 따로 둔다 (새 신원이 아는 노드의 재등록을 막지 못하게)
+pub const PROBES_NEW: usize = 16;
+pub const PROBES_KNOWN: usize = 16;
+/// 실패한 도달성 확인을 기억하는 시간: 같은 주소를 곧바로 다시 확인하지 않는다
+pub const PROBE_FAIL_TTL: u64 = 60;
 
 pub struct Authority {
     sk: Zeroizing<[u8; 32]>,
@@ -341,7 +355,27 @@ pub struct Authority {
     state: Mutex<AuthState>,
     /// (node_id, host, port) → 확인한 시각
     reached: Mutex<HashMap<ReachKey, u64>>,
-    probing: tokio::sync::Semaphore,
+    /// (node_id, host, port) → 도달성 확인에 실패한 시각. 주소만으로 기록하지 않는다: 남의 주소로 가짜 기술자를 내서
+    /// 그 노드의 등록을 막지 못하게.
+    unreached: Mutex<HashMap<ReachKey, u64>>,
+    probes_new: tokio::sync::Semaphore,
+    probes_known: tokio::sync::Semaphore,
+    /// 지금 확인 중인 공인 대역(/24, /48): 대역마다 한 번에 하나만
+    probing_nets: Mutex<HashSet<String>>,
+    conns: Arc<ConnTracker>,
+    conn_rate: RateTable,
+    register_rate: RateTable,
+}
+
+/// 확인 중인 대역 표시. drop되면 지운다.
+struct NetProbe<'a>(&'a Mutex<HashSet<String>>, Option<String>);
+
+impl Drop for NetProbe<'_> {
+    fn drop(&mut self) {
+        if let (Some(n), Ok(mut m)) = (&self.1, self.0.lock()) {
+            m.remove(n);
+        }
+    }
 }
 
 impl Authority {
@@ -358,7 +392,13 @@ impl Authority {
             policy,
             state: Mutex::new(st),
             reached: Mutex::new(HashMap::new()),
-            probing: tokio::sync::Semaphore::new(32),
+            unreached: Mutex::new(HashMap::new()),
+            probes_new: tokio::sync::Semaphore::new(PROBES_NEW),
+            probes_known: tokio::sync::Semaphore::new(PROBES_KNOWN),
+            probing_nets: Mutex::new(HashSet::new()),
+            conns: Arc::default(),
+            conn_rate: RateTable::new(AUTH_CONN_RATE),
+            register_rate: RateTable::new(AUTH_REGISTER_RATE),
         })
     }
 
@@ -455,8 +495,8 @@ impl Authority {
             .unwrap_or((0, 0))
     }
 
-    /// 기술자의 주소에서 그 링크 키를 가진 노드가 응답하는가.
-    async fn reachable(&self, d: &Descriptor) -> bool {
+    /// 기술자의 주소에서 그 링크 키를 가진 노드가 응답하는가. `known`: 이미 기록이 있는 신원 (그 신원 키로 서명했다).
+    async fn reachable(&self, d: &Descriptor, known: bool) -> bool {
         if !self.policy.verify_reachability {
             return true;
         }
@@ -465,13 +505,30 @@ impl Authority {
         if self.reached.lock().is_ok_and(|r| r.get(&key).is_some_and(|t| now.saturating_sub(*t) < REACH_TTL)) {
             return true;
         }
-        let Ok(_permit) = self.probing.try_acquire() else { return false };
+        // 방금 실패한 주소는 다시 확인하지 않는다: 응답하지 않는 주소로 확인 자원을 되풀이해 묶지 못하게
+        if self.unreached.lock().is_ok_and(|u| u.get(&key).is_some_and(|t| now.saturating_sub(*t) < PROBE_FAIL_TTL)) {
+            return false;
+        }
+        let sem = if known { &self.probes_known } else { &self.probes_new };
+        let Ok(_permit) = sem.try_acquire() else { return false };
+        // 공인 대역마다 한 번에 하나: 한 대역의 주소들로 확인 자리를 모두 차지하지 못하게
+        let net = d.host_ip().and_then(|ip| subnet(&ip));
+        if let Some(n) = &net {
+            let Ok(mut m) = self.probing_nets.lock() else { return false };
+            if !m.insert(n.clone()) {
+                return false;
+            }
+        }
+        let _net = NetProbe(&self.probing_nets, net);
         let Ok(x) = <[u8; 32]>::try_from(d.link_pk.as_slice()) else { return false };
         let ok = matches!(
             timeout(Duration::from_secs(5), crate::link::connect(&d.host, d.port, &x, &d.mlkem_pk)).await,
             Ok(Ok(_))
         );
         if ok {
+            if let Ok(mut u) = self.unreached.lock() {
+                u.remove(&key);
+            }
             if let Ok(mut r) = self.reached.lock() {
                 r.retain(|_, t| now.saturating_sub(*t) < REACH_TTL);
                 if r.len() < 1_000_000 {
@@ -479,17 +536,42 @@ impl Authority {
                 }
             }
         } else {
+            if let Ok(mut u) = self.unreached.lock() {
+                u.retain(|_, t| now.saturating_sub(*t) < PROBE_FAIL_TTL);
+                if u.len() < 100_000 {
+                    u.insert(key, now);
+                }
+            }
             tracing::info!("authority: {}:{} did not answer with the descriptor's link key", d.host, d.port);
         }
         ok
     }
 
-    async fn register_descriptor(&self, req: &Value) -> Value {
+    /// 등록 요청. 싼 검사부터 하고, 비싼 도달성 확인(밖으로 나가는 연결)은 마지막에 한다:
+    /// 출발지별 속도 제한 → 서명·정책 → 새 신원이면 이번 시간의 여유 → 도달성 확인 → 새 신원 기록.
+    async fn register_descriptor(&self, req: &Value, src: IpAddr) -> Value {
         let now = unix_now();
+        if !src.is_loopback() && !self.register_rate.take(src) {
+            return json!({"ok": false});
+        }
         let Ok(d) = Descriptor::from_json(&req["descriptor"]) else { return json!({"ok": false}) };
-        let pre =
-            d.verify() && now.abs_diff(d.published) < 600 && self.state.lock().is_ok_and(|st| self.admit(&st, &d));
-        if !pre || !self.reachable(&d).await {
+        if !(d.verify() && now.abs_diff(d.published) < 600) {
+            return json!({"ok": false});
+        }
+        let known = {
+            let Ok(mut st) = self.state.lock() else { return json!({"ok": false}) };
+            if !self.admit(&st, &d) {
+                return json!({"ok": false});
+            }
+            let known = st.records.contains_key(&d.node_id);
+            // 새 신원을 더 받을 수 없는 시간이면 확인하지 않는다 (기록은 확인에 성공한 뒤에만)
+            if !known && !st.joins.has_room(now, self.policy.max_new_per_hour) {
+                tracing::info!("authority: new-identity rate limit reached; registration deferred");
+                return json!({"ok": false});
+            }
+            known
+        };
+        if !self.reachable(&d, known).await {
             return json!({"ok": false});
         }
         let new_identity = {
@@ -535,6 +617,11 @@ impl Authority {
         }
     }
 
+    /// 지금 처리 중인 연결 수 (지표·테스트용)
+    pub fn conn_count(&self) -> usize {
+        self.conns.total()
+    }
+
     /// (등록된 노드 수, 게시된 서비스 수). 운영 지표용.
     pub fn counts(&self) -> (usize, usize) {
         self.state.lock().map(|st| (st.descs.len(), st.services.len())).unwrap_or((0, 0))
@@ -575,22 +662,44 @@ impl Authority {
                 }
             });
         }
-        let conns = Arc::new(tokio::sync::Semaphore::new(AUTH_MAX_CONNS));
+        let weak = Arc::downgrade(&self);
+        tokio::spawn(async move {
+            loop {
+                tokio::time::sleep(Duration::from_secs(60)).await;
+                let Some(me) = weak.upgrade() else { break };
+                me.conn_rate.gc();
+                me.register_rate.gc();
+            }
+        });
         loop {
-            let Ok((stream, _)) = listener.accept().await else { continue };
-            let Ok(permit) = conns.clone().try_acquire_owned() else { continue }; // 넘치면 끊는다
+            let (stream, addr) = match listener.accept().await {
+                Ok(x) => x,
+                Err(_) => {
+                    tokio::time::sleep(Duration::from_millis(50)).await; // 파일 기술자 고갈 등
+                    continue;
+                }
+            };
+            // 연결 상한: 전체, 그리고 출발지 묶음(IPv4 주소, IPv6 /64)마다. 한 출발지가 요청을 보내지 않는 연결로
+            // 모든 자리를 차지하지 못하게. 루프백(같은 기계)은 출발지별 제한에서 뺀다.
+            let ip = addr.ip();
+            let local = ip.is_loopback();
+            if !local && !self.conn_rate.take(ip) {
+                continue;
+            }
+            let per_ip = if local { AUTH_MAX_CONNS } else { AUTH_MAX_CONNS_PER_IP };
+            let Some(guard) = self.conns.acquire(ip, AUTH_MAX_CONNS, per_ip) else { continue }; // 넘치면 끊는다
             let me = self.clone();
             tokio::spawn(async move {
-                let _permit = permit;
+                let _guard = guard;
                 let (r, mut w) = stream.into_split();
                 let mut reader = BufReader::new(r).take(1 << 16); // 요청 한 줄 64KB 상한
                 let mut line = String::new();
-                if timeout(Duration::from_secs(10), reader.read_line(&mut line)).await.is_err() {
+                if timeout(AUTH_REQUEST_TIMEOUT, reader.read_line(&mut line)).await.is_err() {
                     return;
                 }
                 let resp = match serde_json::from_str::<Value>(&line) {
                     Ok(req) if req.get("op").and_then(Value::as_str) == Some("register") => {
-                        me.register_descriptor(&req).await
+                        me.register_descriptor(&req, ip).await
                     }
                     Ok(req) => me.handle(&req),
                     Err(_) => json!({"ok": false}),

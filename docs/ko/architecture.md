@@ -107,5 +107,5 @@ Actions → Release → Run workflow에서 버전(예: `v0.4.0`)을 넣어 직�
 만듭니다. `Cargo.toml`과 다른 버전은 거부합니다.
 
 ```bash
-git tag -a v0.4.7 -m "MOSAIC 0.4.7" && git push origin v0.4.7
+git tag -a v0.4.8 -m "MOSAIC 0.4.8" && git push origin v0.4.8
 ```
