@@ -55,7 +55,7 @@ def test_mosaic_service_without_exit(monkeypatch):
 
     def spy(self, body):                 # 게이트웨이가 우편함에 넣는 모든 것을 가로챈다 (게이트웨이 장악)
         delivered.append(body)
-        orig_put(self, body)
+        return orig_put(self, body)
 
     monkeypatch.setattr(N.Mailbox, "put", spy)
 

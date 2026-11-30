@@ -3,6 +3,8 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import ipaddress
+import socket
 import json
 import logging
 import os
@@ -109,7 +111,9 @@ def cmd_authority(args):
         if args.allowlist:
             with open(args.allowlist) as f:
                 allow = {bytes.fromhex(x.split("#")[0].strip()) for x in f if x.split("#")[0].strip()}
-        a = Authority(sk, h, p, max_per_subnet=args.max_per_subnet, allowlist=allow)
+        a = Authority(sk, h, p, max_per_subnet=args.max_per_subnet, allowlist=allow,
+                      allow_private_hosts=args.allow_private_hosts,
+                      verify_reachability=not args.no_verify_reachability)
         await a.start()
         print(f"[mosaic] authority spec: {args.public_host or h}:{p}:{a.pk.hex()}", flush=True)
         await _forever()
@@ -124,9 +128,14 @@ def cmd_node(args):
         if args.role == "exit":
             svc = ExitService(allow_private=args.allow_private,
                               upstream_proxy=_hostport(args.upstream_proxy) if args.upstream_proxy else None)
+        public = args.public_host or h
+        try:
+            ipaddress.ip_address(public)
+        except ValueError:      # 기술자에는 IP 리터럴만 실린다: 이름은 시작할 때 한 번 해석한다
+            public = socket.getaddrinfo(public, p, type=socket.SOCK_STREAM)[0][4][0]
         n = Node(keys, args.role, h, p, parse_authorities(args.authority), args.threshold,
                  loop_rate=args.loop_rate, downstream_rate=args.downstream_rate, exit_service=svc,
-                 public_host=args.public_host, family=args.family)
+                 public_host=public, family=args.family)
         await n.start()
         print(f"[mosaic] {args.role} node {keys.node_id.hex()} on {h}:{p}", flush=True)
         await _forever()
@@ -275,6 +284,9 @@ def main(argv=None):
     a.add_argument("--listen", default="0.0.0.0:7000")
     a.add_argument("--public-host")
     a.add_argument("--max-per-subnet", type=int, default=2, help="공인 /24(/48) 대역당 노드 수 상한 (0=제한 없음)")
+    a.add_argument("--allow-private-hosts", action="store_true", help="사설·루프백 주소의 노드도 받는다 (시험망 전용)")
+    a.add_argument("--no-verify-reachability", action="store_true",
+                   help="등록하는 노드가 그 주소에서 링크 키로 응답하는지 확인하지 않는다")
     a.add_argument("--allowlist", help="허가된 노드 identity 공개키(hex) 목록 파일. 지정하면 목록 밖 노드는 거부")
     a.set_defaults(fn=cmd_authority)
 

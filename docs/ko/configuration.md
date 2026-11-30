@@ -77,7 +77,7 @@ profile = "balanced"
 
 | 옵션 | 기본값 | 뜻 |
 |---|---|---|
-| `--socks` | 9050 | 로컬 SOCKS5 포트 (항상 127.0.0.1) |
+| `--socks` | 9050 | 로컬 SOCKS5 포트 (항상 127.0.0.1). SOCKS 사용자명은 로그인이 아니라 스트림 격리 키이고, 비밀번호는 무시한다. 이 포트에 닿는 것은 누구나 내 클라이언트를 쓸 수 있다 |
 | `--browser-port` | 8118 | 로컬 브라우저 포트 (127.0.0.1) |
 | `--no-browser` | — | SOCKS5만 |
 | `--open` / `--no-open` | `client`: 끔, `demo`: 켬 | 평소 브라우저로 MOSAIC 브라우저 열기 |
@@ -119,6 +119,8 @@ profile = "balanced"
 | `--public-host` | 대기 호스트 | 권한 서버 스펙에 찍히는 이름 |
 | `--max-per-subnet` | 2 | 공인 /24(IPv6 /48)당 노드 수. 0 = 제한 없음 |
 | `--allowlist` | — | 허가할 노드 신원 키 목록 파일 (hex, 한 줄에 하나, `#` 주석) |
+| `--allow-private-hosts` | 끔 | 사설·루프백 주소의 노드도 받는다 (**시험망 전용**) |
+| `--no-verify-reachability` | 끔 | 등록하는 노드가 그 주소에서 링크 키로 응답하는지 확인하지 않는다 |
 | `--metrics` | — | Prometheus 엔드포인트, 예: `127.0.0.1:9100` |
 
 시작할 때 `authority spec: host:port:pubkey`를 출력합니다.
@@ -130,8 +132,12 @@ profile = "balanced"
 | `--role` | 필수 | `gateway`, `mix`, `exit` |
 | `--key` | 필수 | 노드 키 파일 (없으면 만듦) |
 | `--listen` | `0.0.0.0:7100` | 대기 주소 |
-| `--public-host` | 대기 호스트 | 다른 쪽이 접속할 주소 |
+| `--public-host` | 대기 호스트 | 다른 쪽이 접속할 IP 주소. 호스트 이름은 시작할 때 한 번 해석한다. 기술자에는 IP 주소만 실린다 |
 | `--authority`, `--threshold` | 필수, 1 | 권한 서버와 일치 기준 |
+| `--max-conns`, `--max-conns-per-ip` | 4096, 32 | 받는 링크 수 (전체, 출발 주소당) |
+| `--idle-timeout` | 120 | 프레임이 없으면 링크를 닫기까지의 초 |
+| `--client-rate` | 200 | 게이트웨이: 클라이언트 링크 하나의 초당 FORWARD 프레임 (순간 허용량은 두 배) |
+| `--mailbox-budget-mb` | 256 | 게이트웨이: 우편함 메시지에 쓰는 메모리 |
 | `--family` | — | 운영자 패밀리 (내 모든 노드에 같은 값) |
 | `--loop-rate` | 1.0 | 노드 루프 커버, 초당 패킷 |
 | `--downstream-rate` | 30.0 | 게이트웨이: 클라이언트마다 초당 내려보내는 패킷 |

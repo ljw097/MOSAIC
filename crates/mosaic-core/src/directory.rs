@@ -159,6 +159,9 @@ impl Descriptor {
         if !ROLES.contains(&self.role.as_str()) || self.node_id != node_id_of(&self.identity_pk) {
             return false;
         }
+        if self.host_ip().is_none() {
+            return false; // 호스트 이름은 받지 않는다 (§9: 주소 기반 제한의 우회)
+        }
         if self.sphinx_pk.len() != BUNDLE_LEN || self.link_pk.len() != 32 || self.mlkem_pk.len() != C::MLKEM_PK_LEN {
             return false;
         }
@@ -179,27 +182,65 @@ impl Descriptor {
         self.sphinx_epochs.get(&epoch).map_or(self.sphinx_pk.as_slice(), Vec::as_slice)
     }
 
-    /// 독립 그룹: 운영자 패밀리 → 공인 IPv4 /16 · IPv6 /32 → 노드.
-    pub fn independence_group(&self) -> String {
+    /// 기술자의 주소. IP 리터럴만 유효하다: 이름은 Sybil 제한(/24)과 독립 그룹(/16)을 우회하는 데 쓰일 수 있다.
+    pub fn host_ip(&self) -> Option<IpAddr> {
+        self.host.parse().ok()
+    }
+
+    /// 이 기술자가 속하는 독립 그룹 열쇠들: 서명된 운영자 패밀리(있으면)와 공인 IPv4 /16 · IPv6 /32.
+    /// 열쇠 하나라도 같은 노드는 한 그룹이다 ([`Consensus::group`]이 연결 성분으로 묶는다). 패밀리는 그룹을 합칠 뿐
+    /// 나눌 수는 없으므로, 자기 신고 패밀리로 같은 망의 노드를 따로 세게 만들 수 없다.
+    pub fn group_keys(&self) -> Vec<String> {
+        let mut keys = vec![];
         if !self.family.is_empty() {
-            return format!("fam:{}", self.family);
+            keys.push(format!("fam:{}", self.family));
         }
-        if let Ok(ip) = self.host.parse::<IpAddr>() {
-            if is_global(&ip) {
-                return match ip {
-                    IpAddr::V4(v) => {
-                        let o = v.octets();
-                        format!("net:{}.{}.0.0/16", o[0], o[1])
-                    }
-                    IpAddr::V6(v) => {
-                        let s = v.segments();
-                        format!("net:{:x}:{:x}::/32", s[0], s[1])
-                    }
-                };
+        if let Some(ip) = self.host_ip().filter(is_global) {
+            keys.push(match ip {
+                IpAddr::V4(v) => {
+                    let o = v.octets();
+                    format!("net:{}.{}.0.0/16", o[0], o[1])
+                }
+                IpAddr::V6(v) => {
+                    let s = v.segments();
+                    format!("net:{:x}:{:x}::/32", s[0], s[1])
+                }
+            });
+        }
+        keys
+    }
+}
+
+/// 독립 그룹: 같은 패밀리 **또는** 같은 공인 /16(/32)을 공유하는 노드들의 연결 성분. 이름은 성분에서 가장 작은
+/// node_id. 어느 열쇠도 없는 노드(사설 주소의 시험망)는 혼자 한 그룹이다.
+pub fn independence_groups(nodes: &HashMap<[u8; 16], Descriptor>) -> HashMap<[u8; 16], String> {
+    let mut ids: Vec<[u8; 16]> = nodes.keys().copied().collect();
+    ids.sort();
+    let mut parent: Vec<usize> = (0..ids.len()).collect();
+    fn find(p: &mut [usize], mut x: usize) -> usize {
+        while p[x] != x {
+            p[x] = p[p[x]];
+            x = p[x];
+        }
+        x
+    }
+    let mut first: HashMap<String, usize> = HashMap::new();
+    for (i, id) in ids.iter().enumerate() {
+        for k in nodes[id].group_keys() {
+            match first.get(&k) {
+                Some(&j) => {
+                    let (a, b) = (find(&mut parent, i), find(&mut parent, j));
+                    // 작은 인덱스(= 작은 node_id)를 대표로
+                    let (lo, hi) = if a < b { (a, b) } else { (b, a) };
+                    parent[hi] = lo;
+                }
+                None => {
+                    first.insert(k, i);
+                }
             }
         }
-        format!("node:{}", hex::encode(self.node_id))
     }
+    (0..ids.len()).map(|i| (ids[i], format!("grp:{}", hex::encode(ids[find(&mut parent, i)])))).collect()
 }
 
 // ---------------------------------------------------------------- 서비스 기술자
@@ -355,9 +396,16 @@ pub struct Consensus {
     pub services: HashMap<String, ServiceDescriptor>,
     /// 이 노드 목록이 유효해지는 합의 주기의 시작 시각. 같은 주기 안에서는 모든 참여자가 같은 목록을 본다.
     pub valid_after: u64,
+    /// node_id → 독립 그룹 ([`independence_groups`]). [`Consensus::assign_layers`]가 채운다.
+    pub groups: HashMap<[u8; 16], String>,
 }
 
 impl Consensus {
+    /// 노드의 독립 그룹. 목록에 없는 노드는 혼자 한 그룹.
+    pub fn group(&self, id: &[u8; 16]) -> String {
+        self.groups.get(id).cloned().unwrap_or_else(|| format!("grp:{}", hex::encode(id)))
+    }
+
     /// 새 주기(period_start)가 시작되어 더 새 노드 목록이 있을 수 있는가
     pub fn stale(&self, period_start: u64) -> bool {
         self.valid_after < period_start
@@ -375,7 +423,9 @@ impl Consensus {
         v
     }
 
+    /// 믹스 층 배정과 독립 그룹 계산. 합의를 만들거나 노드 목록을 바꾼 뒤 부른다.
     pub fn assign_layers(&mut self) {
+        self.groups = independence_groups(&self.nodes);
         let epoch = self.epoch.to_be_bytes();
         let mut mixes: Vec<([u8; 16], Vec<u8>)> = self
             .nodes
@@ -476,7 +526,7 @@ pub fn build_consensus(documents: &[Value], authority_pks: &[Vec<u8>], threshold
     }
     let epoch = epochs.into_iter().max_by_key(|(e, n)| (*n, *e)).map(|(e, _)| e).unwrap_or(0);
     let valid_after = periods.into_iter().max_by_key(|(e, n)| (*n, *e)).map(|(e, _)| e).unwrap_or(0);
-    let mut c = Consensus { epoch, nodes, services, valid_after };
+    let mut c = Consensus { epoch, nodes, services, valid_after, groups: HashMap::new() };
     c.assign_layers();
     Ok(c)
 }

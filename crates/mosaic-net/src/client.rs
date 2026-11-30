@@ -2,7 +2,7 @@
 //! 게이트웨이 링크별 Poisson 송신(실제/루프/드롭), 독립 그룹 경로, k-of-n 분할, epoch SURB 묶음과 슬로 스타트,
 //! 재조립, .mosaic·다중 입구 목적지의 E2E 래칫.
 
-use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant};
@@ -105,60 +105,129 @@ impl Dest {
 }
 
 // ---------------------------------------------------------------- 경로 선택 (독립 그룹)
-fn groups<'a>(nodes: &[&'a Descriptor]) -> Vec<Vec<&'a Descriptor>> {
-    let mut m: BTreeMap<String, Vec<&Descriptor>> = BTreeMap::new();
-    for d in nodes {
-        m.entry(d.independence_group()).or_default().push(d);
-    }
-    let mut v: Vec<Vec<&Descriptor>> = m.into_values().collect();
-    C::shuffle(&mut v);
-    v
+/// 메시지 하나의 경로들. `mixes[i]`는 조각 i의 L1·L2·L3, `finals[i]`는 (엔드포인트일 때) 조각 i의 출구.
+#[derive(Clone, Debug)]
+pub struct PathPlan {
+    pub mixes: Vec<Vec<Descriptor>>,
+    pub finals: Vec<Descriptor>,
 }
 
-pub fn independent_capacity(c: &Consensus, finals: Option<&[&Descriptor]>) -> usize {
-    let mut caps: Vec<usize> = (0..3)
-        .map(|l| c.layer(l).iter().map(|d| d.independence_group()).collect::<std::collections::HashSet<_>>().len())
-        .collect();
-    if let Some(f) = finals {
-        caps.push(f.iter().map(|d| d.independence_group()).collect::<std::collections::HashSet<_>>().len());
+/// 층마다 n개의 칸을 두고, 모든 칸(층·경로를 통틀어)에 서로 다른 독립 그룹을 배정한다. 그룹 하나는 메시지당 많아야
+/// 조각 하나만 본다. 이분 매칭(Kuhn)이므로 배정이 있으면 반드시 찾는다. 배정이 없으면 None: 그룹을 다시 쓰는 대체
+/// 경로는 없다 (감사 지적: 독립 경로가 모자라면 같은 그룹을 다시 쓰던 동작).
+fn assign<'a>(
+    c: &Consensus,
+    layers: &[Vec<&'a Descriptor>],
+    n: usize,
+    exclude: &HashSet<String>,
+    random: bool,
+) -> Option<Vec<Vec<&'a Descriptor>>> {
+    if n == 0 {
+        return Some(vec![vec![]; layers.len()]);
     }
-    caps.into_iter().min().unwrap_or(1).max(1)
-}
-
-pub fn disjoint_paths(c: &Consensus, n: usize) -> Vec<Vec<Descriptor>> {
-    let mut paths: Vec<Vec<Descriptor>> = vec![vec![]; n];
-    let mut used: Vec<std::collections::HashSet<String>> = vec![Default::default(); n];
-    for layer in 0..3 {
-        let nodes = c.layer(layer);
-        let gs = groups(&nodes);
-        if gs.is_empty() {
-            return vec![];
-        }
-        let mut free: Vec<usize> = (0..gs.len()).collect();
-        for i in 0..n {
-            let gi = free
-                .iter()
-                .copied()
-                .find(|g| !used[i].contains(&gs[*g][0].independence_group()))
-                .or_else(|| free.first().copied())
-                .unwrap_or(i % gs.len());
-            free.retain(|g| *g != gi);
-            let d = gs[gi][C::uniform(gs[gi].len())];
-            used[i].insert(d.independence_group());
-            paths[i].push(d.clone());
+    // 층별 그룹 → 그 층의 노드
+    let mut names: Vec<String> = vec![];
+    let mut index: HashMap<String, usize> = HashMap::new();
+    let mut members: Vec<HashMap<usize, Vec<&'a Descriptor>>> = vec![HashMap::new(); layers.len()];
+    for (li, layer) in layers.iter().enumerate() {
+        for d in layer {
+            let g = c.group(&d.node_id);
+            if exclude.contains(&g) {
+                continue;
+            }
+            let gi = *index.entry(g.clone()).or_insert_with(|| {
+                names.push(g);
+                names.len() - 1
+            });
+            members[li].entry(gi).or_default().push(d);
         }
     }
-    paths
-}
-
-pub fn independent_finals(nodes: &[&Descriptor], n: usize) -> Vec<Descriptor> {
-    let gs = groups(nodes);
-    (0..n)
-        .map(|i| {
-            let g = &gs[i % gs.len()];
-            g[C::uniform(g.len())].clone()
+    let slots = layers.len() * n;
+    let adj: Vec<Vec<usize>> = (0..slots)
+        .map(|s| {
+            let mut v: Vec<usize> = members[s / n].keys().copied().collect();
+            v.sort_unstable();
+            if random {
+                C::shuffle(&mut v);
+            }
+            v
         })
-        .collect()
+        .collect();
+    if adj.iter().any(Vec::is_empty) {
+        return None;
+    }
+    fn augment(s: usize, adj: &[Vec<usize>], owner: &mut [Option<usize>], seen: &mut [bool]) -> bool {
+        for &g in &adj[s] {
+            if seen[g] {
+                continue;
+            }
+            seen[g] = true;
+            if owner[g].is_none_or(|o| augment(o, adj, owner, seen)) {
+                owner[g] = Some(s);
+                return true;
+            }
+        }
+        false
+    }
+    let mut owner: Vec<Option<usize>> = vec![None; names.len()];
+    for s in 0..slots {
+        let mut seen = vec![false; names.len()];
+        if !augment(s, &adj, &mut owner, &mut seen) {
+            return None;
+        }
+    }
+    let mut slot_group = vec![0usize; slots];
+    for (g, o) in owner.iter().enumerate() {
+        if let Some(s) = o {
+            slot_group[*s] = g;
+        }
+    }
+    Some(
+        (0..layers.len())
+            .map(|li| {
+                (0..n)
+                    .map(|j| {
+                        let m = &members[li][&slot_group[li * n + j]];
+                        m[C::uniform(m.len())]
+                    })
+                    .collect()
+            })
+            .collect(),
+    )
+}
+
+fn plan_layers<'a>(c: &'a Consensus, finals: Option<&[&'a Descriptor]>) -> Vec<Vec<&'a Descriptor>> {
+    let mut layers: Vec<Vec<&Descriptor>> = (0..3).map(|l| c.layer(l)).collect();
+    if let Some(f) = finals {
+        layers.push(f.to_vec());
+    }
+    layers
+}
+
+/// 그룹을 다시 쓰지 않고 만들 수 있는 경로 수의 최댓값 (0일 수 있다). `finals`는 경로마다 다른 마지막 노드가 필요할
+/// 때(엔드포인트 출구)의 후보, `exclude`는 경로에 넣지 않을 그룹(내 게이트웨이와 목적지의 그룹).
+pub fn independent_capacity(c: &Consensus, finals: Option<&[&Descriptor]>, exclude: &HashSet<String>) -> usize {
+    let layers = plan_layers(c, finals);
+    let mut n = 0;
+    while n < P::MAX_N && assign(c, &layers, n + 1, exclude, false).is_some() {
+        n += 1;
+    }
+    n
+}
+
+/// 독립 경로 n개. 모든 홉(그리고 `finals`가 있으면 마지막 노드)의 그룹이 서로 다르고 `exclude`에 없다.
+/// 불가능하면 None.
+pub fn plan_paths(
+    c: &Consensus,
+    n: usize,
+    finals: Option<&[&Descriptor]>,
+    exclude: &HashSet<String>,
+) -> Option<PathPlan> {
+    let layers = plan_layers(c, finals);
+    let a = assign(c, &layers, n, exclude, true)?;
+    let mixes = (0..n).map(|j| (0..3).map(|l| a[l][j].clone()).collect()).collect();
+    let finals = if finals.is_some() { a[3].iter().map(|d| (*d).clone()).collect() } else { vec![] };
+    Some(PathPlan { mixes, finals })
 }
 
 // ---------------------------------------------------------------- 레인 (게이트웨이 링크)
@@ -294,6 +363,8 @@ pub struct ClientStats {
     pub messages_reassembled: AtomicU64,
     pub streams_opened: AtomicU64,
     pub paths_clamped: AtomicU64,
+    /// 독립 경로가 모자라 보내지 않은 메시지
+    pub messages_refused: AtomicU64,
     pub loop_rtt_us: AtomicU64,
 }
 
@@ -524,7 +595,7 @@ impl Client {
             return;
         }
         let x = exits[C::uniform(exits.len())].clone();
-        let mixes = disjoint_paths(&c, 1).pop().unwrap_or_default();
+        let Some(mixes) = self.cover_path(&c, &x) else { return };
         let body = Cell { kind: K::C_DROP, session: C::rand_bytes(), seq: 0, data: vec![] }.pack();
         if let Some(b) = self.forward_packet(&mixes, &x, Routing::new(S::DELIVER_EXIT, 0, b"", b""), &body) {
             self.stats.sent_cover.fetch_add(1, Ordering::Relaxed);
@@ -535,7 +606,7 @@ impl Client {
     async fn send_loop(self: &Arc<Self>, lane: &Arc<Lane>) {
         let c = self.consensus();
         let lid = C::rand_bytes::<8>();
-        let mixes = disjoint_paths(&c, 1).pop().unwrap_or_default();
+        let Some(mixes) = self.cover_path(&c, &lane.gateway) else { return };
         if let Some(b) =
             self.forward_packet(&mixes, &lane.gateway, Routing::new(S::DELIVER_MAILBOX, 0, &lane.mailbox, &lid), b"")
         {
@@ -552,7 +623,40 @@ impl Client {
         (0..n).map(|i| self.lanes[(off + i) % self.lanes.len()].clone()).collect()
     }
 
-    /// 메시지 하나를 k-of-n으로 쪼개 마름모 경로로 보낸다.
+    /// 경로에 넣지 않을 그룹: 내 게이트웨이들과 목적지(출구·소개 게이트웨이)의 그룹. 이들은 이미 메시지의 끝을 보므로
+    /// 같은 그룹이 중간 홉까지 맡으면 양 끝을 잇는 관찰이 쉬워진다.
+    fn exclusions(&self, c: &Consensus, dest: &Dest) -> HashSet<String> {
+        let mut x: HashSet<String> = self.lanes.iter().map(|l| c.group(&l.gateway.node_id)).collect();
+        match dest {
+            Dest::Exit(d) => {
+                x.insert(c.group(&d.node_id));
+            }
+            Dest::Service { intros, .. } => x.extend(intros.iter().map(|(g, _)| c.group(&g.node_id))),
+            Dest::Endpoint(_) => {}
+        }
+        x
+    }
+
+    fn capacity(&self, c: &Consensus, dest: &Dest) -> usize {
+        let exits: Vec<&Descriptor> = c.by_role("exit");
+        independent_capacity(
+            c,
+            matches!(dest, Dest::Endpoint(_)).then_some(exits.as_slice()),
+            &self.exclusions(c, dest),
+        )
+    }
+
+    /// 커버 패킷의 경로 하나. 독립 경로를 못 만들면 그룹 제외 없이 한 번 더 시도한다 (커버는 내용이 없다).
+    fn cover_path(&self, c: &Consensus, last: &Descriptor) -> Option<Vec<Descriptor>> {
+        let mut x: HashSet<String> = self.lanes.iter().map(|l| c.group(&l.gateway.node_id)).collect();
+        x.insert(c.group(&last.node_id));
+        plan_paths(c, 1, None, &x)
+            .or_else(|| plan_paths(c, 1, None, &HashSet::new()))
+            .and_then(|p| p.mixes.into_iter().next())
+    }
+
+    /// 메시지 하나를 k-of-n으로 쪼개 마름모 경로로 보낸다. 조각 하나를 실을 독립 경로마저 모자라면 보내지 않는다:
+    /// 같은 그룹을 두 번 쓰는 경로로 낮춰 보내지 않는다.
     fn send_message(&self, dest: &Dest, msg: &[u8]) {
         let p = self.prof();
         let c = self.consensus();
@@ -561,19 +665,32 @@ impl Client {
         let mut k = if need == 1 { 1 } else { rand_between(p.split_k.0, p.split_k.1).max(need) };
         let mut n = (k + rand_between(p.split_extra.0, p.split_extra.1)).min(P::MAX_N);
         let exits: Vec<&Descriptor> = c.by_role("exit");
-        let avail = independent_capacity(&c, matches!(dest, Dest::Endpoint(_)).then_some(exits.as_slice()));
-        if n > avail {
-            self.stats.paths_clamped.fetch_add(1, Ordering::Relaxed);
-            n = avail.max(need);
-            k = if n > 1 { need.max(k.min(n - 1)) } else { 1 };
-        }
-        let Ok(frags) = P::split(msg, k, n, cap) else { return };
-        let paths = disjoint_paths(&c, n);
-        if paths.len() != n {
+        let finals = matches!(dest, Dest::Endpoint(_)).then_some(exits.as_slice());
+        let exclude = self.exclusions(&c, dest);
+        let avail = independent_capacity(&c, finals, &exclude);
+        if need > avail {
+            let r = self.stats.messages_refused.fetch_add(1, Ordering::Relaxed);
+            if r < 5 || r.is_power_of_two() {
+                tracing::warn!(
+                    "message refused: needs {need} independent paths, only {avail} available (refused so far: {})",
+                    r + 1
+                );
+            }
             return;
         }
+        if n > avail {
+            self.stats.paths_clamped.fetch_add(1, Ordering::Relaxed);
+            n = avail;
+            k = need.max(k.min(n - 1));
+        }
+        let Ok(frags) = P::split(msg, k, n, cap) else { return };
+        let Some(plan) = plan_paths(&c, n, finals, &exclude) else {
+            self.stats.messages_refused.fetch_add(1, Ordering::Relaxed);
+            return;
+        };
+        let paths = plan.mixes;
         let lanes = self.lanes_for(n);
-        let ex_for = matches!(dest, Dest::Endpoint(_)).then(|| independent_finals(&exits, n));
+        let ex_for = matches!(dest, Dest::Endpoint(_)).then_some(plan.finals);
         #[cfg(feature = "test-hooks")]
         let mut log: Vec<crate::hooks::PathIds> = vec![];
         for (i, (f, mixes)) in frags.iter().zip(paths.iter()).enumerate() {
@@ -622,12 +739,15 @@ impl Client {
         (if (now % epoch_len()) as f64 > 0.75 * epoch_len() as f64 { cur + 1 } else { cur }) as u32
     }
 
-    fn make_surb_set(&self, sid: [u8; 16], epoch: u32) -> Vec<S::Surb> {
+    /// 응답용 SURB 묶음 하나 (reply_n개, 독립 경로마다 하나). 독립 경로가 모자라면 그만큼 적게 만든다.
+    fn make_surb_set(&self, dest: &Dest, sid: [u8; 16], epoch: u32) -> Vec<S::Surb> {
         let p = self.prof();
         let c = self.consensus();
-        let n = p.reply_n.min(independent_capacity(&c, None));
+        let exclude = self.exclusions(&c, dest);
+        let n = p.reply_n.min(independent_capacity(&c, None, &exclude));
+        let Some(plan) = plan_paths(&c, n, None, &exclude) else { return vec![] };
         let mut out = vec![];
-        for (mixes, lane) in disjoint_paths(&c, n).into_iter().zip(self.lanes_for(n)) {
+        for (mixes, lane) in plan.mixes.into_iter().zip(self.lanes_for(n)) {
             let mut path: Vec<Descriptor> = mixes.iter().map(|d| self.fresh(d)).collect();
             path.push(self.fresh(&lane.gateway));
             let hops: Vec<S::Hop> = path
@@ -657,8 +777,10 @@ impl Client {
     }
 
     // ------------------------------------------------------------ 스트림 내부
+    /// 셀 하나에 싣는 데이터 상한. 지금 만들 수 있는 독립 경로 수보다 많은 조각이 필요하지 않게 한다.
     fn max_data(&self, s: &StreamInner) -> usize {
-        P::max_message(self.prof().split_k.0, s.cap) - K::HDR_LEN - s.overhead
+        let k = self.prof().split_k.0.min(self.capacity(&self.consensus(), &s.dest)).max(1);
+        P::max_message(k, s.cap).saturating_sub(K::HDR_LEN + s.overhead)
     }
 
     fn send_cell(&self, s: &StreamInner, st: &mut StreamState, kind: u8, data: Vec<u8>) {
@@ -672,12 +794,16 @@ impl Client {
     }
 
     fn supply_surbs(&self, s: &StreamInner, st: &mut StreamState, mut nsets: usize) {
-        let reply_n = self.prof().reply_n.min(independent_capacity(&self.consensus(), None)).max(1);
+        let c = self.consensus();
+        let reply_n = self.prof().reply_n.min(independent_capacity(&c, None, &self.exclusions(&c, &s.dest))).max(1);
         let per = ((self.max_data(s).saturating_sub(K::SETS_HDR)) / (reply_n * S::SURB_LEN)).max(1);
         while nsets > 0 {
             let k = nsets.min(per);
             let epoch = Self::surb_epoch();
-            let sets: Vec<Vec<S::Surb>> = (0..k).map(|_| self.make_surb_set(s.sid, epoch)).collect();
+            let sets: Vec<Vec<S::Surb>> = (0..k).map(|_| self.make_surb_set(&s.dest, s.sid, epoch)).collect();
+            if sets.iter().any(Vec::is_empty) {
+                return; // 독립 응답 경로가 없다: 다음 refill에서 다시 시도
+            }
             self.send_cell(s, st, K::C_SURBS, K::pack_surb_sets(&sets, epoch));
             st.sets.extend(std::iter::repeat_n(epoch, k));
             nsets -= k;
@@ -916,7 +1042,7 @@ impl Client {
             "loops_back": g(&s.loops_back), "recv_real": g(&s.recv_real), "recv_dummy": g(&s.recv_dummy),
             "messages_split": g(&s.messages_split), "fragments_sent": g(&s.fragments_sent),
             "messages_reassembled": g(&s.messages_reassembled), "streams_opened": g(&s.streams_opened),
-            "paths_clamped": g(&s.paths_clamped),
+            "paths_clamped": g(&s.paths_clamped), "messages_refused": g(&s.messages_refused),
             "loop_rtt_ms": g(&s.loop_rtt_us) as f64 / 1000.0,
         })
     }

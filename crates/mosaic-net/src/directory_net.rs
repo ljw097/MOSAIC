@@ -191,12 +191,11 @@ pub async fn fetch_consensus(auths: &[AuthoritySpec], threshold: usize) -> Resul
 }
 
 // ---------------------------------------------------------------- 권한 서버
-fn subnet(host: &str) -> Option<String> {
-    let ip: IpAddr = host.parse().ok()?;
-    if !is_global(&ip) {
+fn subnet(ip: &IpAddr) -> Option<String> {
+    if !is_global(ip) {
         return None;
     }
-    Some(match ip {
+    Some(match *ip {
         IpAddr::V4(v) => {
             let o = v.octets();
             format!("{}.{}.{}.0/24", o[0], o[1], o[2])
@@ -251,53 +250,130 @@ impl AuthState {
     }
 }
 
+/// 권한 서버의 등록 정책.
+#[derive(Clone, Debug)]
+pub struct AdmissionPolicy {
+    /// 공인 /24 (IPv6 /48)마다 받는 노드 수. 0 = 무제한.
+    pub max_per_subnet: usize,
+    /// 있으면 이 신원 공개키만 받는다.
+    pub allowlist: Option<HashSet<Vec<u8>>>,
+    /// 사설·루프백 주소의 노드를 받는가 (시험망 전용). 받으면 /24 제한은 적용되지 않는다.
+    pub allow_private_hosts: bool,
+    /// 처음 보는 (노드, 주소, 포트)마다 그 주소로 링크 핸드셰이크를 해서, 기술자의 링크 키를 가진 노드가 정말 그
+    /// 주소에서 응답하는지 확인한다. 주소가 바뀌면 다시 확인한다.
+    pub verify_reachability: bool,
+}
+
+impl Default for AdmissionPolicy {
+    fn default() -> Self {
+        Self { max_per_subnet: 2, allowlist: None, allow_private_hosts: false, verify_reachability: true }
+    }
+}
+
+/// 도달성 확인 결과를 다시 쓰는 시간
+const REACH_TTL: u64 = 1800;
+/// (node_id, host, port)
+type ReachKey = ([u8; 16], String, u16);
+
+/// 권한 서버가 동시에 처리하는 연결 수
+const AUTH_MAX_CONNS: usize = 512;
+
 pub struct Authority {
     sk: Zeroizing<[u8; 32]>,
     pub pk: [u8; 32],
-    max_per_subnet: usize,
-    allowlist: Option<HashSet<Vec<u8>>>,
+    policy: AdmissionPolicy,
     state: Mutex<AuthState>,
+    /// (node_id, host, port) → 확인한 시각
+    reached: Mutex<HashMap<ReachKey, u64>>,
+    probing: tokio::sync::Semaphore,
 }
 
 impl Authority {
-    pub fn new(sk: [u8; 32], max_per_subnet: usize, allowlist: Option<HashSet<Vec<u8>>>) -> Arc<Self> {
+    pub fn new(sk: [u8; 32], policy: AdmissionPolicy) -> Arc<Self> {
         let pk = C::ed_public(&sk);
         Arc::new(Self {
             sk: Zeroizing::new(sk),
             pk,
-            max_per_subnet,
-            allowlist,
+            policy,
             state: Mutex::new(AuthState::default()),
+            reached: Mutex::new(HashMap::new()),
+            probing: tokio::sync::Semaphore::new(32),
         })
     }
 
+    /// 주소·허가 목록·/24 상한 검사. 기술자 주소는 IP 리터럴이어야 한다 (`Descriptor::verify`).
     fn admit(&self, st: &AuthState, d: &Descriptor) -> bool {
-        if let Some(a) = &self.allowlist {
+        if let Some(a) = &self.policy.allowlist {
             if !a.contains(&d.identity_pk) {
                 return false;
             }
         }
-        let Some(net) = subnet(&d.host) else { return true };
-        if self.max_per_subnet == 0 {
+        let Some(ip) = d.host_ip() else { return false };
+        if ip.is_unspecified() || d.port == 0 {
+            return false;
+        }
+        let Some(net) = subnet(&ip) else { return self.policy.allow_private_hosts };
+        if self.policy.max_per_subnet == 0 {
             return true;
         }
-        st.descs.values().filter(|x| x.node_id != d.node_id && subnet(&x.host).as_deref() == Some(net.as_str())).count()
-            < self.max_per_subnet
+        st.descs
+            .values()
+            .filter(|x| x.node_id != d.node_id && x.host_ip().and_then(|i| subnet(&i)).as_deref() == Some(net.as_str()))
+            .count()
+            < self.policy.max_per_subnet
+    }
+
+    /// 기술자의 주소에서 그 링크 키를 가진 노드가 응답하는가.
+    async fn reachable(&self, d: &Descriptor) -> bool {
+        if !self.policy.verify_reachability {
+            return true;
+        }
+        let key = (d.node_id, d.host.clone(), d.port);
+        let now = unix_now();
+        if self.reached.lock().is_ok_and(|r| r.get(&key).is_some_and(|t| now.saturating_sub(*t) < REACH_TTL)) {
+            return true;
+        }
+        let Ok(_permit) = self.probing.try_acquire() else { return false };
+        let Ok(x) = <[u8; 32]>::try_from(d.link_pk.as_slice()) else { return false };
+        let ok = matches!(
+            timeout(Duration::from_secs(5), crate::link::connect(&d.host, d.port, &x, &d.mlkem_pk)).await,
+            Ok(Ok(_))
+        );
+        if ok {
+            if let Ok(mut r) = self.reached.lock() {
+                r.retain(|_, t| now.saturating_sub(*t) < REACH_TTL);
+                if r.len() < 1_000_000 {
+                    r.insert(key, now);
+                }
+            }
+        } else {
+            tracing::info!("authority: {}:{} did not answer with the descriptor's link key", d.host, d.port);
+        }
+        ok
+    }
+
+    async fn register_descriptor(&self, req: &Value) -> Value {
+        let now = unix_now();
+        let Ok(d) = Descriptor::from_json(&req["descriptor"]) else { return json!({"ok": false}) };
+        let pre =
+            d.verify() && now.abs_diff(d.published) < 600 && self.state.lock().is_ok_and(|st| self.admit(&st, &d));
+        if !pre || !self.reachable(&d).await {
+            return json!({"ok": false});
+        }
+        let Ok(mut st) = self.state.lock() else { return json!({"ok": false}) };
+        if !self.admit(&st, &d) {
+            return json!({"ok": false}); // 확인하는 동안 같은 대역이 찼다
+        }
+        if st.descs.get(&d.node_id).is_none_or(|o| o.published <= d.published) {
+            st.add(d, now);
+        }
+        json!({"ok": true})
     }
 
     fn handle(&self, req: &Value) -> Value {
         let now = unix_now();
         let fresh = |p: u64| now.abs_diff(p) < 600;
         match req.get("op").and_then(Value::as_str) {
-            Some("register") => {
-                let Ok(d) = Descriptor::from_json(&req["descriptor"]) else { return json!({"ok": false}) };
-                let Ok(mut st) = self.state.lock() else { return json!({"ok": false}) };
-                let ok = d.verify() && fresh(d.published) && self.admit(&st, &d);
-                if ok && st.descs.get(&d.node_id).is_none_or(|o| o.published <= d.published) {
-                    st.add(d, now);
-                }
-                json!({"ok": ok})
-            }
             Some("publish_service") => {
                 let Ok(d) = ServiceDescriptor::from_json(&req["descriptor"]) else { return json!({"ok": false}) };
                 let Ok(mut st) = self.state.lock() else { return json!({"ok": false}) };
@@ -342,10 +418,13 @@ impl Authority {
     }
 
     pub async fn serve(self: Arc<Self>, listener: TcpListener) {
+        let conns = Arc::new(tokio::sync::Semaphore::new(AUTH_MAX_CONNS));
         loop {
             let Ok((stream, _)) = listener.accept().await else { continue };
+            let Ok(permit) = conns.clone().try_acquire_owned() else { continue }; // 넘치면 끊는다
             let me = self.clone();
             tokio::spawn(async move {
+                let _permit = permit;
                 let (r, mut w) = stream.into_split();
                 let mut reader = BufReader::new(r).take(1 << 16); // 요청 한 줄 64KB 상한
                 let mut line = String::new();
@@ -353,6 +432,9 @@ impl Authority {
                     return;
                 }
                 let resp = match serde_json::from_str::<Value>(&line) {
+                    Ok(req) if req.get("op").and_then(Value::as_str) == Some("register") => {
+                        me.register_descriptor(&req).await
+                    }
                     Ok(req) => me.handle(&req),
                     Err(_) => json!({"ok": false}),
                 };
@@ -395,7 +477,7 @@ mod tests {
     /// 같은 주기 안에서는 언제 받아도 같은 노드 목록. 주기 중간의 합류·재등록은 다음 주기부터 보인다.
     #[test]
     fn period_snapshot_is_fixed() {
-        let a = Authority::new(*C::ed_keygen().0, 0, None);
+        let a = Authority::new(*C::ed_keygen().0, AdmissionPolicy::default());
         let start = crate::period_start();
         let k1 = NodeKeys::generate();
         a.add_descriptor(desc(1, &k1), start.saturating_sub(10));

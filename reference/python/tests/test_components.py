@@ -27,16 +27,16 @@ def test_descriptor_signature():
 
 def _authority_doc(descs):
     sk, _ = C.ed_keygen()
-    a = Authority(sk, "127.0.0.1", 0)
+    a = Authority(sk, "127.0.0.1", 0, allow_private_hosts=True)
     for d in descs:
         a.add_descriptor(d, at=0)
     return a, a.signed_document()
 
 
 def test_consensus_threshold_blocks_rogue_authority():
-    honest = [Descriptor.create(NodeKeys.generate(), r, "h", i) for i, r in
+    honest = [Descriptor.create(NodeKeys.generate(), r, "10.9.0.1", i + 1) for i, r in
               enumerate(["gateway", "mix", "mix", "mix", "exit"])]
-    rogue_node = Descriptor.create(NodeKeys.generate(), "exit", "evil", 9)
+    rogue_node = Descriptor.create(NodeKeys.generate(), "exit", "10.66.6.6", 9)
     a1, d1 = _authority_doc(honest)
     a2, d2 = _authority_doc(honest)
     a3, d3 = _authority_doc(honest + [rogue_node])
@@ -115,12 +115,12 @@ def test_consensus_is_fixed_within_a_period(monkeypatch):
     now = [1_800_000_030.0]                      # 주기 [1_800_000_000, +60) 의 중간
     monkeypatch.setattr(_t, "time", lambda: now[0])
     sk, _ = C.ed_keygen()
-    a = Authority(sk, "127.0.0.1", 0)
-    old = [Descriptor.create(NodeKeys.generate(), r, "h", i) for i, r in enumerate(["gateway", "mix", "exit"])]
+    a = Authority(sk, "127.0.0.1", 0, allow_private_hosts=True)
+    old = [Descriptor.create(NodeKeys.generate(), r, "10.9.0.1", i + 1) for i, r in enumerate(["gateway", "mix", "exit"])]
     for d in old:
         a.add_descriptor(d, at=1_799_999_990)    # 이번 주기 시작 전
     first = a.signed_document()
-    late = Descriptor.create(NodeKeys.generate(), "mix", "h", 9)
+    late = Descriptor.create(NodeKeys.generate(), "mix", "10.9.0.1", 9)
     a.add_descriptor(late, at=now[0])            # 주기 중간에 합류
     now[0] += 20
     second = a.signed_document()
@@ -140,12 +140,12 @@ def test_reregistration_mid_period_keeps_old_descriptor():
     권한 서버들이 서로 다른 순간의 기술자를 실으면 다이제스트 투표가 갈려 노드가 합의에서 빠질 수 있다."""
     from mosaic import directory as D
     sk, _ = C.ed_keygen()
-    a = Authority(sk, "127.0.0.1", 0)
+    a = Authority(sk, "127.0.0.1", 0, allow_private_hosts=True)
     k = NodeKeys.generate()
-    d1 = Descriptor.create(k, "mix", "h", 1)
+    d1 = Descriptor.create(k, "mix", "10.9.0.1", 1)
     a.add_descriptor(d1, at=0)
     doc1 = a.signed_document()["doc"]["descriptors"]
-    d2 = Descriptor.create(k, "mix", "h", 2)     # 같은 노드, 다른 내용
+    d2 = Descriptor.create(k, "mix", "10.9.0.1", 2)     # 같은 노드, 다른 내용
     a.add_descriptor(d2)                          # 지금 등록 → 다음 주기부터
     doc2 = a.signed_document()["doc"]["descriptors"]
     assert doc1 == doc2 and doc2[0]["port"] == 1

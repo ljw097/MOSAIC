@@ -62,7 +62,9 @@ Give clients and nodes this authority spec:  dir1.example.org:7000:6f1d…
 `threshold`(권한 서버 3대면 보통 2)를 써야 합니다.
 
 `authority.toml`의 선택 설정: `max-per-subnet`(공인 /24당 노드 수, 기본 2), `allowlist`(노드 신원 키 목록 파일. 목록 밖
-노드는 거부), `metrics`.
+노드는 거부), `metrics`. 권한 서버는 호스트가 공인 IP 주소가 아닌 기술자를 거부하고, 노드를 받기 전에 그 주소로 링크를 열어
+노드가 정말 그 키로 응답하는지 확인합니다. 그래서 권한 서버는 모든 노드의 포트에 닿을 수 있어야 합니다.
+`allow-private-hosts`(사설·루프백 주소)는 시험망 전용입니다.
 
 시작합니다(systemd는 §6): `mosaic authority --config /var/lib/mosaic/authority.toml`
 
@@ -83,6 +85,13 @@ sudo -u mosaic mosaic node --config /var/lib/mosaic/node.toml
 
 노드는 권한 서버에 등록하고, 다음 **합의 주기**(기본 5분)가 시작될 때 노드 목록에 나타납니다. 지표 엔드포인트(§9)의
 `mosaic_node_consensus_nodes`로 확인하십시오.
+
+기술자에는 호스트 이름이 아니라 **IP 주소**가 실립니다. `public-host`가 이름이면 노드가 시작할 때 한 번 해석해 그 주소를
+싣습니다 (주소가 바뀌면 노드를 다시 시작하십시오). 기술자의 포트는 권한 서버, 다른 노드, 클라이언트가 닿을 수 있어야 합니다.
+
+자원 상한 (기본값은 대부분의 호스트에 맞습니다. [설정](configuration.md#mosaic-node) 참고): 받는 링크 `max-conns`(4096),
+`max-conns-per-ip`(32), `idle-timeout`(120초), 게이트웨이의 `client-rate`(클라이언트 링크당 초당 200 프레임)와
+`mailbox-budget-mb`(256). 한 NAT 뒤의 사용자가 많은 게이트웨이는 `max-conns-per-ip`를 올리십시오.
 
 ## 6. systemd로 실행
 
@@ -144,6 +153,11 @@ curl -s 127.0.0.1:9101/healthz          # "ok"
 | `mosaic_node_replays_total` | 거부한 재전송 | 급증 (능동 재전송 공격) |
 | `mosaic_node_replay_cache_full_total` | 캐시가 가득 차 거부한 패킷 | 증가하면 언제든 |
 | `mosaic_node_packets_dropped_total` | 정책에 따라 버린 패킷 | 증가 |
+| `mosaic_node_replay_cache_entries` | 이번 epoch 재전송 캐시의 태그 수 (400만에서 새 패킷 거부) | 200만 초과 (노드도 경고를 남긴다) |
+| `mosaic_node_conns_refused_total`, `mosaic_node_open_links` | 연결 상한으로 거절한 링크 / 지금 열린 링크 | 거절이 늘어남 (연결 폭주, 또는 IP당 상한을 올려야 할 NAT) |
+| `mosaic_node_rate_limited_total` | 링크별 속도 제한으로 버린 프레임 | 꾸준히 증가 |
+| `mosaic_node_overload_dropped_total` | 지연 대기열이나 우편함 예산이 차서 버린 패킷 | 증가하면 언제든 |
+| `mosaic_node_mailboxes`, `mosaic_node_mailbox_bytes`, `mosaic_node_no_mailbox_total` | 게이트웨이 우편함 수, 쌓인 바이트, 등록되지 않은 우편함으로 온 전달 | 바이트가 예산에 가까움 |
 | `mosaic_node_consensus_nodes` | 쓰고 있는 노드 목록의 노드 수 | 급감 |
 | `mosaic_node_consensus_valid_after_seconds` | 쓰고 있는 주기의 시작 시각 | 지금보다 두 주기 넘게 뒤처짐 |
 | `mosaic_authority_registered_nodes`, `_published_services` | 권한 서버 상태 | 급감 |
@@ -208,7 +222,8 @@ mosaic check --target 127.0.0.1:8443 --site shop.example --well-known /var/lib/m
 - [ ] 모든 기계의 시계를 NTP로 맞췄다.
 - [ ] 키는 0600, `mosaic` 소유. `serve.key`와 `authority.key`는 암호화해 백업했다.
 - [ ] 지표 엔드포인트는 루프백이나 내부망에만 묶었다.
-- [ ] 테스트망이 아닌 곳에서는 `allow-private`가 꺼져 있다.
+- [ ] 테스트망이 아닌 곳에서는 `allow-private`(출구)와 `allow-private-hosts`(권한 서버)가 꺼져 있다.
+- [ ] 모든 노드의 `public-host`가 공인 IP 주소(또는 그 주소로 해석되는 이름)이고, 권한 서버에서 닿는다.
 - [ ] 노드·서비스 호스트에 외부로 연결하는 다른 서비스가 없다(특히 `.mosaic`).
 - [ ] 서비스와 엔드포인트가 `mosaic check`(MHS-1)를 통과한다.
 - [ ] 릴리스 실행 파일을 `SHA256SUMS`로 확인했고, 최신으로 유지한다.

@@ -4,6 +4,7 @@
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::Duration;
 
 mod check;
 mod config;
@@ -15,9 +16,9 @@ use mosaic_browser::i18n::LANG_CODES;
 use mosaic_browser::server::BrowserServer;
 use mosaic_core::crypto as C;
 use mosaic_net::client::{profile, Client};
-use mosaic_net::directory_net::{write_private, Authority, AuthoritySpec, NodeKeys};
+use mosaic_net::directory_net::{write_private, AdmissionPolicy, Authority, AuthoritySpec, NodeKeys};
 use mosaic_net::endpoint::{EndpointHost, EndpointKeys};
-use mosaic_net::node::{Node, NodeConfig};
+use mosaic_net::node::{Node, NodeConfig, NodeLimits};
 use mosaic_net::service::{ServiceHost, ServiceKeys};
 use mosaic_net::{socks, testnet, NetError};
 use ops::{banner, shutdown_signal, MetricsSource};
@@ -145,6 +146,12 @@ enum Cmd {
         /// File of allowed node identity public keys (hex, one per line); other nodes are refused
         #[arg(long)]
         allowlist: Option<PathBuf>,
+        /// Accept nodes on private and loopback addresses (test networks only)
+        #[arg(long)]
+        allow_private_hosts: bool,
+        /// Don't check that a registering node answers at its address with its link key
+        #[arg(long)]
+        no_verify_reachability: bool,
         /// Serve Prometheus metrics on this address (e.g. 127.0.0.1:9100)
         #[arg(long)]
         metrics: Option<String>,
@@ -160,7 +167,8 @@ enum Cmd {
         /// Address to listen on, host:port
         #[arg(long, default_value = "0.0.0.0:7100")]
         listen: String,
-        /// Host name or IP that other nodes and clients connect to
+        /// IP address (or a host name, resolved once at start) that other nodes and clients connect to.
+        /// Descriptors carry the IP address.
         #[arg(long)]
         public_host: Option<String>,
         /// Directory authority, host:port:pubkey (repeat)
@@ -169,6 +177,21 @@ enum Cmd {
         /// How many authorities must agree on a node
         #[arg(long, default_value_t = 1)]
         threshold: usize,
+        /// Maximum accepted links at once
+        #[arg(long, default_value_t = 4096)]
+        max_conns: usize,
+        /// Maximum accepted links at once from one IP address
+        #[arg(long, default_value_t = 32)]
+        max_conns_per_ip: usize,
+        /// Close a link after this many seconds without a frame
+        #[arg(long, default_value_t = 120)]
+        idle_timeout: u64,
+        /// Gateway: frames per second one client link may send (bursts of twice this)
+        #[arg(long, default_value_t = 200.0)]
+        client_rate: f64,
+        /// Gateway: memory for queued mailbox messages, in MiB
+        #[arg(long, default_value_t = 256)]
+        mailbox_budget_mb: usize,
         /// Operator family; use the same value on every node you run
         #[arg(long, default_value = "")]
         family: String,
@@ -351,6 +374,27 @@ fn level_name(profile: &str) -> &'static str {
     }
 }
 
+/// 기술자에 실을 IP 주소. 이름이면 시작할 때 한 번 해석한다 (기술자는 IP 리터럴만 받는다).
+async fn public_ip(host: &str, port: u16) -> Result<String, NetError> {
+    let ip = match host.parse::<std::net::IpAddr>() {
+        Ok(ip) => ip,
+        Err(_) => tokio::net::lookup_host((host, port))
+            .await?
+            .next()
+            .map(|a| a.ip())
+            .ok_or_else(|| NetError::Other(format!("could not resolve public host {host:?}")))?,
+    };
+    if ip.is_unspecified() {
+        return Err(NetError::Other(
+            "set --public-host to the IP address other nodes and clients reach this node at".into(),
+        ));
+    }
+    if ip.to_string() != host {
+        tracing::info!("public host {host} resolved to {ip}; descriptors carry the IP address");
+    }
+    Ok(ip.to_string())
+}
+
 fn hostport(s: &str) -> Result<(String, u16), NetError> {
     let (h, p) = s.rsplit_once(':').ok_or(NetError::Proto("expected host:port"))?;
     let p = p.parse().map_err(|_| NetError::Proto("bad port"))?;
@@ -524,7 +568,16 @@ async fn run(cli: Cli) -> Result<(), NetError> {
                 force,
             })?;
         }
-        Cmd::Authority { key, listen, public_host, max_per_subnet, allowlist, metrics } => {
+        Cmd::Authority {
+            key,
+            listen,
+            public_host,
+            max_per_subnet,
+            allowlist,
+            allow_private_hosts,
+            no_verify_reachability,
+            metrics,
+        } => {
             let sk: [u8; 32] = if key.exists() {
                 ops::check_key_permissions(&key);
                 hex::decode(std::fs::read_to_string(&key)?.trim())
@@ -552,7 +605,15 @@ async fn run(cli: Cli) -> Result<(), NetError> {
                 None => None,
             };
             let (h, p) = hostport(&listen)?;
-            let a = Authority::new(sk, max_per_subnet, allow);
+            let a = Authority::new(
+                sk,
+                AdmissionPolicy {
+                    max_per_subnet,
+                    allowlist: allow,
+                    allow_private_hosts,
+                    verify_reachability: !no_verify_reachability,
+                },
+            );
             let l = TcpListener::bind((h.as_str(), p)).await?;
             let p = l.local_addr()?.port();
             println!("[mosaic] authority spec: {}:{}:{}", public_host.unwrap_or(h), p, hex::encode(a.pk));
@@ -570,6 +631,11 @@ async fn run(cli: Cli) -> Result<(), NetError> {
             public_host,
             authority,
             threshold,
+            max_conns,
+            max_conns_per_ip,
+            idle_timeout,
+            client_rate,
+            mailbox_budget_mb,
             family,
             loop_rate,
             downstream_rate,
@@ -582,11 +648,12 @@ async fn run(cli: Cli) -> Result<(), NetError> {
             }
             let keys = NodeKeys::load_or_create(&key)?;
             let (h, p) = hostport(&listen)?;
+            let public_ip = public_ip(public_host.as_deref().unwrap_or(&h), p).await?;
             let nc = NodeConfig {
                 role: role.clone(),
                 listen_host: h.clone(),
                 port: p,
-                public_host: public_host.unwrap_or_else(|| h.clone()),
+                public_host: public_ip,
                 authorities: auths(&authority)?,
                 threshold,
                 loop_rate,
@@ -595,6 +662,14 @@ async fn run(cli: Cli) -> Result<(), NetError> {
                 allow_private,
                 upstream_proxy: upstream_proxy.as_deref().map(hostport).transpose()?,
                 name: role.clone(),
+                limits: NodeLimits {
+                    max_conns,
+                    max_conns_per_ip,
+                    idle_timeout: Duration::from_secs(idle_timeout.max(10)),
+                    client_frames_per_sec: client_rate,
+                    mailbox_bytes: mailbox_budget_mb << 20,
+                    ..NodeLimits::default()
+                },
             };
             let n = Node::new(nc, keys)?;
             n.start().await?;

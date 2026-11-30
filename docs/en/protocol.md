@@ -10,7 +10,8 @@ Contents: [1. Primitives](#1-cryptographic-primitives) · [2. Packets](#2-packet
 [3. Links](#3-link-layer) · [4. Splitting](#4-diamond-split-layer-ssms) · [5. Cells](#5-end-to-end-cells-client--exit) ·
 [6. Services](#6-native-services-mosaic) · [6b. Endpoints](#6b-multi-entry-endpoints-public-servers) ·
 [7. HTTPS-only](#7-browser-https-only-policy) · [8. Scheduling](#8-traffic-scheduling) ·
-[8b. Key rotation](#8b-sphinx-key-rotation-epochs) · [8c. Replay cache](#8c-replay-cache) · [9. Directory](#9-directory)
+[8b. Key rotation](#8b-sphinx-key-rotation-epochs) · [8c. Replay cache](#8c-replay-cache) ·
+[8d. Node resource limits](#8d-node-resource-limits) · [9. Directory](#9-directory)
 
 ## 1. Cryptographic primitives
 
@@ -108,10 +109,17 @@ FRAGMENT (Sphinx body, ≤ 8176 B) = 0xF5 ‖ msg_id(16) ‖ idx(1) ‖ k(1) ‖
   a message that exhausts them is marked done and never retried).
 - One fragment carries up to 8120 B (8176 − 56 B header); the largest message is `k·8120 − 16` B.
   Messages that fit in one fragment use k = 1, i.e. n replicas.
-- Path selection: fragment i uses gateway `lanes[(off + i) mod G]`. In each mix layer, nodes are grouped into
-  **independence groups** (§9) and every fragment of a message takes a different group; paths never share a group.
-  If there are fewer groups than n, n is reduced instead of reusing a node (`paths_clamped`). All fragments go to the
-  same exit (the right-hand corner of the diamond) unless the destination is a service or an endpoint.
+- Path selection: fragment i uses gateway `lanes[(off + i) mod G]`. Mixes are grouped into **independence groups**
+  (§9). Every hop of every fragment of a message (L1, L2, L3, and for endpoints the exit) is in a **different**
+  group: one group carries at most one fragment of a message. The groups of the client's own gateways and of the
+  destination (the exit, or a service's intro gateways) are excluded. The assignment is a bipartite matching (slots
+  = layer × fragment, edges = groups with a node in that layer), so it is found whenever one exists.
+  - If fewer than n independent paths exist, n is reduced (`paths_clamped`), keeping k ≥ the size-required minimum.
+  - If even the size-required minimum is not available, the message is **not sent** (`messages_refused`). There is
+    no fallback that reuses a group. Streams size their cells to the current capacity so this only happens on a
+    network too small to give one independent path.
+  - All fragments go to the same exit (the right-hand corner of the diamond) unless the destination is a service or
+    an endpoint.
 - Replies: the client hands over SURB **sets** (n SURBs over disjoint paths). The exit splits each reply cell
   `reply_k`-of-n and puts one fragment into each SURB of a set.
 
@@ -209,7 +217,26 @@ allow `http://` because they are inside an E2E tunnel.
 
 There is one cache per epoch key, created and erased with the key. It remembers the tag (first 16 bytes) of every
 packet processed while the key is alive. When it reaches its limit (default 4 million) new packets are refused
-(fail-closed) rather than forgetting old tags.
+(fail-closed) rather than forgetting old tags. Filling it takes millions of valid packets per epoch; the rate
+limits in §8d make that expensive, and `mosaic_node_replay_cache_entries` plus a log warning above 50 % show it
+coming.
+
+## 8d. Node resource limits
+
+Defaults in parentheses; `mosaic node --help` lists the flags.
+
+- **Mailboxes** exist only after a REGISTER (proof of the mailbox secret). A DELIVER_MAILBOX for an unregistered id
+  is dropped (`mosaic_node_no_mailbox_total`) and allocates nothing. All queues share one byte budget
+  (`--mailbox-budget-mb`, 256 MiB); deliveries beyond it are dropped. Each mailbox holds at most 4096 messages for
+  10 minutes. A mailbox whose link has been gone for 10 minutes is deleted with its messages.
+- **Links**: at most `--max-conns` (4096) accepted links, `--max-conns-per-ip` (32) per source address. A link with
+  no frame for `--idle-timeout` (120 s) is closed; nodes send a DUMMY on their outgoing links every quarter of that,
+  clients already send cover traffic continuously.
+- **Rates** (token bucket, bursts of twice the rate): a gateway accepts `--client-rate` (200) FORWARD frames per
+  second per client link. A link from an address that is not a node in the current consensus may send 50 PACKET
+  frames per second; nodes in the consensus are not limited. Both checks run before any Sphinx work.
+- **Delayed packets**: at most 32768 packets wait in mixing delays at once; more are dropped.
+- **Authority**: at most 512 connections at once and 32 concurrent reachability checks.
 
 ## 9. Directory
 
@@ -233,6 +260,17 @@ packet processed while the key is alive. When it reaches its limit (default 4 mi
   least `threshold` documents. Each authority gets one vote per descriptor; a malformed document or descriptor is
   skipped on its own.
 - Mix layers: sort mixes by `H("layer", epoch, node_id)` and assign layers round-robin.
-- Authorities limit nodes per public /24 (IPv6 /48) (default 2) and support an allowlist.
-- **Independence groups** come from the signed `family` of a descriptor, then the public /16 (IPv6 /32), then the
-  node itself. The fragments of one message cross a different group in every layer, and no path repeats a group.
+- **Hosts are IP literals.** A descriptor whose `host` is not an IP address is invalid (`verify` fails), so
+  authorities refuse it and clients drop it from the consensus. Host names would let one machine appear under many
+  names and dodge every address-based rule below. `mosaic node --public-host NAME` resolves the name once at start
+  and publishes the address.
+- **Admission** (authority): IP-literal host, not unspecified, port ≠ 0; private and loopback addresses only with
+  `--allow-private-hosts` (test networks); at most `--max-per-subnet` nodes per public /24 (IPv6 /48) (default 2);
+  optional allowlist. Then a **reachability check**: the authority opens a link to `host:port` with the
+  descriptor's link keys. Only a node holding those keys can complete the handshake, so a descriptor can't claim an
+  address (and its /16) that its operator doesn't control. The result is cached for 30 minutes per
+  `(node_id, host, port)`; a new address is checked again. Nodes start listening before they register.
+- **Independence groups** are connected components: two nodes are in one group if they share the signed `family`
+  **or** the public /16 (IPv6 /32), transitively. The group's name is its smallest node_id. A family label can merge
+  nodes but can never split one network into several groups. Nodes on private addresses with no family are each
+  their own group (test networks).

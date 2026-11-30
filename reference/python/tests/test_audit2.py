@@ -12,8 +12,9 @@ from mosaic import e2e as E
 from mosaic import split as P
 from mosaic.browser.fetcher import CookieJar
 from mosaic.browser.psl import is_public_suffix, site_of
-from mosaic.client import disjoint_paths, independent_capacity, independent_finals
+from mosaic.client import independent_capacity, plan_paths
 from mosaic.directory import Authority, Consensus, Descriptor, NodeKeys, ServiceKeys, build_consensus
+from mosaic import directory as D
 from mosaic.node import ReplayCache
 
 
@@ -129,14 +130,14 @@ def test_replay_cache_never_forgets_and_fails_closed():
 
 # ---------------------------------------------------------------- MOSAIC-05 + 추가: 합의
 def _doc(auth_sk, descs_json):
-    a = Authority(auth_sk, "127.0.0.1", 0)
+    a = Authority(auth_sk, "127.0.0.1", 0, allow_private_hosts=True)
     doc = {"epoch": 1, "descriptors": descs_json, "services": []}
     from mosaic.directory import canonical
     return a.pk, {"authority": a.pk.hex(), "doc": doc, "sig": C.ed_sign(auth_sk, b"MOSAIC-consensus" + canonical(doc)).hex()}
 
 
 def test_malformed_records_do_not_break_consensus():
-    good = [Descriptor.create(NodeKeys.generate(), r, "h", i).to_json()
+    good = [Descriptor.create(NodeKeys.generate(), r, "10.9.0.1", i + 1).to_json()
             for i, r in enumerate(["gateway", "mix", "mix", "mix", "exit"])]
     sks = [C.ed_keygen()[0] for _ in range(3)]
     pk1, d1 = _doc(sks[0], good + [{"node_id": 7}, {"garbage": True}, "not-a-dict"])   # 서명은 맞지만 형식이 깨짐
@@ -148,8 +149,8 @@ def test_malformed_records_do_not_break_consensus():
 
 
 def test_single_authority_cannot_double_vote():
-    rogue = Descriptor.create(NodeKeys.generate(), "exit", "evil", 9).to_json()
-    honest = [Descriptor.create(NodeKeys.generate(), r, "h", i).to_json()
+    rogue = Descriptor.create(NodeKeys.generate(), "exit", "10.66.6.6", 9).to_json()
+    honest = [Descriptor.create(NodeKeys.generate(), r, "10.9.0.1", i + 1).to_json()
               for i, r in enumerate(["gateway", "mix", "mix", "mix", "exit"])]
     sks = [C.ed_keygen()[0] for _ in range(3)]
     pk1, d1 = _doc(sks[0], honest + [rogue, rogue, rogue])     # 같은 기술자를 여러 번 넣어 혼자 임계값을 노림
@@ -172,32 +173,68 @@ def _consensus(layer_specs):
     return c
 
 
+def _assert_disjoint(c, plan, exclude=frozenset()):
+    seen = set()
+    for d in [h for p in plan.mixes for h in p] + plan.finals:
+        g = c.group(d.node_id)
+        assert g not in exclude and g not in seen            # 그룹 하나는 메시지당 조각 하나까지
+        seen.add(g)
+
+
 def test_family_and_subnet_grouping_limits_fanout():
     fam = [("opA", "10.0.0.1")] * 6 + [("", f"10.0.1.{i}") for i in range(3)]   # 운영자 A가 노드 6개를 돌린다
     c = _consensus([fam])                                    # 계층 배정은 해시로 섞인다
     cap = independent_capacity(c)
+    assert cap >= 1
     for _ in range(50):
-        paths = disjoint_paths(c, cap)
-        for layer in range(3):
-            groups = [p[layer].independence_group() for p in paths]
-            assert len(groups) == len(set(groups))           # 한 계층에서 같은 운영자·대역이 두 조각을 보지 않는다
-    # 공인 IP는 같은 /16이면 한 그룹
-    a = Descriptor.create(NodeKeys.generate(), "mix", "8.8.4.4", 1)
-    b = Descriptor.create(NodeKeys.generate(), "mix", "8.8.8.8", 1)
-    assert a.independence_group() == b.independence_group()
-    assert Descriptor.create(NodeKeys.generate(), "mix", "1.1.1.1", 1).independence_group() != a.independence_group()
+        _assert_disjoint(c, plan_paths(c, cap))
+    assert plan_paths(c, cap + 1) is None                    # 그룹을 다시 쓰는 대체 경로는 없다
+
+
+def test_family_cannot_split_a_network():
+    """그룹 = (같은 패밀리 또는 같은 공인 /16)의 연결 성분. 패밀리 이름으로 한 /16을 나눌 수 없다."""
+    a = Descriptor.create(NodeKeys.generate(), "mix", "8.8.4.4", 1, family="alpha")
+    b = Descriptor.create(NodeKeys.generate(), "mix", "8.8.8.8", 1, family="beta")
+    x = Descriptor.create(NodeKeys.generate(), "mix", "1.1.1.1", 1, family="alpha")
+    y = Descriptor.create(NodeKeys.generate(), "mix", "9.9.9.9", 1)
+    c = Consensus(1, {d.node_id: d for d in (a, b, x, y)})
+    c.assign_layers()
+    assert c.group(a.node_id) == c.group(b.node_id) == c.group(x.node_id)
+    assert c.group(a.node_id) != c.group(y.node_id)
+
+
+def test_groups_match_rust_rule():
+    """Rust와 같은 대표(성분에서 가장 작은 node_id)."""
+    ds = [Descriptor.create(NodeKeys.generate(), "mix", ip, 1, family=f)
+          for ip, f in [("8.8.4.4", ""), ("8.8.8.8", "z"), ("1.1.1.1", "z"), ("10.0.0.1", "")]]
+    g = D.independence_groups({d.node_id: d for d in ds})
+    comp = sorted(d.node_id for d in ds[:3])
+    assert {g[d.node_id] for d in ds[:3]} == {"grp:" + comp[0].hex()}
+    assert g[ds[3].node_id] == "grp:" + ds[3].node_id.hex()
+
+
+def test_host_names_are_rejected():
+    named = Descriptor.create(NodeKeys.generate(), "mix", "mix1.example.org", 1)
+    assert not named.verify()                                # 기술자 주소는 IP 리터럴만
 
 
 def test_endpoint_exits_are_independent():
-    exits = [Descriptor.create(NodeKeys.generate(), "exit", "10.0.0.1", i, family="opX") for i in range(3)] + \
-            [Descriptor.create(NodeKeys.generate(), "exit", "10.0.0.2", 9)]
-    picks = independent_finals(exits, 2)
-    assert picks[0].independence_group() != picks[1].independence_group()
+    nodes = [Descriptor.create(NodeKeys.generate(), "gateway", "10.0.9.1", 1)]
+    nodes += [Descriptor.create(NodeKeys.generate(), "mix", f"10.0.8.{i}", 1) for i in range(9)]
+    nodes += [Descriptor.create(NodeKeys.generate(), "exit", "10.0.0.1", i + 1, family="opX") for i in range(3)]
+    nodes += [Descriptor.create(NodeKeys.generate(), "exit", "10.0.0.2", 9)]
+    c = Consensus(1, {d.node_id: d for d in nodes})
+    c.assign_layers()
+    exits = c.by_role("exit")
+    assert independent_capacity(c, exits) == 2
+    for _ in range(20):
+        _assert_disjoint(c, plan_paths(c, 2, exits))
+    assert plan_paths(c, 3, exits) is None
 
 
 def test_authority_subnet_limit_and_allowlist():
     sk, _ = C.ed_keygen()
-    a = Authority(sk, "127.0.0.1", 0, max_per_subnet=2)
+    a = Authority(sk, "127.0.0.1", 0, max_per_subnet=2, allow_private_hosts=True, verify_reachability=False)
     for i in range(5):
         d = Descriptor.create(NodeKeys.generate(), "mix", f"45.33.32.{i + 1}", 7000)
         if a.admit(d):
@@ -205,8 +242,11 @@ def test_authority_subnet_limit_and_allowlist():
     assert len(a.descs) == 2                                 # 같은 /24에서는 2개까지만
     assert a.admit(Descriptor.create(NodeKeys.generate(), "mix", "45.79.1.1", 7000))
     assert a.admit(Descriptor.create(NodeKeys.generate(), "mix", "127.0.0.1", 7000))   # 테스트망 주소는 제한 없음
+    assert not a.admit(Descriptor.create(NodeKeys.generate(), "mix", "0.0.0.0", 7000))
+    strict = Authority(sk, "127.0.0.1", 0, verify_reachability=False)
+    assert not strict.admit(Descriptor.create(NodeKeys.generate(), "mix", "127.0.0.1", 7000))  # 사설 주소는 거부
     k = NodeKeys.generate()
-    b = Authority(sk, "127.0.0.1", 0, allowlist={k.identity_pk})
+    b = Authority(sk, "127.0.0.1", 0, allowlist={k.identity_pk}, allow_private_hosts=True, verify_reachability=False)
     assert b.admit(Descriptor.create(k, "mix", "127.0.0.1", 1))
     assert not b.admit(Descriptor.create(NodeKeys.generate(), "mix", "127.0.0.1", 1))
 

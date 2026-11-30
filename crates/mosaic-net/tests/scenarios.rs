@@ -165,6 +165,11 @@ async fn captured_mix_cannot_block_or_see_whole_messages() {
         }
         let seen = msg.iter().map(|p| p.iter().filter(|x| **x == evil_id).count()).sum::<usize>();
         assert!(seen <= ceil_div(n, 4));
+        // No group is reused: on loopback every node is its own group, so a mix appears at most once per message
+        // across all fragments and layers.
+        let mixes: Vec<[u8; 16]> = msg.iter().flat_map(|p| p[1..=3].to_vec()).collect();
+        let uniq: std::collections::HashSet<_> = mixes.iter().collect();
+        assert_eq!(uniq.len(), mixes.len(), "a mix carried two fragments of one message");
     }
     assert!(
         log.iter().any(|m| m.iter().map(|p| p[0]).collect::<std::collections::HashSet<_>>().len() > 1),
@@ -307,6 +312,7 @@ async fn mailbox_cannot_be_hijacked_with_public_id() {
             allow_private: false,
             upstream_proxy: None,
             name: "gw".into(),
+            limits: Default::default(),
         },
         keys,
     )

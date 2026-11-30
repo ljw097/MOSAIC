@@ -1,5 +1,6 @@
 //! Directory security: consensus voting, authority admission, signed descriptors and path independence.
-//! Ported from the Python reference suite (test_components, test_audit2, test_security_regressions).
+//! Ported from the Python reference suite (test_components, test_audit2, test_security_regressions), plus the
+//! regressions of the fifth review (host names, family splitting, group reuse, reachability).
 #![allow(clippy::unwrap_used)]
 
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -7,8 +8,9 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use mosaic_core::crypto as C;
 use mosaic_core::directory::{build_consensus, sign_document, unix_now, Consensus, Descriptor};
 use mosaic_core::sphinx::HopKey;
-use mosaic_net::client::{disjoint_paths, independent_capacity, independent_finals};
-use mosaic_net::directory_net::{fetch_consensus, register, Authority, AuthoritySpec, NodeKeys};
+use mosaic_net::client::{independent_capacity, plan_paths, PathPlan};
+use mosaic_net::directory_net::{fetch_consensus, register, AdmissionPolicy, Authority, AuthoritySpec, NodeKeys};
+use mosaic_net::node::{Node, NodeConfig};
 use serde_json::{json, Value};
 use tokio::net::TcpListener;
 
@@ -38,7 +40,7 @@ fn new(role: &str, host: &str, port: u16) -> Descriptor {
 }
 
 fn honest() -> Vec<Descriptor> {
-    ["gateway", "mix", "mix", "mix", "exit"].iter().enumerate().map(|(i, r)| new(r, "h", i as u16)).collect()
+    ["gateway", "mix", "mix", "mix", "exit"].iter().enumerate().map(|(i, r)| new(r, "10.9.0.1", i as u16 + 1)).collect()
 }
 
 /// A document signed by a fresh authority key, with arbitrary descriptor JSON.
@@ -55,7 +57,7 @@ fn js(v: &[Descriptor]) -> Vec<Value> {
 #[test]
 fn threshold_blocks_rogue_authority_and_forged_documents() {
     let h = honest();
-    let rogue = new("exit", "evil", 9);
+    let rogue = new("exit", "10.66.6.6", 9);
     let (p1, d1) = doc(js(&h));
     let (p2, d2) = doc(js(&h));
     let mut with_rogue = h.clone();
@@ -88,7 +90,7 @@ fn malformed_records_do_not_break_consensus() {
 #[test]
 fn single_authority_cannot_double_vote() {
     let h = honest();
-    let rogue = new("exit", "evil", 9);
+    let rogue = new("exit", "10.66.6.6", 9);
     let mut stuffed = js(&h);
     stuffed.extend([rogue.to_json(), rogue.to_json(), rogue.to_json()]);
     let (p1, d1) = doc(stuffed);
@@ -109,49 +111,134 @@ fn descriptor_fields_are_signed() {
     assert!(!d.verify(), "epoch keys are covered by the signature");
 }
 
+fn consensus(nodes: Vec<Descriptor>) -> Consensus {
+    let mut c = Consensus {
+        epoch: 1,
+        nodes: nodes.into_iter().map(|d| (d.node_id, d)).collect(),
+        services: HashMap::new(),
+        valid_after: 0,
+        groups: HashMap::new(),
+    };
+    c.assign_layers();
+    c
+}
+
+/// Every hop of every path (and every endpoint exit) is in a different group, and no excluded group is used.
+fn assert_disjoint(c: &Consensus, plan: &PathPlan, exclude: &HashSet<String>) {
+    let mut seen = HashSet::new();
+    for d in plan.mixes.iter().flatten().chain(plan.finals.iter()) {
+        let g = c.group(&d.node_id);
+        assert!(!exclude.contains(&g), "excluded group {g} used");
+        assert!(seen.insert(g.clone()), "group {g} carries two fragments of one message");
+    }
+}
+
 #[test]
 fn family_and_subnet_grouping_limits_fanout() {
-    let mut nodes = HashMap::new();
-    let mut add = |d: Descriptor| {
-        nodes.insert(d.node_id, d);
-    };
-    add(new("gateway", "10.0.0.1", 1));
-    add(new("exit", "10.0.0.2", 1));
+    let mut nodes = vec![new("gateway", "10.0.0.1", 1), new("exit", "10.0.0.2", 1)];
     // Operator A runs six mixes; three others are independent.
     for _ in 0..6 {
-        add(desc(&NodeKeys::generate(), "mix", "10.0.0.1", 1, "opA"));
+        nodes.push(desc(&NodeKeys::generate(), "mix", "10.0.0.1", 1, "opA"));
     }
     for i in 0..3 {
-        add(new("mix", &format!("10.0.1.{i}"), 1));
+        nodes.push(new("mix", &format!("10.0.1.{i}"), 1));
     }
-    let mut c = Consensus { epoch: 1, nodes, services: HashMap::new(), valid_after: 0 };
-    c.assign_layers();
-    let cap = independent_capacity(&c, None);
+    let c = consensus(nodes);
+    let none = HashSet::new();
+    let cap = independent_capacity(&c, None, &none);
+    assert!(cap >= 1);
     for _ in 0..50 {
-        let paths = disjoint_paths(&c, cap);
-        for layer in 0..3 {
-            let groups: Vec<String> = paths.iter().map(|p| p[layer].independence_group()).collect();
-            let uniq: HashSet<&String> = groups.iter().collect();
-            assert_eq!(uniq.len(), groups.len(), "one operator or network must not see two fragments in a layer");
-        }
+        assert_disjoint(&c, &plan_paths(&c, cap, None, &none).unwrap(), &none);
     }
-    // Public addresses in the same /16 form one group.
-    let a = new("mix", "8.8.4.4", 1);
-    let b = new("mix", "8.8.8.8", 1);
-    assert_eq!(a.independence_group(), b.independence_group());
-    assert_ne!(new("mix", "1.1.1.1", 1).independence_group(), a.independence_group());
+    assert!(plan_paths(&c, cap + 1, None, &none).is_none(), "no fallback that reuses a group");
+}
+
+/// Groups are connected components of "same family OR same public /16": a self-declared family can merge nodes
+/// but never split one network into several groups.
+#[test]
+fn family_cannot_split_a_network() {
+    let a = desc(&NodeKeys::generate(), "mix", "8.8.4.4", 1, "alpha");
+    let b = desc(&NodeKeys::generate(), "mix", "8.8.8.8", 1, "beta"); // same /16, different family
+    let x = desc(&NodeKeys::generate(), "mix", "1.1.1.1", 1, "alpha"); // other /16, same family as a
+    let y = new("mix", "9.9.9.9", 1);
+    let c = consensus(vec![a.clone(), b.clone(), x.clone(), y.clone()]);
+    assert_eq!(c.group(&a.node_id), c.group(&b.node_id), "a family label must not split a /16");
+    assert_eq!(c.group(&a.node_id), c.group(&x.node_id), "a family spans networks");
+    assert_ne!(c.group(&a.node_id), c.group(&y.node_id));
+    // Private test-network addresses: each node is its own group unless it shares a family.
+    let p = new("mix", "10.0.0.1", 1);
+    let q = new("mix", "10.0.0.1", 2);
+    let c = consensus(vec![p.clone(), q.clone()]);
+    assert_ne!(c.group(&p.node_id), c.group(&q.node_id));
+}
+
+/// When there are fewer independent groups than requested, path selection fails instead of reusing one; with
+/// shared families spanning layers the matching still finds an assignment whenever one exists.
+#[test]
+fn paths_never_reuse_a_group() {
+    // Operators span all three layers (layers are assigned by hash, so give each operator many mixes).
+    let mut nodes = vec![new("gateway", "10.0.0.1", 1)];
+    let mut exits = vec![];
+    for op in 0..5 {
+        for i in 0..6 {
+            nodes.push(desc(&NodeKeys::generate(), "mix", &format!("10.{op}.0.{i}"), 1, &format!("op{op}")));
+        }
+        let e = desc(&NodeKeys::generate(), "exit", &format!("10.{op}.1.1"), 1, &format!("op{op}"));
+        exits.push(e.clone());
+        nodes.push(e);
+    }
+    let c = consensus(nodes);
+    let none = HashSet::new();
+    let cap = independent_capacity(&c, None, &none);
+    assert_eq!(cap, 1, "5 operators can carry only one path through three distinct groups (two would need 6)");
+    for n in 1..=cap {
+        assert_disjoint(&c, &plan_paths(&c, n, None, &none).unwrap(), &none);
+    }
+    assert!(plan_paths(&c, cap + 1, None, &none).is_none());
+    // Excluding a group (the destination's) leaves it out of every path.
+    let ex: HashSet<String> = [c.group(&exits[0].node_id)].into();
+    let cap_ex = independent_capacity(&c, None, &ex);
+    if cap_ex > 0 {
+        assert_disjoint(&c, &plan_paths(&c, cap_ex, None, &ex).unwrap(), &ex);
+    }
 }
 
 #[test]
 fn endpoint_exits_are_independent() {
-    let mut exits: Vec<Descriptor> =
-        (0..3).map(|i| desc(&NodeKeys::generate(), "exit", "10.0.0.1", i, "opX")).collect();
-    exits.push(new("exit", "10.0.0.2", 9));
-    let refs: Vec<&Descriptor> = exits.iter().collect();
-    for _ in 0..20 {
-        let picks = independent_finals(&refs, 2);
-        assert_ne!(picks[0].independence_group(), picks[1].independence_group());
+    let mut nodes: Vec<Descriptor> = vec![new("gateway", "10.0.9.1", 1)];
+    for i in 0..9 {
+        nodes.push(new("mix", &format!("10.0.8.{i}"), 1));
     }
+    for i in 0..3 {
+        nodes.push(desc(&NodeKeys::generate(), "exit", "10.0.0.1", i + 1, "opX"));
+    }
+    nodes.push(new("exit", "10.0.0.2", 9));
+    let c = consensus(nodes);
+    let exits = c.by_role("exit");
+    let none = HashSet::new();
+    assert_eq!(independent_capacity(&c, Some(&exits), &none), 2, "two exit groups");
+    for _ in 0..20 {
+        let plan = plan_paths(&c, 2, Some(&exits), &none).unwrap();
+        assert_disjoint(&c, &plan, &none);
+        assert_ne!(c.group(&plan.finals[0].node_id), c.group(&plan.finals[1].node_id));
+    }
+    assert!(plan_paths(&c, 3, Some(&exits), &none).is_none());
+}
+
+/// A descriptor with a host name (which could map many names to one machine and dodge the /24 limit and the /16
+/// grouping) is invalid: authorities refuse it and consensus building drops it.
+#[test]
+fn host_names_are_rejected() {
+    let named = new("mix", "mix1.example.org", 1);
+    assert!(!named.verify(), "descriptor hosts must be IP literals");
+    let h = honest();
+    let mut with_named = js(&h);
+    with_named.push(named.to_json());
+    let (p1, d1) = doc(with_named.clone());
+    let (p2, d2) = doc(with_named);
+    let c = build_consensus(&[d1, d2], &[p1, p2], 2).unwrap();
+    assert!(!c.nodes.contains_key(&named.node_id));
+    assert_eq!(c.nodes.len(), 5);
 }
 
 async fn serve(a: std::sync::Arc<Authority>) -> AuthoritySpec {
@@ -162,10 +249,14 @@ async fn serve(a: std::sync::Arc<Authority>) -> AuthoritySpec {
     spec
 }
 
+fn policy(max_per_subnet: usize, allowlist: Option<HashSet<Vec<u8>>>, private: bool) -> AdmissionPolicy {
+    AdmissionPolicy { max_per_subnet, allowlist, allow_private_hosts: private, verify_reachability: false }
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn authority_subnet_limit_and_allowlist() {
     let sk = *C::ed_keygen().0;
-    let spec = vec![serve(Authority::new(sk, 2, None)).await];
+    let spec = vec![serve(Authority::new(sk, policy(2, None, true))).await];
     let mut accepted = 0;
     for i in 0..5 {
         accepted += register(&spec, &new("mix", &format!("45.33.32.{}", i + 1), 7000)).await;
@@ -173,17 +264,74 @@ async fn authority_subnet_limit_and_allowlist() {
     assert_eq!(accepted, 2, "at most 2 nodes per public /24");
     assert_eq!(register(&spec, &new("mix", "45.79.1.1", 7000)).await, 1, "another /24 is fine");
     assert_eq!(register(&spec, &new("mix", "127.0.0.1", 7000)).await, 1, "test-network addresses are not limited");
+    assert_eq!(register(&spec, &new("mix", "0.0.0.0", 7000)).await, 0, "unspecified address");
+
+    let spec = vec![serve(Authority::new(*C::ed_keygen().0, policy(2, None, false))).await];
+    assert_eq!(register(&spec, &new("mix", "127.0.0.1", 7000)).await, 0, "private addresses need allow_private_hosts");
+    assert_eq!(register(&spec, &new("mix", "45.33.32.1", 7000)).await, 1);
 
     let allowed = NodeKeys::generate();
     let allow: HashSet<Vec<u8>> = [allowed.identity_pk.to_vec()].into();
-    let spec = vec![serve(Authority::new(*C::ed_keygen().0, 2, Some(allow))).await];
+    let spec = vec![serve(Authority::new(*C::ed_keygen().0, policy(2, Some(allow), true))).await];
     assert_eq!(register(&spec, &desc(&allowed, "mix", "127.0.0.1", 1, "")).await, 1);
     assert_eq!(register(&spec, &new("mix", "127.0.0.1", 1)).await, 0, "not on the allowlist");
 }
 
+fn node_config(port: u16, authorities: Vec<AuthoritySpec>) -> NodeConfig {
+    NodeConfig {
+        role: "mix".into(),
+        listen_host: "127.0.0.1".into(),
+        port,
+        public_host: "127.0.0.1".into(),
+        authorities,
+        threshold: 1,
+        loop_rate: 0.0,
+        downstream_rate: 0.0,
+        family: String::new(),
+        allow_private: false,
+        upstream_proxy: None,
+        name: "mix".into(),
+        limits: Default::default(),
+    }
+}
+
+fn free_port() -> u16 {
+    std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port()
+}
+
+/// The authority checks that a registering node answers at its address with the descriptor's link key, so a
+/// descriptor can't claim addresses (and thus independence groups) its operator doesn't control.
+#[tokio::test(flavor = "multi_thread")]
+async fn authority_verifies_reachability() {
+    let a = Authority::new(
+        *C::ed_keygen().0,
+        AdmissionPolicy { allow_private_hosts: true, verify_reachability: true, ..Default::default() },
+    );
+    let spec = vec![serve(a.clone()).await];
+    // Nobody listens at the claimed address.
+    assert_eq!(register(&spec, &new("mix", "127.0.0.1", free_port())).await, 0, "unreachable address");
+    // A real node registers itself (it listens before registering).
+    let port = free_port();
+    let n = Node::new(node_config(port, spec.clone()), NodeKeys::generate()).unwrap();
+    n.start().await.unwrap();
+    assert_eq!(a.counts().0, 1, "a reachable node is admitted");
+    // Someone else claims the same address with their own keys: the node there doesn't hold their link key.
+    assert_eq!(register(&spec, &new("mix", "127.0.0.1", port)).await, 0, "address held by a different key");
+    assert_eq!(a.counts().0, 1);
+}
+
+#[test]
+fn node_requires_ip_public_host() {
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let _g = rt.enter();
+    let mut cfg = node_config(1, vec![]);
+    cfg.public_host = "mix1.example.org".into();
+    assert!(Node::new(cfg, NodeKeys::generate()).is_err());
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn consensus_larger_than_64kb() {
-    let a = Authority::new(*C::ed_keygen().0, 2, None);
+    let a = Authority::new(*C::ed_keygen().0, policy(2, None, true));
     let roles =
         std::iter::repeat_n("gateway", 5).chain(std::iter::repeat_n("mix", 45)).chain(std::iter::repeat_n("exit", 10));
     for (i, r) in roles.enumerate() {
