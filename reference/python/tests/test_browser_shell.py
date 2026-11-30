@@ -183,3 +183,27 @@ def test_http_approval_does_not_follow_redirects_to_other_sites():
     r = fetch(proxy, "http://a.example/", "site:a.example", insecure_sites=frozenset({"a.example", "b.example"}))
     assert r.body == b"ok"
     srv.close()
+
+
+def test_cookie_jar_and_pool_are_bounded():
+    """외부 감사 BR-01·BR-02: 쿠키(하나·사이트·전체)와 유휴 연결(전체)에 상한이 있다. Rust와 같다."""
+    from mosaic.browser import fetcher as F
+    j = F.CookieJar()
+    j.store("big.example", "big.example", ["a=" + "x" * F.MAX_COOKIE_BYTES])
+    assert not j.jars
+    many = [f"c{i}=v" for i in range(500)]
+    j.store("one.example", "one.example", many)
+    assert len(j.jars["one.example"]) == F.MAX_COOKIES_PER_SITE
+    for s in range(80):
+        j.store(f"s{s}.example", f"s{s}.example", many)
+    assert sum(len(x) for x in j.jars.values()) <= F.MAX_COOKIES_TOTAL
+    assert "one.example" not in j.jars and len(j.jars["s79.example"]) == F.MAX_COOKIES_PER_SITE
+
+    class C:
+        sock = object()
+        def close(self):
+            self.sock = None
+    p = F.ConnPool()
+    for i in range(300):
+        p.put(("https", f"h{i}", 443, f"site:{i % 17}"), C())
+    assert sum(len(v) for v in p.idle.values()) <= F.MAX_IDLE_TOTAL and len(p.idle) <= F.MAX_IDLE_TOTAL

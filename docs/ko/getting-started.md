@@ -46,7 +46,7 @@ mosaic demo
 터미널에 다음과 같이 나옵니다.
 
 ```
-  MOSAIC 0.4.4 · demo network ready
+  MOSAIC 0.4.5 · demo network ready
   ────────────────────────────────────────────────────────────
   browser:     http://127.0.0.1:8118/3f9c…/   (opened)
   SOCKS5       socks5h://127.0.0.1:9050   (for other apps)

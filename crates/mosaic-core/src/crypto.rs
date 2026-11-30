@@ -22,17 +22,28 @@ pub const MLKEM_SEED_LEN: usize = 64;
 
 pub type DecapKey = ml_kem::DecapsulationKey<MlKem768>;
 
-/// OS CSPRNG. 실패하면 계속할 수 없으므로 패닉 대신 오류를 돌려준다 (호출자는 대개 ? 로 전파).
+/// OS CSPRNG. 실패하면 프로세스를 멈춘다 (릴리스 빌드는 panic = "abort"). 의도된 fail-closed 동작이다: 키, nonce,
+/// 경로, 지연이 모두 이 난수에 기대므로 난수 없이 계속하는 안전한 방법이 없고, 오류를 호출자에게 돌려줘도 결국 할 수
+/// 있는 일은 멈추는 것뿐이다. 약한 난수로 대체하지 않는다. (getrandom은 Linux에서 엔트로피가 준비될 때까지 기다리므로
+/// 실제로 실패하는 경우는 OS가 난수 장치를 막은 경우 정도다.)
 pub fn rand_bytes<const N: usize>() -> [u8; N] {
     let mut b = [0u8; N];
-    getrandom::getrandom(&mut b).expect("OS CSPRNG unavailable");
+    fill(&mut b);
     b
 }
 
 pub fn rand_vec(n: usize) -> Vec<u8> {
     let mut b = vec![0u8; n];
-    getrandom::getrandom(&mut b).expect("OS CSPRNG unavailable");
+    fill(&mut b);
     b
+}
+
+fn fill(b: &mut [u8]) {
+    if let Err(e) = getrandom::getrandom(b) {
+        // 멈추기 전에 이유를 남긴다 (abort는 되감지 않는다)
+        eprintln!("MOSAIC: the operating system's random number generator failed ({e}); stopping, because no key or nonce can be made safely without it");
+        std::process::abort();
+    }
 }
 
 /// 지수분포 난수 (CSPRNG 기반). rate = 1/평균.
