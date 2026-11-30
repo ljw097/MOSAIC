@@ -103,6 +103,9 @@ CI(`.github/workflows/ci.yml`)는 포맷 검사, 경고를 오류로 보는 clip
 실행 파일을 빌드해 문서·배포 파일과 함께 묶고, 체크섬(`SHA256SUMS`)을 만들어, `CHANGELOG.md`에서 뽑은 릴리스 노트와 함께
 GitHub 릴리스에 올립니다. 컨테이너 이미지는 `ghcr.io`에 올립니다.
 
+Actions → Release → Run workflow에서 버전(예: `v0.4.0`)을 넣어 직접 시작할 수도 있습니다. 그러면 워크플로가 그 커밋에 태그를
+만듭니다. `Cargo.toml`과 다른 버전은 거부합니다.
+
 ```bash
 git tag -a v0.4.0 -m "MOSAIC 0.4.0" && git push origin v0.4.0
 ```

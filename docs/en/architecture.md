@@ -103,6 +103,9 @@ Pushing a tag `vX.Y.Z` runs `.github/workflows/release.yml`: binaries for Linux 
 aarch64) and Windows are built, packaged with the docs and deploy files, checksummed (`SHA256SUMS`) and attached to a
 GitHub release whose notes come from `CHANGELOG.md`; the container image is pushed to `ghcr.io`.
 
+Or start it by hand under Actions → Release → Run workflow with the version (e.g. `v0.4.0`); the workflow then
+creates the tag at that commit. It refuses a version that doesn't match `Cargo.toml`.
+
 ```bash
 git tag -a v0.4.0 -m "MOSAIC 0.4.0" && git push origin v0.4.0
 ```

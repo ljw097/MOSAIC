@@ -2,9 +2,16 @@ name: Release
 
 # Push a tag like v0.2.0 to build binaries for every platform, attach them to a GitHub
 # release with SHA256 checksums and the changelog section, and publish the container image.
+# It can also be started by hand (Actions → Release → Run workflow, or the API) with a version such as v0.4.0: the
+# release and its tag are then created at the commit the workflow runs on.
 on:
   push:
     tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Version tag to release, e.g. v0.4.0 (must match Cargo.toml and a CHANGELOG section)"
+        required: true
 
 # Least privilege: the build jobs only read; only the job that publishes gets write access to what it publishes.
 permissions:
@@ -12,6 +19,7 @@ permissions:
 
 env:
   CARGO_TERM_COLOR: always
+  VERSION: ${{ inputs.version || github.ref_name }}
 
 jobs:
   build:
@@ -37,7 +45,7 @@ jobs:
       - name: Package
         shell: bash
         run: |
-          name="mosaic-${GITHUB_REF_NAME}-${{ matrix.target }}"
+          name="mosaic-${VERSION}-${{ matrix.target }}"
           mkdir -p "dist/$name"
           bin=target/${{ matrix.target }}/release/mosaic
           [ -f "$bin.exe" ] && bin="$bin.exe"
@@ -70,12 +78,15 @@ jobs:
           merge-multiple: true
       - name: Checksums and release notes
         run: |
+          grep -q "^version = \"${VERSION#v}\"" Cargo.toml || { echo "::error::$VERSION does not match Cargo.toml"; exit 1; }
           cd dist && sha256sum * > SHA256SUMS && cd ..
-          version="${GITHUB_REF_NAME#v}"
+          version="${VERSION#v}"
           awk -v v="$version" '$0 ~ "^## "v" " {on=1; next} /^## / && on {exit} on' CHANGELOG.md > notes.md
           [ -s notes.md ] || echo "See CHANGELOG.md." > notes.md
       - uses: softprops/action-gh-release@v2
         with:
+          tag_name: ${{ env.VERSION }}
+          target_commitish: ${{ github.sha }}
           body_path: notes.md
           files: dist/*
 
@@ -97,6 +108,6 @@ jobs:
       - name: Build and push
         run: |
           image="ghcr.io/${GITHUB_REPOSITORY,,}"
-          docker build -t "$image:${GITHUB_REF_NAME#v}" -t "$image:latest" .
-          docker push "$image:${GITHUB_REF_NAME#v}"
+          docker build -t "$image:${VERSION#v}" -t "$image:latest" .
+          docker push "$image:${VERSION#v}"
           docker push "$image:latest"
