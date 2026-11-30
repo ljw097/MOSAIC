@@ -142,6 +142,15 @@ Three findings, all confirmed in the code. Regression tests: `crates/mosaic-net/
 | Medium | **Consensus replay and rollback.** Signed documents were accepted regardless of age; votes were counted across documents of different periods; `valid_after` and `epoch` were chosen independently; the start and service-lookup paths didn't check freshness | Votes counted only within one `valid_after`; the newest period that reaches the threshold wins. Every fetch path refuses documents more than three periods old (or in the future) and never goes back to an older period |
 | P3 | SOCKS5 password not verified | As documented: the username is an isolation key, not authentication; SOCKS binds to 127.0.0.1 |
 
+### Round 9 (external static review, 0.4.1)
+
+| Severity | Issue | Fix |
+|---|---|---|
+| Medium | Exit `closed_ids` had no size limit, and sessions torn down because their first cell wasn't C_OPEN were recorded too, so cells with fresh ids grew it for an hour each | Unopened sessions leave no record; at most 100 000 records; when full, new sessions are refused (records are not dropped) |
+| Medium | `Reassembler.max_done` only triggered a GC of expired entries, so the completed-id table could grow past it; the Python reference instead evicted the oldest ids, which re-opened replays | A real limit counting completed and in-progress messages; at the limit new messages are refused, records are never dropped early (Rust and Python) |
+| Low | Release version mismatch (Cargo.toml 0.3.3 vs CHANGELOG 0.4.0) | Not present on `main`: the review saw a state before the 0.4.0 merge; v0.4.0 was released from a matching commit. The release workflow refuses mismatches |
+| — | No `cargo audit` in CI | Added (reported, not yet blocking) |
+
 ### Round 8 (external review, 0.4.0)
 
 | ID | Severity | Issue | Fix |

@@ -27,6 +27,20 @@ jobs:
       - run: cargo clippy --release --all-targets --locked -- -D warnings
       - run: cargo test --release --locked
 
+  audit:
+    # Known-vulnerability check of Cargo.lock against the RustSec advisory database. Reported but not yet blocking:
+    # an advisory published upstream shouldn't turn every unrelated pull request red; triage it instead.
+    name: Dependency advisories (cargo audit)
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      - run: cargo install cargo-audit --locked
+      - run: cargo audit
+
   msrv:
     name: Minimum Rust version (1.88)
     runs-on: ubuntu-latest

@@ -292,6 +292,11 @@ impl Reassembler {
         }
     }
 
+    /// 완료 기록 수 (재전송 방지용, 상한 max_done)
+    pub fn done_len(&self) -> usize {
+        self.done.len()
+    }
+
     pub fn pending_len(&self) -> usize {
         self.pending.len()
     }
@@ -326,6 +331,15 @@ impl Reassembler {
         }
         let size = f.size();
         if !self.pending.contains_key(&f.msg_id) {
+            // 완료 기록은 재전송 방지에 쓰이므로 오래되기 전에는 지우지 않는다. 대신 상한이 차면 새 메시지를 받지 않는다
+            // (fail-closed). 진행 중인 메시지도 끝나면 완료 기록이 되므로 둘을 합쳐 센다: done은 max_done을 넘지 않는다.
+            if self.done.len() + self.pending.len() >= self.max_done {
+                self.gc(false);
+                if self.done.len() + self.pending.len() >= self.max_done {
+                    self.rejected += 1;
+                    return None;
+                }
+            }
             if self.full(size) {
                 self.gc(true);
                 if self.full(size) {
@@ -382,9 +396,6 @@ impl Reassembler {
                 Ok(msg) => {
                     self.drop_msg(&id);
                     self.done.insert(id, Instant::now());
-                    if self.done.len() > self.max_done {
-                        self.gc(false);
-                    }
                     self.messages += 1;
                     return Some(msg);
                 }
@@ -442,5 +453,29 @@ mod tests {
         }
         assert!(t0.elapsed() < Duration::from_secs(2), "took {:?}", t0.elapsed());
         assert_eq!(r.pending_len(), 0, "abandoned message is not kept pending");
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod done_limit_tests {
+    use super::*;
+
+    /// Review: `max_done` is a real limit. Completed-message ids are kept for replay protection until they expire,
+    /// so at the limit new messages are refused instead of old records being dropped.
+    #[test]
+    fn completed_ids_are_capped_fail_closed() {
+        let mut r = Reassembler::new(Duration::from_secs(180), 100, 1 << 24, 10);
+        let mut first = None;
+        for i in 0..10u8 {
+            let frags = split(&[i; 100], 1, 2, FRAG_CAP).unwrap();
+            first.get_or_insert_with(|| frags[1].clone());
+            assert!(r.add(frags[0].clone()).is_some());
+        }
+        assert_eq!(r.done_len(), 10);
+        let more = split(b"one too many", 1, 1, FRAG_CAP).unwrap();
+        assert!(r.add(more[0].clone()).is_none(), "full: a new message is refused");
+        assert_eq!(r.done_len(), 10, "and the table doesn't grow");
+        assert!(r.add(first.unwrap()).is_none(), "replays of completed messages are still blocked");
     }
 }
