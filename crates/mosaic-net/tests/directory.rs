@@ -366,3 +366,50 @@ fn no_non_cryptographic_rng_in_sources() {
     }
     assert!(offenders.is_empty(), "{offenders:?}");
 }
+
+fn doc_at(sk: &[u8; 32], valid_after: u64, descriptors: Vec<Value>) -> Value {
+    sign_document(sk, &json!({"epoch": 1, "valid_after": valid_after, "descriptors": descriptors, "services": []}))
+}
+
+/// Review round 7: votes are counted per consensus period. Documents from different periods (e.g. a replayed old
+/// one next to a current one) can't be combined to reach the threshold, and the newest period that reaches it wins.
+#[test]
+fn votes_are_counted_per_period() {
+    let h = honest();
+    let keys: Vec<[u8; 32]> = (0..3).map(|_| *C::ed_keygen().0).collect();
+    let pks: Vec<Vec<u8>> = keys.iter().map(|k| C::ed_public(k).to_vec()).collect();
+    let old = doc_at(&keys[0], 1000, js(&h));
+    let new = doc_at(&keys[1], 2000, js(&h));
+    assert!(build_consensus(&[old.clone(), new.clone()], &pks[..2], 2).is_err(), "two periods, one vote each");
+    let new2 = doc_at(&keys[2], 2000, js(&h));
+    let c = build_consensus(&[old, new, new2], &pks, 2).unwrap();
+    assert_eq!(c.valid_after, 2000);
+    assert_eq!(c.nodes.len(), 5);
+}
+
+/// A signed but stale consensus (replayed by someone on the path to the authorities) is refused by every fetch.
+#[tokio::test(flavor = "multi_thread")]
+async fn stale_consensus_is_refused() {
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+    let sk = *C::ed_keygen().0;
+    let stale = doc_at(&sk, mosaic_net::period_start().saturating_sub(7200), js(&honest()));
+    let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = l.local_addr().unwrap().port();
+    tokio::spawn(async move {
+        loop {
+            let Ok((s, _)) = l.accept().await else { continue };
+            let reply = stale.to_string();
+            tokio::spawn(async move {
+                let (r, mut w) = s.into_split();
+                let mut line = String::new();
+                let _ = BufReader::new(r).read_line(&mut line).await;
+                let _ = w.write_all(format!("{reply}\n").as_bytes()).await;
+            });
+        }
+    });
+    let spec = vec![AuthoritySpec { host: "127.0.0.1".into(), port, pk: C::ed_public(&sk).to_vec() }];
+    let err = fetch_consensus(&spec, 1).await.expect_err("a two-hour-old consensus is refused");
+    assert!(err.to_string().contains("not current"), "{err}");
+    assert!(mosaic_net::consensus_fresh(mosaic_net::period_start()));
+    assert!(!mosaic_net::consensus_fresh(mosaic_net::period_start() + 3600), "far-future documents too");
+}

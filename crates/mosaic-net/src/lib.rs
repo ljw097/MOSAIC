@@ -52,6 +52,14 @@ pub fn period_start() -> u64 {
     mosaic_core::directory::unix_now() / p * p
 }
 
+/// 합의 문서의 주기가 지금 쓸 만한가. 권한 서버 응답 경로의 공격자가 서명된 옛 문서를 다시 보내 클라이언트를
+/// 옛 노드 목록에 묶어 두지 못하게 한다. 허용: 지금 주기에서 세 주기 + 60초(시계 오차) 이내, 그리고 미래로 60초 이내.
+pub fn consensus_fresh(valid_after: u64) -> bool {
+    let now = mosaic_core::directory::unix_now();
+    let p = consensus_period();
+    valid_after <= now + 60 && valid_after + 3 * p + 60 >= period_start()
+}
+
 pub fn current_epoch() -> u64 {
     mosaic_core::directory::unix_now() / epoch_len()
 }

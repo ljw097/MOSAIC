@@ -2,6 +2,20 @@
 
 All notable changes. The release workflow uses the section of the tagged version as the release notes.
 
+## 0.3.3 — 2026-11-30
+
+Fixes from an external static review (threat model, round 7).
+
+### Security
+- **Exit sessions are bounded (high).** A session's first cell must be C_OPEN; unopened sessions keep at most 64
+  cells for 30 s. Each session keeps at most 32 SURB sets, and SURB sets, waiting cells and pre-connect data share
+  a 256 MiB budget per exit. Before, C_SURBS could grow a session's queue without limit, even without a connection.
+- **Client receive backpressure (medium).** Unread data is capped at 4 MiB per stream and 64 MiB per client; at the
+  cap the client stops supplying SURBs, so the sender stops; reading resumes. (`Client::set_recv_limits` adjusts.)
+- **Consensus replay and rollback (medium).** Votes are counted only among documents of the same period, and the
+  newest period that reaches the threshold is used. Every fetch path refuses a consensus more than three periods
+  old or in the future, and never replaces an accepted consensus with an older one. Rust and Python.
+
 ## 0.3.2 — 2026-11-30
 
 Fixes from an external static review (threat model, round 6). **Operators:** key files that other users can read

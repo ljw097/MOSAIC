@@ -232,7 +232,9 @@ class Node:
 
     async def refresh(self):
         try:
-            self.consensus = await fetch_consensus(self.authorities, self.threshold)
+            c = await fetch_consensus(self.authorities, self.threshold)
+            if self.consensus is None or c.valid_after >= self.consensus.valid_after:   # 옛 주기로 되돌리지 않는다
+                self.consensus = c
         except Exception as e:      # noqa: BLE001
             log.warning("%s: consensus fetch failed: %s", self.name, e)
 

@@ -462,12 +462,9 @@ pub fn sign_document(authority_sk: &[u8; 32], doc: &Value) -> Value {
 /// 기술자 단위 투표. 레코드별 격리, 권한 서버당 한 표.
 pub fn build_consensus(documents: &[Value], authority_pks: &[Vec<u8>], threshold: usize) -> Result<Consensus, Error> {
     let trusted: HashSet<String> = authority_pks.iter().map(hex::encode).collect();
+    // 1) 서명이 맞는 문서를 권한 서버당 하나씩 모은다
     let mut voted: HashSet<String> = HashSet::new();
-    let mut votes: HashMap<String, usize> = HashMap::new();
-    let mut seen: HashMap<String, Descriptor> = HashMap::new();
-    let mut epochs: HashMap<u64, usize> = HashMap::new();
-    let mut periods: HashMap<u64, usize> = HashMap::new();
-    let mut services: HashMap<String, ServiceDescriptor> = HashMap::new();
+    let mut valid: Vec<(u64, &Value)> = vec![]; // (valid_after, 본문)
     for doc in documents {
         let a = doc.get("authority").and_then(Value::as_str).unwrap_or_default().to_string();
         let Some(body) = doc.get("doc").filter(|b| b.is_object()) else { continue };
@@ -478,15 +475,39 @@ pub fn build_consensus(documents: &[Value], authority_pks: &[Vec<u8>], threshold
         let mut msg = b"MOSAIC-consensus".to_vec();
         msg.extend_from_slice(&canonical(body));
         let Ok(apk) = hex::decode(&a) else { continue };
-        if !C::ed_verify(&apk, &sig, &msg) {
+        if !C::ed_verify(&apk, &sig, &msg) || body.get("epoch").and_then(Value::as_u64).is_none() {
             continue;
         }
+        voted.insert(a);
+        valid.push((body.get("valid_after").and_then(Value::as_u64).unwrap_or(0), body));
+    }
+    if valid.len() < threshold {
+        return Err(Error::Directory(format!(
+            "only {} valid authority documents (< threshold {threshold})",
+            valid.len()
+        )));
+    }
+    // 2) 같은 합의 주기(valid_after)의 문서만 함께 센다. 임계값을 넘는 가장 새 주기를 고른다. 서로 다른 주기의
+    //    문서(재전송된 옛 문서 포함)를 섞어 표를 모으지 못하게 한다 (외부 감사 7차).
+    let mut per_period: HashMap<u64, usize> = HashMap::new();
+    for (va, _) in &valid {
+        *per_period.entry(*va).or_default() += 1;
+    }
+    let Some(valid_after) = per_period.iter().filter(|(_, n)| **n >= threshold).map(|(va, _)| *va).max() else {
+        return Err(Error::Directory(format!(
+            "no consensus period has {threshold} authority documents (periods seen: {})",
+            per_period.len()
+        )));
+    };
+    let mut votes: HashMap<String, usize> = HashMap::new();
+    let mut seen: HashMap<String, Descriptor> = HashMap::new();
+    let mut epochs: HashMap<u64, usize> = HashMap::new();
+    let mut services: HashMap<String, ServiceDescriptor> = HashMap::new();
+    for (_, body) in valid.iter().filter(|(va, _)| *va == valid_after) {
         let Some(epoch) = body.get("epoch").and_then(Value::as_u64) else { continue };
         let descs = body.get("descriptors").and_then(Value::as_array).cloned().unwrap_or_default();
         let svcs = body.get("services").and_then(Value::as_array).cloned().unwrap_or_default();
-        voted.insert(a);
         *epochs.entry(epoch).or_default() += 1;
-        *periods.entry(body.get("valid_after").and_then(Value::as_u64).unwrap_or(0)).or_default() += 1;
         for sj in &svcs {
             if let Ok(sd) = ServiceDescriptor::from_json(sj) {
                 if sd.verify() && services.get(&sd.address).is_none_or(|o| o.published < sd.published) {
@@ -508,12 +529,6 @@ pub fn build_consensus(documents: &[Value], authority_pks: &[Vec<u8>], threshold
             seen.insert(dg, d);
         }
     }
-    if voted.len() < threshold {
-        return Err(Error::Directory(format!(
-            "only {} valid authority documents (< threshold {threshold})",
-            voted.len()
-        )));
-    }
     let mut nodes: HashMap<[u8; 16], Descriptor> = HashMap::new();
     for (dg, n) in votes {
         if n >= threshold {
@@ -525,7 +540,6 @@ pub fn build_consensus(documents: &[Value], authority_pks: &[Vec<u8>], threshold
         }
     }
     let epoch = epochs.into_iter().max_by_key(|(e, n)| (*n, *e)).map(|(e, _)| e).unwrap_or(0);
-    let valid_after = periods.into_iter().max_by_key(|(e, n)| (*n, *e)).map(|(e, _)| e).unwrap_or(0);
     let mut c = Consensus { epoch, nodes, services, valid_after, groups: HashMap::new() };
     c.assign_layers();
     Ok(c)

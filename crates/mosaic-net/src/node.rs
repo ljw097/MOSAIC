@@ -515,7 +515,10 @@ impl Node {
         match fetch_consensus(&self.cfg.authorities, self.cfg.threshold).await {
             Ok(c) => {
                 if let Ok(mut g) = self.consensus.write() {
-                    *g = Some(Arc::new(c));
+                    // 이미 받은 것보다 옛 주기의 문서로는 바꾸지 않는다 (재전송된 옛 문서로 되돌리기 방지)
+                    if g.as_ref().is_none_or(|o| c.valid_after >= o.valid_after) {
+                        *g = Some(Arc::new(c));
+                    }
                 }
             }
             Err(e) => tracing::warn!("{}: consensus fetch failed: {e}", self.cfg.name),

@@ -129,6 +129,19 @@ unit tests, `reference/python/tests/test_security_regressions.py`, and the inter
 | MOSAIC-05 | Medium (local) | Key files readable by others only produced a warning | Refused with a `chmod 600` hint (Rust and Python, every key type) |
 | MOSAIC-06 | Low (local) | The browser server had no connection cap and no deadline for request bodies | 256 concurrent connections; each request (headers and body) must arrive within 30 s once it starts |
 
+### Round 7 (external static review, 0.3.3)
+
+Three findings, all confirmed in the code. Regression tests: `crates/mosaic-net/tests/exit_sessions.rs`,
+`scenarios.rs` (`unread_data_applies_backpressure`), `directory.rs` (`votes_are_counted_per_period`,
+`stale_consensus_is_refused`) and the Python suite.
+
+| Priority | Issue | Fix |
+|---|---|---|
+| High | **Exit SURB queue without limit.** Any cell but C_DROP created a session, and C_SURBS appended to the session's SURB queue with no cap on count or bytes; a session that never opened a connection could be kept alive and grown (one SURB is 5936 B). Earlier rounds bounded other queues, not this one | A session's first cell must be C_OPEN; unopened sessions hold at most 64 cells for 30 s. At most 32 SURB sets per session, and SURB sets, waiting cells and pre-connect data share a 256 MiB budget per exit |
+| Medium | **Client receive buffer without backpressure.** Received data went into an unbounded channel and SURBs were refilled whether or not the application read it (relevant for SOCKS and `StreamHandle`; the browser's fetcher already caps bodies) | Unread data is capped per stream (4 MiB) and per client (64 MiB); at the cap the client stops supplying SURBs, which stops the sender; reading resumes it |
+| Medium | **Consensus replay and rollback.** Signed documents were accepted regardless of age; votes were counted across documents of different periods; `valid_after` and `epoch` were chosen independently; the start and service-lookup paths didn't check freshness | Votes counted only within one `valid_after`; the newest period that reaches the threshold wins. Every fetch path refuses documents more than three periods old (or in the future) and never goes back to an older period |
+| P3 | SOCKS5 password not verified | As documented: the username is an isolation key, not authentication; SOCKS binds to 127.0.0.1 |
+
 ## Known limits, stated honestly
 
 1. **Not audited.** The Rust implementation forbids `unsafe` code, erases key material from memory when it is

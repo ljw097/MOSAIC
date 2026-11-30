@@ -24,6 +24,9 @@ from . import split as P
 log = logging.getLogger("mosaic.exit")
 SESSION_IDLE = 300
 MAX_UP_BUFFER = 512
+MAX_UP_BUFFER_UNOPENED = 64     # C_OPEN 전에 쌓아 둘 수 있는 셀 수
+UNOPENED_IDLE = 30
+MAX_SURB_SETS = 32              # 세션 하나가 쌓아 둘 수 있는 SURB 묶음 (Rust와 같다)
 
 
 class Session:
@@ -42,6 +45,7 @@ class Session:
         self.connecting = False
         self.pending_data = b""
         self.close_after_connect = False
+        self.opened = False             # 첫 셀(C_OPEN)을 처리했는가
 
 
 def valid_host(host: str) -> bool:
@@ -157,7 +161,8 @@ class ExitService:
                 return
             s = self.sessions[cell.session] = Session(cell.session)
         s.last = time.time()
-        if cell.seq < s.next_up or len(s.pending) > MAX_UP_BUFFER:
+        cap = MAX_UP_BUFFER if s.opened else MAX_UP_BUFFER_UNOPENED
+        if cell.seq < s.next_up or len(s.pending) >= cap:
             return
         s.pending[cell.seq] = cell
         while s.next_up in s.pending:
@@ -166,10 +171,17 @@ class ExitService:
             self._handle(s, c)
 
     def _handle(self, s: Session, c: K.Cell):
+        if not s.opened:
+            # 세션의 첫 셀(seq 0)은 C_OPEN이어야 한다. 연결 없이 SURB만 쌓는 세션을 만들지 못하게 (외부 감사 7차)
+            if c.type != K.C_OPEN:
+                self._teardown(s)
+                return
+            s.opened = True
         if c.type == K.C_SURBS:
             try:
                 sets, epoch = K.unpack_surb_sets(c.data)
-                s.surb_sets.extend((epoch, st) for st in sets)
+                room = max(0, MAX_SURB_SETS - len(s.surb_sets))
+                s.surb_sets.extend((epoch, st) for st in sets[:room])
             except Exception:     # noqa: BLE001
                 return
             s.surb_event.set()
@@ -324,7 +336,7 @@ class ExitService:
             self.reasm.gc()
             self.closed_ids = {k: t for k, t in self.closed_ids.items() if now - t < 3600}
             for s in list(self.sessions.values()):
-                if now - s.last > SESSION_IDLE:
+                if now - s.last > (SESSION_IDLE if s.opened else UNOPENED_IDLE):
                     if s.reader_task:
                         s.reader_task.cancel()
                     self._teardown(s)

@@ -669,7 +669,7 @@ class MosaicClient:
         d = self.consensus.services.get(address)
         if d is None:       # 막 게시된 서비스일 수 있다 → 합의를 한 번 새로 받는다
             c = await fetch_consensus(self.authorities, self.threshold)
-            if c.usable():
+            if c.usable() and c.valid_after >= self.consensus.valid_after:     # 옛 주기로 되돌리지 않는다
                 self.consensus = c
             d = self.consensus.services.get(address)
         if d is None:

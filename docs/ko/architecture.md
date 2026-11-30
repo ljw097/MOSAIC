@@ -103,5 +103,5 @@ CI(`.github/workflows/ci.yml`)는 포맷 검사, 경고를 오류로 보는 clip
 GitHub 릴리스에 올립니다. 컨테이너 이미지는 `ghcr.io`에 올립니다.
 
 ```bash
-git tag -a v0.3.2 -m "MOSAIC 0.3.2" && git push origin v0.3.2
+git tag -a v0.3.3 -m "MOSAIC 0.3.3" && git push origin v0.3.3
 ```

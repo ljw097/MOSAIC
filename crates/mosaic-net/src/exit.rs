@@ -2,6 +2,7 @@
 
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::net::SocketAddr;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -26,6 +27,45 @@ type EndpointKey = (String, u16, Vec<u8>);
 
 pub const SESSION_IDLE: Duration = Duration::from_secs(300);
 pub const MAX_UP_BUFFER: usize = 512;
+/// C_OPEN을 아직 처리하지 않은 세션이 쌓아 둘 수 있는 셀 수 (순서가 바뀌어 OPEN보다 먼저 온 셀)
+pub const MAX_UP_BUFFER_UNOPENED: usize = 64;
+/// OPEN되지 않은 세션은 이 시간이 지나면 지운다
+pub const UNOPENED_IDLE: Duration = Duration::from_secs(30);
+/// 세션 하나가 쌓아 둘 수 있는 SURB 묶음 수 (정직한 클라이언트의 창은 8 이하)
+pub const MAX_SURB_SETS: usize = 32;
+/// 모든 세션이 쌓아 둔 SURB 묶음·대기 셀·연결 전 데이터의 바이트 합 상한
+pub const SESSION_MEM_BUDGET: usize = 256 << 20;
+
+/// 세션 메모리 예산 (출구 전체가 공유)
+#[derive(Default)]
+pub struct Budget(AtomicUsize);
+
+impl Budget {
+    fn charge(&self, n: usize) -> bool {
+        let mut cur = self.0.load(Ordering::Relaxed);
+        loop {
+            if cur + n > SESSION_MEM_BUDGET {
+                return false;
+            }
+            match self.0.compare_exchange_weak(cur, cur + n, Ordering::Relaxed, Ordering::Relaxed) {
+                Ok(_) => return true,
+                Err(x) => cur = x,
+            }
+        }
+    }
+
+    fn release(&self, n: usize) {
+        self.0.fetch_sub(n, Ordering::Relaxed);
+    }
+
+    pub fn used(&self) -> usize {
+        self.0.load(Ordering::Relaxed)
+    }
+}
+
+fn set_bytes(set: &[Surb]) -> usize {
+    set.len() * S::SURB_LEN
+}
 pub const MAX_SESSIONS: usize = 10_000;
 pub const BLOCKED_PORTS: [u16; 3] = [25, 465, 587];
 
@@ -50,12 +90,51 @@ struct SessionState {
     close_after_connect: bool,
     last: Instant,
     closed: bool,
+    /// 첫 셀(C_OPEN)을 처리했는가. 그 전에는 다른 셀(특히 C_SURBS)을 받지 않는다 (외부 감사 7차)
+    opened: bool,
+    /// 이 세션이 예산에서 쓰는 바이트
+    held: usize,
 }
 
 struct Session {
     sid: [u8; 16],
     st: tokio::sync::Mutex<SessionState>,
     surb_notify: Notify,
+    budget: Arc<Budget>,
+}
+
+impl Session {
+    fn charge(&self, st: &mut SessionState, n: usize) -> bool {
+        let ok = self.budget.charge(n);
+        if ok {
+            st.held += n;
+        }
+        ok
+    }
+
+    fn release(&self, st: &mut SessionState, n: usize) {
+        let n = n.min(st.held);
+        st.held -= n;
+        self.budget.release(n);
+    }
+
+    /// 지난 epoch의 SURB 묶음을 버리고 남은 수를 돌려준다
+    fn fresh_sets(&self, st: &mut SessionState) -> usize {
+        let cur = current_epoch() as u32;
+        while st.surb_sets.front().is_some_and(|(e, _)| *e < cur) {
+            if let Some((_, set)) = st.surb_sets.pop_front() {
+                self.release(st, set_bytes(&set));
+            }
+        }
+        st.surb_sets.len()
+    }
+}
+
+impl Drop for Session {
+    fn drop(&mut self) {
+        let held = self.st.get_mut().held;
+        self.budget.release(held);
+    }
 }
 
 pub struct ExitService {
@@ -67,6 +146,7 @@ pub struct ExitService {
     closed_ids: Mutex<HashMap<[u8; 16], Instant>>,
     reasm: Mutex<Reassembler>,
     endpoint_links: tokio::sync::Mutex<HashMap<EndpointKey, Arc<LinkTx>>>,
+    pub budget: Arc<Budget>,
     pub fragments_seen: std::sync::atomic::AtomicU64,
     pub endpoint_relayed: std::sync::atomic::AtomicU64,
     #[cfg(feature = "test-hooks")]
@@ -84,6 +164,7 @@ impl ExitService {
             closed_ids: Mutex::new(HashMap::new()),
             reasm: Mutex::new(Reassembler::default()),
             endpoint_links: tokio::sync::Mutex::new(HashMap::new()),
+            budget: Arc::default(),
             fragments_seen: 0.into(),
             endpoint_relayed: 0.into(),
             #[cfg(feature = "test-hooks")]
@@ -124,7 +205,8 @@ impl ExitService {
         let idle: Vec<Arc<Session>> = self.sessions.lock().map(|s| s.values().cloned().collect()).unwrap_or_default();
         for s in idle {
             if let Ok(st) = s.st.try_lock() {
-                if st.last.elapsed() > SESSION_IDLE {
+                let limit = if st.opened { SESSION_IDLE } else { UNOPENED_IDLE };
+                if st.last.elapsed() > limit {
                     drop(st);
                     self.teardown(&s.sid);
                 }
@@ -146,6 +228,14 @@ impl ExitService {
                 self.on_cell(cell);
             }
         }
+    }
+
+    /// (테스트) 세션이 쌓아 둔 SURB 묶음 수
+    #[cfg(feature = "test-hooks")]
+    pub async fn test_surb_sets(&self, sid: &[u8; 16]) -> Option<usize> {
+        let s = self.sessions.lock().ok()?.get(sid).cloned()?;
+        let n = s.st.lock().await.surb_sets.len();
+        Some(n)
     }
 
     pub fn on_cell(self: &Arc<Self>, cell: Cell) {
@@ -177,8 +267,11 @@ impl ExitService {
                         close_after_connect: false,
                         last: Instant::now(),
                         closed: false,
+                        opened: false,
+                        held: 0,
                     }),
                     surb_notify: Notify::new(),
+                    budget: self.budget.clone(),
                 });
                 map.insert(cell.session, s.clone());
                 s
@@ -193,14 +286,19 @@ impl ExitService {
         {
             let mut st = s.st.lock().await;
             st.last = Instant::now();
-            if cell.seq < st.next_up || st.pending.len() > MAX_UP_BUFFER {
+            let cap = if st.opened { MAX_UP_BUFFER } else { MAX_UP_BUFFER_UNOPENED };
+            if cell.seq < st.next_up || st.pending.len() >= cap || st.pending.contains_key(&cell.seq) {
                 return;
+            }
+            if !s.charge(&mut st, cell.data.len()) {
+                return; // 출구 전체 메모리 예산 초과
             }
             st.pending.insert(cell.seq, cell);
             while let Some(c) = {
                 let n = st.next_up;
                 st.pending.remove(&n)
             } {
+                s.release(&mut st, c.data.len());
                 st.next_up += 1;
                 ready.push(c);
             }
@@ -212,10 +310,25 @@ impl ExitService {
 
     async fn handle(self: &Arc<Self>, s: &Arc<Session>, c: Cell) {
         let mut st = s.st.lock().await;
+        if !st.opened {
+            // 세션의 첫 셀(seq 0)은 C_OPEN이어야 한다. 연결 없이 SURB만 쌓는 세션을 만들지 못하게.
+            if c.kind != K::C_OPEN {
+                drop(st);
+                self.teardown(&s.sid);
+                return;
+            }
+            st.opened = true;
+        }
         match c.kind {
             K::C_SURBS => {
                 if let Ok((sets, epoch)) = K::unpack_surb_sets(&c.data) {
-                    st.surb_sets.extend(sets.into_iter().map(|x| (epoch, x)));
+                    for set in sets {
+                        // 세션별 묶음 수 상한과 출구 전체 바이트 예산. 넘는 묶음은 버린다.
+                        if st.surb_sets.len() >= MAX_SURB_SETS || !s.charge(&mut st, set_bytes(&set)) {
+                            break;
+                        }
+                        st.surb_sets.push_back((epoch, set));
+                    }
                     s.surb_notify.notify_waiters();
                 }
             }
@@ -230,7 +343,7 @@ impl ExitService {
             K::C_DATA => {
                 if let Some(w) = st.writer.as_mut() {
                     let _ = w.write_all(&c.data).await;
-                } else if st.pending_data.len() < 1 << 20 {
+                } else if st.pending_data.len() < 1 << 20 && s.charge(&mut st, c.data.len()) {
                     st.pending_data.extend_from_slice(&c.data);
                 }
             }
@@ -300,7 +413,9 @@ impl ExitService {
                 let (pending, close) = {
                     let mut st = s.st.lock().await;
                     st.writer = Some(w);
-                    (std::mem::take(&mut st.pending_data), st.close_after_connect)
+                    let pending = std::mem::take(&mut st.pending_data);
+                    s.release(&mut st, pending.len());
+                    (pending, st.close_after_connect)
                 };
                 {
                     let mut st = s.st.lock().await;
@@ -325,14 +440,6 @@ impl ExitService {
         }
     }
 
-    fn fresh_sets(st: &mut SessionState) -> usize {
-        let cur = current_epoch() as u32;
-        while st.surb_sets.front().is_some_and(|(e, _)| *e < cur) {
-            st.surb_sets.pop_front();
-        }
-        st.surb_sets.len()
-    }
-
     async fn pump(self: Arc<Self>, s: Arc<Session>, mut r: tokio::net::tcp::OwnedReadHalf) {
         let overhead = if self.e2e.is_some() { mosaic_core::e2e::OVERHEAD } else { 0 };
         loop {
@@ -340,7 +447,7 @@ impl ExitService {
                 let notified = s.surb_notify.notified();
                 {
                     let mut st = s.st.lock().await;
-                    if Self::fresh_sets(&mut st) > 1 {
+                    if s.fresh_sets(&mut st) > 1 {
                         let size = st.surb_sets.front().map_or(1, |x| x.1.len());
                         break st.reply_k.min(size).max(1);
                     }
@@ -371,8 +478,9 @@ impl ExitService {
             let notified = s.surb_notify.notified();
             {
                 let mut st = s.st.lock().await;
-                if Self::fresh_sets(&mut st) > 0 {
+                if s.fresh_sets(&mut st) > 0 {
                     let set = st.surb_sets.pop_front().map(|x| x.1).unwrap_or_default();
+                    s.release(&mut st, set_bytes(&set));
                     let seq = st.next_down;
                     st.next_down += 1;
                     break (set, seq, st.reply_k);
