@@ -33,6 +33,12 @@ F_DELIVER = 2     # 게이트웨이 -> 클라이언트: surb_id(8) || payload(20
 F_REGISTER = 3    # 클라이언트 -> 게이트웨이: mailbox secret(32). 우편함 id = mailbox_id(secret)
 F_DUMMY = 4       # 링크 커버 트래픽
 F_ENDPOINT_FRAG = 6   # 출구 -> 엔드포인트 입구: 조각 하나 (E2E 암호문의 일부)
+F_AUTH = 7            # 노드 -> 노드: node_id(16) ‖ Ed25519 서명(64) over "MOSAIC link auth v1" ‖ 링크 바인딩
+AUTH_LEN = 16 + 64
+
+
+def auth_message(binding: bytes) -> bytes:
+    return b"MOSAIC link auth v1" + binding
 F_FORWARD = 5     # 클라이언트(서비스) -> 게이트웨이: target(16) || SURB 패킷. 게이트웨이가 대신 첫 홉으로 전달
 
 
@@ -41,8 +47,10 @@ class LinkError(Exception):
 
 
 class Link:
-    def __init__(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter, k_send: bytes, k_recv: bytes):
+    def __init__(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter, k_send: bytes, k_recv: bytes,
+                 binding: bytes = b""):
         self.reader, self.writer = reader, writer
+        self.binding = binding      # 채널 바인딩 (양쪽이 같은 값, 핸드셰이크마다 다름). F_AUTH 서명 대상
         self._tx, self._rx = C.AEAD(k_send), C.AEAD(k_recv)
         self._ntx = self._nrx = 0
         self._wlock = asyncio.Lock()
@@ -126,7 +134,7 @@ async def handshake_initiator(reader, writer, static_x25519: bytes, static_mlkem
     if not C.ct_eq(confirm, C.mac(k_c, b"responder-confirm")):
         writer.close()
         raise LinkError("responder authentication failed")
-    return Link(reader, writer, k_ir, k_ri)
+    return Link(reader, writer, k_ir, k_ri, C.mac(k_c, b"MOSAIC link binding"))
 
 
 async def accept(reader: asyncio.StreamReader, writer: asyncio.StreamWriter, static_x25519_sk: bytes,
@@ -143,7 +151,7 @@ async def accept(reader: asyncio.StreamReader, writer: asyncio.StreamWriter, sta
     k_ir, k_ri, k_c = _derive(ss1, ss2, ss3, msg1 + er_pk + C.x25519_pub(static_x25519_sk))
     writer.write(er_pk + C.mac(k_c, b"responder-confirm"))
     await writer.drain()
-    return Link(reader, writer, k_ri, k_ir)
+    return Link(reader, writer, k_ri, k_ir, C.mac(k_c, b"MOSAIC link binding"))
 
 
 def mailbox_id(secret: bytes) -> bytes:

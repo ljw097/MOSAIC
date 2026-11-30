@@ -85,6 +85,7 @@ class NodeKeys:
     def load_or_create(cls, path: str) -> "NodeKeys":
         import os
         if os.path.exists(path):
+            check_private(path)
             with open(path) as f:
                 return cls.from_json(json.load(f))
         k = cls.generate()
@@ -92,6 +93,15 @@ class NodeKeys:
         with os.fdopen(fd, "w") as f:
             json.dump(k.to_json(), f)
         return k
+
+
+def check_private(path: str) -> None:
+    """비밀키 파일이 소유자 외에게 열려 있으면 거부한다 (Unix). Rust `read_private`와 같다."""
+    import os
+    import stat
+    if os.name == "posix" and os.stat(path).st_mode & 0o077:
+        mode = stat.S_IMODE(os.stat(path).st_mode)
+        raise PermissionError(f"key file {path} is accessible by other users (mode {mode:o}); fix: chmod 600 {path}")
 
 
 # ---------------------------------------------------------------- 기술자
@@ -220,6 +230,7 @@ class ServiceKeys:
     def load_or_create(cls, path: str) -> "ServiceKeys":
         import os
         if os.path.exists(path):
+            check_private(path)
             with open(path) as f:
                 d = json.load(f)
             return cls(**{k: bytes.fromhex(d[k]) for k in cls.__dataclass_fields__})

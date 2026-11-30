@@ -68,6 +68,10 @@ padding:8px 12px;background:#101418;color:#e8edf2;font:14px/1.4 system-ui,sans-s
 cursor:pointer;text-decoration:none;white-space:nowrap}#mosaic-bar .logo{font-weight:700;color:#3fb68b;text-decoration:none}\
 #mosaic-warn{all:initial;display:block;padding:6px 12px;background:#5a2a00;color:#ffd9b0;font:13px system-ui,sans-serif}";
 const MAX_REQ_BODY: usize = 10 * 1024 * 1024;
+/// 동시에 받는 브라우저 연결 수
+const MAX_CONNS: usize = 256;
+/// 요청 하나(머리와 본문)를 다 받기까지의 기한
+const REQ_DEADLINE: Duration = Duration::from_secs(30);
 
 type Download = (Vec<u8>, String, String, Instant);
 
@@ -232,10 +236,17 @@ impl BrowserServer {
 
     pub async fn serve(self: Arc<Self>, listener: TcpListener) {
         tracing::info!("MOSAIC browser at {}", self.url());
+        // 동시 연결 상한: 같은 기계의 다른 프로세스가 연결을 쌓아 자원을 고갈시키지 못하게 (외부 감사 MOSAIC-06)
+        let slots = Arc::new(tokio::sync::Semaphore::new(MAX_CONNS));
         loop {
-            let Ok((s, _)) = listener.accept().await else { continue };
+            let Ok((s, _)) = listener.accept().await else {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+                continue;
+            };
+            let Ok(permit) = slots.clone().try_acquire_owned() else { continue }; // 넘치면 닫는다
             let me = self.clone();
             tokio::spawn(async move {
+                let _permit = permit;
                 let _ = me.conn(s).await;
             });
         }
@@ -244,7 +255,8 @@ impl BrowserServer {
     async fn conn(self: Arc<Self>, mut s: TcpStream) -> std::io::Result<()> {
         let mut buf: Vec<u8> = vec![];
         loop {
-            // 헤더 읽기 (64 KB 상한, 유휴 120초)
+            // 헤더 읽기 (64 KB 상한). 다음 요청을 기다리는 동안은 유휴 120초, 요청이 시작되면 끝까지 REQ_DEADLINE.
+            let mut started: Option<tokio::time::Instant> = (!buf.is_empty()).then(tokio::time::Instant::now);
             let end = loop {
                 if let Some(i) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
                     break i + 4;
@@ -253,12 +265,18 @@ impl BrowserServer {
                     return Ok(());
                 }
                 let mut tmp = [0u8; 8192];
-                let n = match tokio::time::timeout(Duration::from_secs(120), s.read(&mut tmp)).await {
+                let wait = match started {
+                    Some(t) => REQ_DEADLINE.saturating_sub(t.elapsed()),
+                    None => Duration::from_secs(120),
+                };
+                let n = match tokio::time::timeout(wait, s.read(&mut tmp)).await {
                     Ok(Ok(n)) if n > 0 => n,
                     _ => return Ok(()),
                 };
+                started.get_or_insert_with(tokio::time::Instant::now);
                 buf.extend_from_slice(&tmp[..n]);
             };
+            let started = started.unwrap_or_else(tokio::time::Instant::now);
             let mut hs = [httparse::EMPTY_HEADER; 64];
             let mut r = httparse::Request::new(&mut hs);
             if !matches!(r.parse(&buf[..end]), Ok(httparse::Status::Complete(_))) {
@@ -285,10 +303,12 @@ impl BrowserServer {
             buf.drain(..end);
             while buf.len() < clen {
                 let mut tmp = [0u8; 16384];
-                let n = s.read(&mut tmp).await?;
-                if n == 0 {
-                    return Ok(());
-                }
+                let n = match tokio::time::timeout(REQ_DEADLINE.saturating_sub(started.elapsed()), s.read(&mut tmp))
+                    .await
+                {
+                    Ok(Ok(n)) if n > 0 => n,
+                    _ => return Ok(()), // 본문을 기한 안에 다 보내지 않았다
+                };
                 buf.extend_from_slice(&tmp[..n]);
             }
             let body: Vec<u8> = buf.drain(..clen).collect();

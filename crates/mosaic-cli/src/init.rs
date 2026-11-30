@@ -39,7 +39,7 @@ fn authorities_block(a: &[String], threshold: Option<usize>) -> String {
     } else {
         s += &format!("authority = {}\n", arr(a));
     }
-    let t = threshold.unwrap_or(if a.len() >= 3 { 2 } else { 1 });
+    let t = threshold.unwrap_or(a.len().max(1) / 2 + 1); // 과반수
     s += &format!("# How many authorities must agree on a node before it is used\nthreshold = {t}\n");
     s
 }

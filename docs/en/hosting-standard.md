@@ -27,7 +27,7 @@ Each rule says what it applies to (S = service, E = endpoint).
 
 - **2.1 (S, E) MUST** generate identity keys (Ed25519), E2E keys (X25519 + ML-KEM-768) and an endpoint's link keys
   on the operator's own server, and keep key files readable only by their owner (0600). `mosaic init` and the
-  commands themselves do this by default, and warn when an existing key file is readable by others.
+  commands themselves do this by default, and refuse an existing key file that others can read or write.
 - **2.2 (S) MUST NOT** use a service key for any other identity (the operator's public site, another service).
   Reusing keys links the identities.
 - **2.3 (S, E) SHOULD** back up key files to encrypted storage. A `.mosaic` address is derived from the identity

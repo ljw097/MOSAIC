@@ -200,3 +200,148 @@ async fn client_and_untrusted_links_are_rate_limited() {
     .expect("packets beyond the untrusted rate are dropped before any Sphinx work");
     assert!(mix.node.stats.input.load(Ordering::Relaxed) <= 15);
 }
+
+/// MOSAIC-02: one mailbox per link. A second REGISTER on the same link is ignored, so a link can't pin extra
+/// mailboxes that outlive it; after the owner leaves, the mailbox is collected.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn one_mailbox_per_link_and_all_collected() {
+    let gw =
+        start("gateway", 50.0, NodeLimits { mailbox_ttl: Duration::from_millis(500), ..NodeLimits::default() }).await;
+    let (a, b): ([u8; 32], [u8; 32]) = (C::rand_bytes(), C::rand_bytes());
+    let (ida, idb) = (W::mailbox_id(&a), W::mailbox_id(&b));
+    let (tx, rx) = gw.link().await.unwrap();
+    tx.send(W::F_REGISTER, &a).await.unwrap();
+    tx.send(W::F_REGISTER, &b).await.unwrap();
+    timeout(Duration::from_secs(5), async {
+        while !gw.node.test_mailbox_linked(&ida) {
+            sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .unwrap();
+    sleep(Duration::from_millis(200)).await;
+    assert!(!gw.node.test_has_mailbox(&idb), "a second REGISTER on one link is ignored");
+    assert_eq!(gw.node.mailbox_usage().0, 1);
+    drop((tx, rx));
+    sleep(Duration::from_millis(900)).await;
+    gw.node.test_gc_mailboxes();
+    assert_eq!(gw.node.mailbox_usage(), (0, 0), "nothing outlives the link");
+}
+
+fn consensus_of(descs: Vec<mosaic_core::directory::Descriptor>) -> mosaic_core::directory::Consensus {
+    let mut c = mosaic_core::directory::Consensus {
+        epoch: 1,
+        nodes: descs.into_iter().map(|d| (d.node_id, d)).collect(),
+        services: Default::default(),
+        valid_after: 1,
+        groups: Default::default(),
+    };
+    c.assign_layers();
+    c
+}
+
+/// MOSAIC-01: a node is trusted because it proves its identity on the link (F_AUTH, bound to this handshake), not
+/// because of its source IP. Untrusted links from one source share one budget, however many links they open.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn node_links_authenticate_and_untrusted_share_a_budget() {
+    let mix = start(
+        "mix",
+        0.0,
+        NodeLimits { untrusted_packets_per_sec: 1000.0, untrusted_packets_per_ip: 5.0, ..NodeLimits::default() },
+    )
+    .await;
+    // A peer node in the consensus, with its identity key.
+    let peer_keys = NodeKeys::generate();
+    let (peer_id, peer_sk) = (peer_keys.node_id(), *peer_keys.identity_sk);
+    let peer = Node::new(
+        NodeConfig {
+            role: "mix".into(),
+            listen_host: "127.0.0.1".into(),
+            port: 9,
+            public_host: "127.0.0.1".into(),
+            authorities: vec![],
+            threshold: 1,
+            loop_rate: 0.0,
+            downstream_rate: 0.0,
+            family: String::new(),
+            allow_private: false,
+            upstream_proxy: None,
+            name: "peer".into(),
+            limits: Default::default(),
+        },
+        peer_keys,
+    )
+    .unwrap();
+    *mix.node.consensus.write().unwrap() = Some(Arc::new(consensus_of(vec![peer.descriptor(), mix.node.descriptor()])));
+    let junk = vec![0u8; S::PACKET_LEN];
+    let limited = |n: &Started| n.node.stats.rate_limited.load(Ordering::Relaxed);
+
+    // Authenticated link: no limit.
+    let (tx, _rx) = mix.link().await.unwrap();
+    let mut auth = peer_id.to_vec();
+    auth.extend_from_slice(&C::ed_sign(&peer_sk, &W::auth_message(&tx.binding)));
+    tx.send(W::F_AUTH, &auth).await.unwrap();
+    for _ in 0..40 {
+        tx.send(W::F_PACKET, &junk).await.unwrap();
+    }
+    timeout(Duration::from_secs(5), async {
+        while mix.node.stats.input.load(Ordering::Relaxed) < 40 {
+            sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("an authenticated node link is not rate limited");
+    assert_eq!(limited(&mix), 0);
+
+    // A replayed AUTH from another link (different binding) proves nothing; neither does a forged signature.
+    let (tx2, _r2) = mix.link().await.unwrap();
+    tx2.send(W::F_AUTH, &auth).await.unwrap();
+    let (tx3, _r3) = mix.link().await.unwrap();
+    let mut forged = peer_id.to_vec();
+    forged.extend_from_slice(&C::ed_sign(&C::ed_keygen().0, &W::auth_message(&tx3.binding)));
+    tx3.send(W::F_AUTH, &forged).await.unwrap();
+    // Three untrusted links from one IP share the per-source budget (5/s, bursts of 10).
+    let (tx4, _r4) = mix.link().await.unwrap();
+    let before = mix.node.stats.input.load(Ordering::Relaxed);
+    for _ in 0..20 {
+        for t in [&tx2, &tx3, &tx4] {
+            t.send(W::F_PACKET, &junk).await.unwrap();
+        }
+    }
+    timeout(Duration::from_secs(5), async {
+        while limited(&mix) < 45 {
+            sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("untrusted links from one source share one budget");
+    assert!(mix.node.stats.input.load(Ordering::Relaxed) - before <= 15);
+}
+
+#[test]
+fn ipv6_sources_are_grouped_by_64() {
+    use mosaic_net::node::source_key;
+    let a: std::net::IpAddr = "2001:db8:1:2:aaaa::1".parse().unwrap();
+    let b: std::net::IpAddr = "2001:db8:1:2:bbbb::9".parse().unwrap();
+    let c: std::net::IpAddr = "2001:db8:1:3::1".parse().unwrap();
+    assert_eq!(source_key(a), source_key(b));
+    assert_ne!(source_key(a), source_key(c));
+    let m: std::net::IpAddr = "::ffff:192.0.2.7".parse().unwrap();
+    assert_eq!(source_key(m), "192.0.2.7".parse::<std::net::IpAddr>().unwrap());
+}
+
+/// MOSAIC-05: a key file other users can read is refused, not just warned about.
+#[cfg(unix)]
+#[test]
+fn key_files_open_to_others_are_refused() {
+    use std::os::unix::fs::PermissionsExt;
+    let p = std::env::temp_dir().join(format!("mosaic-key-{}.json", std::process::id()));
+    let _ = std::fs::remove_file(&p);
+    NodeKeys::load_or_create(&p).unwrap();
+    assert_eq!(std::fs::metadata(&p).unwrap().permissions().mode() & 0o777, 0o600);
+    assert!(NodeKeys::load_or_create(&p).is_ok());
+    std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o644)).unwrap();
+    let err = NodeKeys::load_or_create(&p).err().expect("0644 key refused");
+    assert!(err.to_string().contains("chmod 600"), "{err}");
+    std::fs::remove_file(&p).unwrap();
+}

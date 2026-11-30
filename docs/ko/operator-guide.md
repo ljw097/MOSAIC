@@ -131,7 +131,8 @@ docker run -d --name mosaic-node --restart unless-stopped -p 7100:7100 \
 | `serve.key` | **그 자체가** `.mosaic` 주소 | 앞으로의 세션에서 서비스를 사칭할 수 있다 | **주소를 잃는다**. 반드시 백업 |
 | `endpoint.key` | 엔드포인트 신원, E2E·링크 키 | 사칭할 수 있다(그래도 도메인 TLS에 묶임) | 새로 만들고 `.well-known`을 다시 게시 |
 
-- 키는 0600으로 만들어지고, 다른 사용자가 읽을 수 있는 키 파일이면 시작할 때 경고합니다.
+- 키는 0600으로 만들어집니다. 다른 사용자가 읽거나 쓸 수 있는 키 파일로는 시작하지 않습니다. `chmod 600 <파일>`로
+  고치십시오 (Kubernetes 시크릿은 `defaultMode: 0400`).
 - epoch별 Sphinx 키는 1시간마다 메모리에서 만들고 한 epoch 뒤에 지웁니다. 디스크에는 쓰지 않습니다.
 - `serve.key`와 `authority.key`는 암호화된 저장소에 백업하십시오. 노드 키는 바꾸기 쉽습니다.
 

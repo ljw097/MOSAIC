@@ -199,6 +199,10 @@ fn run(st: &mut State, req: &Value) -> Result<Value, String> {
             st.codecs.insert(req["id"].as_str().unwrap_or("l").into(), wire::FrameCodec::new(k));
             json!(hex::encode(m2))
         }
+        "link_binding" => {
+            let c = st.codecs.get(req["id"].as_str().unwrap_or("l")).ok_or("no codec")?;
+            json!(hex::encode(c.binding()))
+        }
         "frame_seal" => {
             let c = st.codecs.get_mut(req["id"].as_str().unwrap_or("l")).ok_or("no codec")?;
             json!(hex::encode(c.seal(req["type"].as_u64().unwrap_or(4) as u8, &hx(req, "body")).map_err(e)?))

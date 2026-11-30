@@ -19,6 +19,8 @@ const HS_TIMEOUT: Duration = Duration::from_secs(10);
 pub struct LinkTx {
     inner: Mutex<(Sealer, OwnedWriteHalf)>,
     closed: std::sync::atomic::AtomicBool,
+    /// 핸드셰이크의 채널 바인딩 (F_AUTH 서명 대상)
+    pub binding: [u8; 32],
 }
 
 impl LinkTx {
@@ -56,10 +58,11 @@ impl LinkRx {
 
 fn split(codec: W::FrameCodec, stream: TcpStream) -> (Arc<LinkTx>, LinkRx) {
     let _ = stream.set_nodelay(true);
+    let binding = codec.binding();
     let (sealer, opener) = codec.into_split();
     let (r, w) = stream.into_split();
     (
-        Arc::new(LinkTx { inner: Mutex::new((sealer, w)), closed: false.into() }),
+        Arc::new(LinkTx { inner: Mutex::new((sealer, w)), closed: false.into(), binding }),
         LinkRx { opener, r, buf: vec![0u8; W::FRAME_CT] },
     )
 }

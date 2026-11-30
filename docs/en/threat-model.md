@@ -114,6 +114,21 @@ checked against the code and confirmed except where noted. Regression tests are 
 | Medium | **Private-network policy bypass through the upstream proxy.** With `upstream-proxy` set, the exit sent the requested host to the proxy before resolving it or checking `is_global`, so `allow-private = false` did not stop requests for loopback or internal addresses; a proxy that allowed them let MOSAIC users reach internal services | The exit always resolves the destination, picks a public address (unless `allow-private`), and sends `CONNECT` to that IP only, so the proxy can't resolve a name to an internal address either (DNS rebinding) |
 | Low | (found while fixing) The destination string was written into the `CONNECT` line unchecked, so CR/LF could inject proxy headers | Destinations must be DNS names or IP literals; IPv6 is bracketed |
 
+### Round 6 (external static review, 0.3.2)
+
+An external reviewer statically read `main` after 0.3.1 and again recommended holding a public deployment. All six
+findings were confirmed in the code. Regression tests: `crates/mosaic-net/tests/limits.rs`, `crates/mosaic-cli`
+unit tests, `reference/python/tests/test_security_regressions.py`, and the interop test for the link binding.
+
+| ID | Severity | Issue | Fix |
+|---|---|---|---|
+| MOSAIC-01 | High | Packet limits were per link, so one IP opening its 32 allowed links got 32× the budget; IPv6 counted per address; and links from any IP that belonged to a consensus node were exempt, including other machines behind that address | Shared per-source buckets (IPv4 address / IPv6 /64) on top of the per-link ones, a node-wide budget for unauthenticated traffic, connection caps by the same source key. Node trust now comes from **F_AUTH**: the connecting node signs the handshake's channel binding with its identity key, checked against the consensus. Source IPs are no longer trusted |
+| MOSAIC-02 | High | One link could REGISTER many mailboxes, but only the last was released when the link closed; the others kept a (closed) link and GC kept them forever, so the 100 000-mailbox cap could be exhausted | One REGISTER per link. Closed links count as gone in GC and in the downstream task, so every mailbox is collected after the TTL |
+| MOSAIC-03 | Medium (configuration) | `--threshold` defaulted to 1 even with several authorities, so one authority alone decided the node list | The default is a majority of the `--authority` list; values outside 1..n are refused and values below a majority are warned about. `mosaic init` writes the majority |
+| MOSAIC-04 | Medium (supply chain) | The release workflow gave `contents: write` and `packages: write` to every job, including builds that run third-party actions; `actions/checkout` left the token in the git config | Workflow default `contents: read`; only the release job gets `contents: write` and only the image job `packages: write`; `persist-credentials: false` everywhere; Dependabot for actions and crates. Pinning actions to commit SHAs is still to do (it needs the upstream SHAs) |
+| MOSAIC-05 | Medium (local) | Key files readable by others only produced a warning | Refused with a `chmod 600` hint (Rust and Python, every key type) |
+| MOSAIC-06 | Low (local) | The browser server had no connection cap and no deadline for request bodies | 256 concurrent connections; each request (headers and body) must arrive within 30 s once it starts |
+
 ## Known limits, stated honestly
 
 1. **Not audited.** The Rust implementation forbids `unsafe` code, erases key material from memory when it is

@@ -103,5 +103,5 @@ aarch64) and Windows are built, packaged with the docs and deploy files, checksu
 GitHub release whose notes come from `CHANGELOG.md`; the container image is pushed to `ghcr.io`.
 
 ```bash
-git tag -a v0.3.1 -m "MOSAIC 0.3.1" && git push origin v0.3.1
+git tag -a v0.3.2 -m "MOSAIC 0.3.2" && git push origin v0.3.2
 ```

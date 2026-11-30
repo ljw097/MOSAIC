@@ -161,3 +161,53 @@ def test_upstream_proxy_cannot_reach_private_destinations():
         assert not valid_host("evil.org:80 HTTP/1.1\r\nX: 1") and valid_host("example.org")
         srv.close()
     asyncio.run(run())
+
+
+def test_key_files_open_to_others_are_refused(tmp_path):
+    """외부 감사 MOSAIC-05: 다른 사용자가 읽을 수 있는 키 파일은 경고가 아니라 거부."""
+    import os
+    import pytest
+    p = str(tmp_path / "node.key")
+    NodeKeys.load_or_create(p)
+    assert os.stat(p).st_mode & 0o777 == 0o600
+    os.chmod(p, 0o644)
+    with pytest.raises(PermissionError):
+        NodeKeys.load_or_create(p)
+
+
+def test_threshold_defaults_to_majority():
+    """외부 감사 MOSAIC-03: 권한 서버가 여럿이면 기본 임계값은 과반수."""
+    from types import SimpleNamespace
+    from mosaic.cli import _threshold
+    assert _threshold(SimpleNamespace(authority=["a"] * 3, threshold=None)) == 2
+    assert _threshold(SimpleNamespace(authority=["a"], threshold=None)) == 1
+    assert _threshold(SimpleNamespace(authority=["a"] * 5, threshold=None)) == 3
+
+
+def test_python_nodes_authenticate_their_links():
+    """외부 감사 MOSAIC-01: 노드가 연 링크의 첫 프레임은 바인딩에 서명한 F_AUTH다."""
+    async def run():
+        got = []
+
+        async def on_conn(r, w):
+            k = target.keys
+            link = await W.accept(r, w, k.link_sk, k.mlkem_seed)
+            got.append((await link.recv(), link.binding))
+
+        target = Node(NodeKeys.generate(), "mix", "127.0.0.1", 0, [], 1, loop_rate=0)
+        srv = await asyncio.start_server(on_conn, "127.0.0.1", 0)
+        port = srv.sockets[0].getsockname()[1]
+        me = Node(NodeKeys.generate(), "mix", "127.0.0.1", 0, [], 1, loop_rate=0)
+        d = Descriptor.create(target.keys, "mix", "127.0.0.1", port)
+        from mosaic.directory import Consensus
+        me.consensus = Consensus(1, {d.node_id: d})
+        await me.pool.get(d.node_id)
+        for _ in range(50):
+            if got:
+                break
+            await asyncio.sleep(0.05)
+        (ftype, body), binding = got[0]
+        assert ftype == W.F_AUTH and body[:16] == me.keys.node_id
+        assert C.ed_verify(me.keys.identity_pk, body[16:80], W.auth_message(binding))
+        srv.close()
+    asyncio.run(run())

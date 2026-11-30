@@ -89,6 +89,7 @@ ciphertext 14120 B. Nodes refuse links with any version other than `MOSAIC/2`.
 | 4 DUMMY | Cover |
 | 5 FORWARD | Client/service → gateway: `target(16) ‖ packet` (first hop plus packet; used for all client packets and for SURB replies) |
 | 6 ENDPOINT_FRAG | Exit → endpoint entry port: one fragment |
+| 7 AUTH | Node → node, first frame on a link a node opens: `node_id(16) ‖ Ed25519 signature(64)` over `"MOSAIC link auth v1" ‖ binding`, where `binding = HMAC(k_c, "MOSAIC link binding")` is the same on both sides and unique to the handshake. The receiver checks it against the identity key in its consensus. A link without a valid AUTH is treated as untrusted (§8d); peers that don't know the frame ignore it |
 
 ## 4. Diamond split layer (SSMS)
 
@@ -233,9 +234,19 @@ Defaults in parentheses; `mosaic node --help` lists the flags.
 - **Links**: at most `--max-conns` (4096) accepted links, `--max-conns-per-ip` (32) per source address. A link with
   no frame for `--idle-timeout` (120 s) is closed; nodes send a DUMMY on their outgoing links every quarter of that,
   clients already send cover traffic continuously.
-- **Rates** (token bucket, bursts of twice the rate): a gateway accepts `--client-rate` (200) FORWARD frames per
-  second per client link. A link from an address that is not a node in the current consensus may send 50 PACKET
-  frames per second; nodes in the consensus are not limited. Both checks run before any Sphinx work.
+- **Who is a node**: a link is trusted only after a valid AUTH frame (§3) from a node in the consensus. The source
+  IP plays no part: another machine behind the same address gets no exemption. If the consensus doesn't know the
+  node yet, the AUTH is checked again when the consensus changes.
+- **Rates** (token bucket, bursts of twice the rate), all checked before any Sphinx work:
+  - Gateway FORWARD frames: 200 per second per client link (`--client-rate`) **and** 1600 per second shared by all
+    client links from one source (`--client-rate-per-ip`).
+  - PACKET frames on untrusted links: 50 per second per link **and** 50 per second shared by all untrusted links
+    from one source. Authenticated nodes are not limited.
+  - Node-wide: 20000 frames per second from all unauthenticated links together (`--unauthenticated-rate`).
+  - A source is an IPv4 address or an IPv6 /64, so rotating addresses inside one IPv6 prefix doesn't multiply the
+    budget; the per-source connection cap counts the same way.
+- **Mailbox registration**: one REGISTER per link; further ones are ignored. A mailbox whose link is closed is
+  collected after the TTL even if the close was noticed late.
 - **Delayed packets**: at most 32768 packets wait in mixing delays at once; more are dropped.
 - **Authority**: at most 512 connections at once and 32 concurrent reachability checks.
 
