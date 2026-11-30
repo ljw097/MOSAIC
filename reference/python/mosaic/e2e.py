@@ -143,13 +143,20 @@ class ClientSession:
         raise E2EError("unexpected e2e message")
 
 
+UP_GRACE = 120          # 초
+UP_GRACE_MAX = 64
+
+
 class ServerSession:
     def __init__(self, conn: bytes, k_up: bytes, k_down: bytes):
         self.conn, self.k_up, self.k_down = conn, k_up, k_down
         self.k2_up = self.k2_down = None
         self.ratchet_hdr = b""          # 첫 응답(DOWN_R)에 실을 e_s ‖ ct2
         self.sent_ratchet = False
-        self.client_ratcheted = False   # 클라이언트가 UP2를 보내기 시작했으면, 옛 키(UP)는 더 받지 않는다
+        # 클라이언트의 첫 UP2를 받은 시각. 그 뒤로 옛 키(UP)는 받지 않는다. 단, 래칫 전에 봉인되어 늦게 도착한 UP
+        # (믹스넷은 순서를 바꾼다)는 UP_GRACE 동안 UP_GRACE_MAX개까지 받는다. Rust와 같다.
+        self.client_ratcheted: float | None = None
+        self.late_up = 0
 
     @classmethod
     def accept(cls, msg: bytes, x25519_sk: bytes, mlkem_seed: bytes) -> tuple["ServerSession", bytes]:
@@ -190,10 +197,16 @@ class ServerSession:
             raise E2EError("unexpected e2e message")
         if t == T_UP2:
             pt = _open(self.k2_up, msg)
-            self.client_ratcheted = True
+            if self.client_ratcheted is None:
+                self.client_ratcheted = time.monotonic()
             return pt
-        if t == T_UP and not self.client_ratcheted:
-            return _open(self.k_up, msg)
+        if t == T_UP:
+            if self.client_ratcheted is None:
+                return _open(self.k_up, msg)
+            if time.monotonic() - self.client_ratcheted < UP_GRACE and self.late_up < UP_GRACE_MAX:
+                pt = _open(self.k_up, msg)
+                self.late_up += 1
+                return pt
         raise E2EError("unexpected e2e message")
 
     def seal(self, cell: bytes) -> bytes:

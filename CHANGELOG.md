@@ -32,6 +32,12 @@ operators:** descriptors must carry IP addresses, and authorities check that nod
   delays, and connection limits on authorities. These also make filling the fail-closed replay cache costlier; its
   fill level is now exported and logged.
 
+### Fixed
+- **Streams to `.mosaic` services and endpoints could stall** (about 1 in 30 test runs, also in earlier releases).
+  After the client's first UP2 the server refused every old-key UP, but an UP sealed before the ratchet can arrive
+  after a later UP2 because the mixnet reorders messages; that cell was lost for good. Late UP messages are now
+  accepted for 120 s after the first UP2, at most 64 (Rust and Python).
+
 ### Added
 - Metrics: `mosaic_node_conns_refused_total`, `_rate_limited_total`, `_overload_dropped_total`,
   `_no_mailbox_total`, `_open_links`, `_mailboxes`, `_mailbox_bytes`, `_replay_cache_entries`.
