@@ -296,4 +296,30 @@ Defaults in parentheses; `mosaic node --help` lists the flags.
 - **Independence groups** are connected components: two nodes are in one group if they share the signed `family`
   **or** the public /16 (IPv6 /32), transitively. The group's name is its smallest node_id. A family label can merge
   nodes but can never split one network into several groups. Nodes on private addresses with no family are each
-  their own group (test networks).
+  their own group (test networks). With node info (below), nodes in the same **ASN** are also one group.
+
+### 9a. Sybil resistance
+
+A Sybil attacker runs many nodes to see more of the traffic. MOSAIC makes each extra node cost an address the
+attacker really controls, in a network not already used, kept online for weeks, before it carries much traffic.
+
+| Layer | Mechanism |
+|---|---|
+| Address | IP-literal hosts; reachability proof at registration with the descriptor's link keys (§9) |
+| Network | At most `--max-per-subnet` nodes per /24 (/48); with an ASN table, at most `--max-per-asn` per ASN; clients group by family, /16 and ASN (one group carries at most one fragment of a message, §4) |
+| Rate | At most `--max-new-per-hour` (30) **new** identities per hour per authority |
+| Liveness | Every `--probe-interval` (600 s) the authority completes a link handshake with each registered node. Uptime is an exponential moving average (weight 0.02 per probe); after 3 failures in a row the node is left out of the next period's list until it answers again |
+| Age | The authority records when it first saw each identity and keeps the history in a state file across restarts |
+| Selection | Clients weight nodes by `clamp(age / ramp, 0.02, 1) × uptime` (`ramp` 14 days, `MOSAIC_NODE_RAMP`). A node is **mature** after half the ramp with ≥ 90 % uptime. When mature nodes alone can carry a message (enough independent groups), only they are used; otherwise all nodes, still in weight order |
+
+**Signed node info.** Each authority document carries `nodeinfo: {node_id: {first_seen, uptime (ppm), asn}}` for
+the nodes it lists. A client combines the reports of the documents in the chosen period, per node, and only if at
+least `threshold` documents report on it:
+
+- `first_seen`: the median leaning to the **newer** value, `uptime`: the median leaning to the **lower** value. A
+  minority of authorities can't make a node look older or more reliable than the honest majority says.
+- `asn`: only a value that at least `threshold` documents agree on.
+- Nodes without enough reports are treated as brand-new (weight 0.0002, never mature). Consensuses with no node info
+  at all (older authorities) select uniformly, as before.
+
+The node list and node info are computed once per period (§9), so probes change them only at the next boundary.

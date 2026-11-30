@@ -121,6 +121,11 @@ profile = "balanced"
 | `--allowlist` | — | 허가할 노드 신원 키 목록 파일 (hex, 한 줄에 하나, `#` 주석) |
 | `--allow-private-hosts` | 끔 | 사설·루프백 주소의 노드도 받는다 (**시험망 전용**) |
 | `--no-verify-reachability` | 끔 | 등록하는 노드가 그 주소에서 링크 키로 응답하는지 확인하지 않는다 |
+| `--max-new-per-hour` | 30 | 한 시간에 받는 새 노드 신원 수. 0 = 무제한 |
+| `--probe-interval` | 600 | 등록된 모든 노드에 도달성 확인을 하는 간격(초, 가동률·생존). 0 = 끔 |
+| `--state` | `<키>.state.json` | 노드 기록(처음 본 시각, 가동률, ASN). 다시 시작해도 유지 |
+| `--asn-db` | — | iptoasn.com `ip2asn-combined.tsv` 형식의 IP → ASN 표. 있으면 클라이언트가 ASN으로 노드를 묶는다 |
+| `--max-per-asn` | 0 | ASN당 노드 수 (`--asn-db` 필요). 0 = 무제한 |
 | `--metrics` | — | Prometheus 엔드포인트, 예: `127.0.0.1:9100` |
 
 시작할 때 `authority spec: host:port:pubkey`를 출력합니다.

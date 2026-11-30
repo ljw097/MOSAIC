@@ -736,13 +736,24 @@ impl BrowserServer {
             top: &site,
             body,
             extra: ctype.map(|c| vec![("Content-Type".to_string(), c.to_string())]).unwrap_or_default(),
-            allow_insecure: ok,
+            insecure_sites: self.http_sites(),
             secure_hosts: &eps,
         };
         match self.fetcher.fetch(rq, true).await {
             Ok(r) => self.deliver(r, &site, true, framed),
-            Err(FetchError(e)) => self.err_page(framed, &e, 502, u.as_str()),
+            // 리다이렉트가 허락받지 않은 평문 HTTP 사이트로 향했다: 그 사이트에 대해 따로 묻는다
+            Err(FetchError(e)) => {
+                match e.strip_prefix(crate::fetcher::HTTPS_ONLY_BLOCK).and_then(|t| Url::parse(t).ok()) {
+                    Some(target) => self.https_only(framed, &target, "GET"),
+                    None => self.err_page(framed, &e, 502, u.as_str()),
+                }
+            }
         }
+    }
+
+    /// 사용자가 평문 HTTP를 허락한 사이트들
+    fn http_sites(&self) -> Vec<String> {
+        self.http_ok.lock().map(|h| h.iter().cloned().collect()).unwrap_or_default()
     }
 
     fn https_only(&self, framed: bool, u: &Url, method: &str) -> Resp {
@@ -857,7 +868,7 @@ impl BrowserServer {
             top: &top,
             body: None,
             extra: vec![("Accept".into(), "*/*".into())],
-            allow_insecure: http_ok,
+            insecure_sites: self.http_sites(),
             secure_hosts: &eps,
         };
         let Ok(r) = self.fetcher.fetch(rq, true).await else { return Resp::text(502, "") };
@@ -910,7 +921,7 @@ impl BrowserServer {
             top: "",
             body: None,
             extra: vec![("Accept".into(), "application/json".into())],
-            allow_insecure: false,
+            insecure_sites: vec![],
             secure_hosts: &[],
         };
         let r = match self.fetcher.fetch(rq, false).await {

@@ -258,3 +258,22 @@ def test_consensus_votes_per_period_and_stale_refused():
     c = build_consensus([doc(ks[0], 1000), doc(ks[1], 2000), doc(ks[2], 2000)], [k[1] for k in ks], 2)
     assert c.valid_after == 2000 and len(c.nodes) == 5
     assert consensus_fresh(period_start()) and not consensus_fresh(period_start() - 7200)
+
+
+def test_socks_handshake_timeout_and_cap(monkeypatch):
+    """외부 감사 F-02: 아무것도 보내지 않는 SOCKS 연결은 제한 시간 뒤 닫히고, 동시 연결에는 상한이 있다."""
+    from mosaic import socks as SK
+
+    async def run():
+        monkeypatch.setattr(SK, "HANDSHAKE_TIMEOUT", 0.3)
+        monkeypatch.setattr(SK, "MAX_CONNS", 2)
+        srv = SK.SocksServer(client=None, port=0)
+        await srv.start()
+        port = srv.server.sockets[0].getsockname()[1]
+        conns = [await asyncio.open_connection("127.0.0.1", port) for _ in range(3)]
+        third = await asyncio.wait_for(conns[2][0].read(1), 1)
+        assert third == b"", "a connection over the cap is closed at once"
+        first = await asyncio.wait_for(conns[0][0].read(1), 2)
+        assert first == b"", "a silent connection is closed after the handshake timeout"
+        srv.server.close()
+    asyncio.run(run())

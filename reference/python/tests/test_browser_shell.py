@@ -107,7 +107,7 @@ def test_download_prompt_and_http_approval(monkeypatch):
     calls = []
 
     def fake_fetch(proxy, url, iso, jar=None, top="", method="GET", body=None, extra=None, **kw):
-        calls.append((url, kw.get("allow_insecure")))
+        calls.append((url, kw.get("insecure_sites")))
         if url.endswith(".pdf"):
             return Response(200, "OK", [("Content-Type", "application/pdf")], b"%PDF-1.4 secret", url)
         return Response(200, "OK", [("Content-Type", "text/html")], b"<title>ok</title><img src='/i.png'>", url)
@@ -137,3 +137,49 @@ def test_download_prompt_and_http_approval(monkeypatch):
         assert "unencrypted connection" in body.decode()
     finally:
         br.stop()
+
+
+def test_http_approval_does_not_follow_redirects_to_other_sites():
+    """외부 감사 F-01: 한 사이트의 평문 HTTP 허락이 다른 사이트로 가는 리다이렉트에 번지지 않는다."""
+    import socket
+    import threading
+    from mosaic.browser.fetcher import HTTPS_ONLY_BLOCK, FetchError, fetch
+
+    srv = socket.socket()
+    srv.bind(("127.0.0.1", 0))
+    srv.listen(16)
+
+    def serve():
+        while True:
+            try:
+                s, _ = srv.accept()
+            except OSError:
+                return
+            try:
+                s.recv(3)
+                s.sendall(b"\x05\x02")
+                ver, ulen = s.recv(2)
+                s.recv(ulen)
+                plen = s.recv(1)[0]
+                s.recv(plen)
+                s.sendall(b"\x01\x00")
+                head = s.recv(5)
+                host = s.recv(head[4] + 2)[:-2].decode()
+                s.sendall(b"\x05\x00\x00\x01" + b"\0" * 6)
+                s.recv(4096)
+                if host == "a.example":
+                    s.sendall(b"HTTP/1.1 302 Found\r\nLocation: http://b.example/\r\nContent-Length: 0\r\n\r\n")
+                else:
+                    s.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok")
+            finally:
+                s.close()
+    threading.Thread(target=serve, daemon=True).start()
+    proxy = ("127.0.0.1", srv.getsockname()[1])
+    try:
+        fetch(proxy, "http://a.example/", "site:a.example", insecure_sites=frozenset({"a.example"}))
+        raise AssertionError("redirect to b.example must be blocked")
+    except FetchError as e:
+        assert str(e) == HTTPS_ONLY_BLOCK + "http://b.example/"
+    r = fetch(proxy, "http://a.example/", "site:a.example", insecure_sites=frozenset({"a.example", "b.example"}))
+    assert r.body == b"ok"
+    srv.close()

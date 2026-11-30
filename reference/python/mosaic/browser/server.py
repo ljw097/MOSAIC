@@ -22,7 +22,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, quote, urlencode, urlsplit  # noqa: F401
 
 from ..client import PROFILES
-from .fetcher import CookieJar, FetchError, fetch
+from .fetcher import HTTPS_ONLY_BLOCK, CookieJar, FetchError, fetch
 from .i18n import DEFAULT as DEFAULT_LANG
 from .i18n import LANGS, tr
 from .sanitizer import Rewriter, rewrite_css, sanitize_html
@@ -423,9 +423,13 @@ class Handler(BaseHTTPRequestHandler):
         top = site_of(sp.hostname)
         extra = {"Content-Type": ctype} if ctype else None
         try:
-            r = fetch(s.socks, url, "site:" + top, s.jar, top, method, body, extra, allow_insecure=ok,
-                      secure_hosts=s.endpoint_domains())
+            r = fetch(s.socks, url, "site:" + top, s.jar, top, method, body, extra,
+                      insecure_sites=frozenset(s.http_ok), secure_hosts=s.endpoint_domains())
         except Exception as e:      # noqa: BLE001
+            msg = str(e)
+            if msg.startswith(HTTPS_ONLY_BLOCK):     # 리다이렉트가 허락받지 않은 평문 사이트로: 따로 묻는다
+                self._https_only(msg[len(HTTPS_ONLY_BLOCK):], "GET")
+                return
             self._err(f"{type(e).__name__}: {e}", url=url)
             return
         self._deliver(r, top)
@@ -508,7 +512,7 @@ class Handler(BaseHTTPRequestHandler):
             return
         try:
             r = fetch(s.socks, url, "site:" + top, s.jar, top, extra={"Accept": "*/*"},
-                      secure_hosts=s.endpoint_domains(), allow_insecure=http_ok)
+                      secure_hosts=s.endpoint_domains(), insecure_sites=frozenset(s.http_ok))
         except Exception:      # noqa: BLE001
             self._send(502, b"", "text/plain")
             return

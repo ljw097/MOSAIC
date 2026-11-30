@@ -71,6 +71,25 @@ loopback addresses) is for test networks only.
 
 Start it (see §6 for systemd): `mosaic authority --config /var/lib/mosaic/authority.toml`.
 
+### Sybil resistance settings
+
+Authorities keep a history of every node (first seen, uptime from probes every 10 minutes, ASN) in
+`authority.state.json` next to the key; back it up with the key, or new and old nodes look the same after a
+reinstall. New identities are limited to 30 per hour (`max-new-per-hour`); raise it while bootstrapping a large
+network. Clients prefer nodes seen online for a week or more, so **new nodes carry little traffic for their first
+two weeks**; that is intended.
+
+For ASN grouping, download the public-domain table from iptoasn.com, refresh it monthly, and point `asn-db` at it:
+
+```bash
+curl -sO https://iptoasn.com/data/ip2asn-combined.tsv.gz && gunzip -f ip2asn-combined.tsv.gz
+sudo install -o mosaic -m 0644 ip2asn-combined.tsv /var/lib/mosaic/
+# authority.toml:  asn-db = "/var/lib/mosaic/ip2asn-combined.tsv"   max-per-asn = 20
+```
+
+All authorities of a network should use the same table so their reports agree. Metrics:
+`mosaic_authority_known_nodes`, `mosaic_authority_mature_nodes`.
+
 ## 5. Run nodes
 
 ```bash

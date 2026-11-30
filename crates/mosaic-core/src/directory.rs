@@ -213,7 +213,10 @@ impl Descriptor {
 
 /// 독립 그룹: 같은 패밀리 **또는** 같은 공인 /16(/32)을 공유하는 노드들의 연결 성분. 이름은 성분에서 가장 작은
 /// node_id. 어느 열쇠도 없는 노드(사설 주소의 시험망)는 혼자 한 그룹이다.
-pub fn independence_groups(nodes: &HashMap<[u8; 16], Descriptor>) -> HashMap<[u8; 16], String> {
+pub fn independence_groups(
+    nodes: &HashMap<[u8; 16], Descriptor>,
+    info: &HashMap<[u8; 16], NodeInfo>,
+) -> HashMap<[u8; 16], String> {
     let mut ids: Vec<[u8; 16]> = nodes.keys().copied().collect();
     ids.sort();
     let mut parent: Vec<usize> = (0..ids.len()).collect();
@@ -226,7 +229,12 @@ pub fn independence_groups(nodes: &HashMap<[u8; 16], Descriptor>) -> HashMap<[u8
     }
     let mut first: HashMap<String, usize> = HashMap::new();
     for (i, id) in ids.iter().enumerate() {
-        for k in nodes[id].group_keys() {
+        let mut keys = nodes[id].group_keys();
+        // 권한 서버들이 확인한 망 운영자(ASN): 같은 업체의 주소를 여러 대역에서 빌려도 한 그룹이다
+        if let Some(asn) = info.get(id).map(|i| i.asn).filter(|a| *a != 0) {
+            keys.push(format!("asn:{asn}"));
+        }
+        for k in keys {
             match first.get(&k) {
                 Some(&j) => {
                     let (a, b) = (find(&mut parent, i), find(&mut parent, j));
@@ -388,6 +396,94 @@ impl EndpointDescriptor {
     }
 }
 
+// ---------------------------------------------------------------- Sybil 저항: 노드 정보
+/// 권한 서버들이 관찰해 서명한 노드 정보. 노드가 스스로 적는 것이 아니다.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct NodeInfo {
+    /// 권한 서버가 이 신원을 처음 본 시각 (unix 초)
+    pub first_seen: u64,
+    /// 주기적 도달성 확인의 성공률 (백만분율, 지수 이동 평균)
+    pub uptime_ppm: u32,
+    /// 주소가 속한 자율 시스템 번호. 0 = 모름
+    pub asn: u32,
+}
+
+/// 노드가 충분히 오래되어 가중치를 다 받기까지의 시간 (기본 14일, 환경변수 MOSAIC_NODE_RAMP 초)
+pub fn node_ramp_secs() -> u64 {
+    std::env::var("MOSAIC_NODE_RAMP").ok().and_then(|v| v.parse().ok()).unwrap_or(14 * 86_400).max(1)
+}
+
+impl NodeInfo {
+    /// 경로 선택 가중치: 나이(램프 기간 동안 선형으로 0.02 → 1)와 가동률의 곱. 새로 대량 등록한 노드들은 처음
+    /// 몇 주 동안 트래픽을 거의 받지 못한다.
+    pub fn weight(&self, now: u64) -> f64 {
+        let age = now.saturating_sub(self.first_seen) as f64 / node_ramp_secs() as f64;
+        age.clamp(0.02, 1.0) * (f64::from(self.uptime_ppm) / 1e6).clamp(0.01, 1.0)
+    }
+
+    /// 성숙한 노드: 램프 기간의 절반 이상 알려졌고 가동률이 90 % 이상
+    pub fn mature(&self, now: u64) -> bool {
+        now.saturating_sub(self.first_seen) * 2 >= node_ramp_secs() && self.uptime_ppm >= 900_000
+    }
+
+    fn to_json(self) -> Value {
+        json!({"first_seen": self.first_seen, "uptime": self.uptime_ppm, "asn": self.asn})
+    }
+}
+
+/// 권한 서버 문서들의 노드 정보를 노드마다 보수적으로 합친다. 보고가 threshold개 미만이면 정보 없음.
+/// - first_seen: 새 쪽으로 기운 중앙값 (소수의 악성 권한 서버가 노드를 오래된 것처럼 보이게 하지 못한다)
+/// - uptime: 낮은 쪽으로 기운 중앙값
+/// - asn: threshold개 이상이 같은 값을 보고했을 때만
+fn aggregate_info(reports: &[NodeInfo], threshold: usize) -> Option<NodeInfo> {
+    if reports.len() < threshold.max(1) {
+        return None;
+    }
+    let mid = (reports.len() - 1) / 2;
+    let mut fs: Vec<u64> = reports.iter().map(|r| r.first_seen).collect();
+    fs.sort_unstable_by(|a, b| b.cmp(a)); // 새것부터
+    let mut up: Vec<u32> = reports.iter().map(|r| r.uptime_ppm).collect();
+    up.sort_unstable(); // 낮은 것부터
+    let mut asn_votes: HashMap<u32, usize> = HashMap::new();
+    for r in reports {
+        *asn_votes.entry(r.asn).or_default() += 1;
+    }
+    let asn = asn_votes.into_iter().filter(|(a, n)| *a != 0 && *n >= threshold).map(|(a, _)| a).next().unwrap_or(0);
+    Some(NodeInfo { first_seen: fs[mid], uptime_ppm: up[mid], asn })
+}
+
+/// 문서의 "nodeinfo" 필드 (node_id hex → 정보)
+fn parse_nodeinfo(body: &Value) -> HashMap<[u8; 16], NodeInfo> {
+    let mut out = HashMap::new();
+    if let Some(Value::Object(m)) = body.get("nodeinfo") {
+        for (k, v) in m {
+            let Some(id) = hex::decode(k).ok().and_then(|b| <[u8; 16]>::try_from(b).ok()) else { continue };
+            let g = |f: &str| v.get(f).and_then(Value::as_u64);
+            let (Some(fs), Some(up)) = (g("first_seen"), g("uptime")) else { continue };
+            out.insert(
+                id,
+                NodeInfo {
+                    first_seen: fs,
+                    uptime_ppm: u32::try_from(up.min(1_000_000)).unwrap_or(0),
+                    asn: u32::try_from(g("asn").unwrap_or(0)).unwrap_or(0),
+                },
+            );
+        }
+    }
+    out
+}
+
+/// 권한 서버 문서에 싣는 노드 정보 필드
+pub fn nodeinfo_json(info: &HashMap<[u8; 16], NodeInfo>) -> Value {
+    let mut m = serde_json::Map::new();
+    let mut ids: Vec<&[u8; 16]> = info.keys().collect();
+    ids.sort();
+    for id in ids {
+        m.insert(hex::encode(id), info[id].to_json());
+    }
+    Value::Object(m)
+}
+
 // ---------------------------------------------------------------- 합의
 #[derive(Clone, Debug, Default)]
 pub struct Consensus {
@@ -398,9 +494,24 @@ pub struct Consensus {
     pub valid_after: u64,
     /// node_id → 독립 그룹 ([`independence_groups`]). [`Consensus::assign_layers`]가 채운다.
     pub groups: HashMap<[u8; 16], String>,
+    /// 권한 서버들이 서명한 노드 정보를 합친 것. 비어 있으면 (옛 권한 서버) 모든 노드를 같게 본다.
+    pub info: HashMap<[u8; 16], NodeInfo>,
 }
 
 impl Consensus {
+    /// 경로 선택 가중치. 노드 정보가 전혀 없는 합의에서는 모두 1.
+    pub fn weight(&self, id: &[u8; 16], now: u64) -> f64 {
+        if self.info.is_empty() {
+            return 1.0;
+        }
+        self.info.get(id).map_or(0.02 * 0.01, |i| i.weight(now))
+    }
+
+    /// 성숙한 노드인가. 노드 정보가 없는 합의에서는 모두 성숙하지 않은 것으로 본다 (구분할 근거가 없다).
+    pub fn mature(&self, id: &[u8; 16], now: u64) -> bool {
+        self.info.get(id).is_some_and(|i| i.mature(now))
+    }
+
     /// 노드의 독립 그룹. 목록에 없는 노드는 혼자 한 그룹.
     pub fn group(&self, id: &[u8; 16]) -> String {
         self.groups.get(id).cloned().unwrap_or_else(|| format!("grp:{}", hex::encode(id)))
@@ -425,7 +536,7 @@ impl Consensus {
 
     /// 믹스 층 배정과 독립 그룹 계산. 합의를 만들거나 노드 목록을 바꾼 뒤 부른다.
     pub fn assign_layers(&mut self) {
-        self.groups = independence_groups(&self.nodes);
+        self.groups = independence_groups(&self.nodes, &self.info);
         let epoch = self.epoch.to_be_bytes();
         let mut mixes: Vec<([u8; 16], Vec<u8>)> = self
             .nodes
@@ -503,7 +614,11 @@ pub fn build_consensus(documents: &[Value], authority_pks: &[Vec<u8>], threshold
     let mut seen: HashMap<String, Descriptor> = HashMap::new();
     let mut epochs: HashMap<u64, usize> = HashMap::new();
     let mut services: HashMap<String, ServiceDescriptor> = HashMap::new();
+    let mut reports: HashMap<[u8; 16], Vec<NodeInfo>> = HashMap::new();
     for (_, body) in valid.iter().filter(|(va, _)| *va == valid_after) {
+        for (id, i) in parse_nodeinfo(body) {
+            reports.entry(id).or_default().push(i);
+        }
         let Some(epoch) = body.get("epoch").and_then(Value::as_u64) else { continue };
         let descs = body.get("descriptors").and_then(Value::as_array).cloned().unwrap_or_default();
         let svcs = body.get("services").and_then(Value::as_array).cloned().unwrap_or_default();
@@ -540,7 +655,11 @@ pub fn build_consensus(documents: &[Value], authority_pks: &[Vec<u8>], threshold
         }
     }
     let epoch = epochs.into_iter().max_by_key(|(e, n)| (*n, *e)).map(|(e, _)| e).unwrap_or(0);
-    let mut c = Consensus { epoch, nodes, services, valid_after, groups: HashMap::new() };
+    let info: HashMap<[u8; 16], NodeInfo> = nodes
+        .keys()
+        .filter_map(|id| reports.get(id).and_then(|r| aggregate_info(r, threshold)).map(|i| (*id, i)))
+        .collect();
+    let mut c = Consensus { epoch, nodes, services, valid_after, groups: HashMap::new(), info };
     c.assign_layers();
     Ok(c)
 }
