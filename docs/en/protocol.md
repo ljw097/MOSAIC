@@ -155,7 +155,8 @@ Plaintext cell before splitting = `type(1) ‖ session(16) ‖ seq(4) ‖ len(2)
                          "MOSAIC e2e ratchet v1" ‖ conn ‖ e_c ‖ e_s ‖ H(ct2) ‖ k_up ‖ k_down)
   ```
   INIT older than 10 minutes is refused. One-time secrets (`e_c`, `ek_c`, `e_s`) are erased right after the
-  ratchet. After UP2 the service refuses UP (old keys). The client buffers up to 64 DOWN2 messages that arrive
+  ratchet. After the first UP2 the service refuses UP (old keys), except that UP messages sealed before the
+  ratchet and arriving late (the mixnet reorders) are accepted for 120 s, at most 64 of them. The client buffers up to 64 DOWN2 messages that arrive
   before DOWN_R and opens them after the ratchet. `conn` must equal the cell's session id. Before INIT arrives,
   the service buffers UP messages up to 1000 connections, 64 per connection and 16 MB in total.
 - Replies: the service sends SURB packets to its own gateway (`F_FORWARD = target(16) ‖ packet`). The gateway

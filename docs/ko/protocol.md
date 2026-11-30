@@ -139,8 +139,8 @@ FRAGMENT (Sphinx 본문, ≤8176B) = 0xF5 ‖ msg_id(16) ‖ idx(1) ‖ k(1) ‖
   k2_up ‖ k2_down = HKDF(X25519(e_s, e_c) ‖ ML-KEM.Decaps(ek_c, ct2),
                          "MOSAIC e2e ratchet v1" ‖ conn ‖ e_c ‖ e_s ‖ H(ct2) ‖ k_up ‖ k_down)
   ```
-  INIT은 10분이 지나면 거부한다. 일회용 비밀키(e_c, ek_c, e_s)는 래칫 직후 지운다. UP2를 받은 뒤에는 UP(옛 키)를
-  거부한다. 클라이언트는 DOWN_R보다 먼저 도착한 DOWN2를 최대 64개 보관했다가 래칫 뒤에 연다.
+  INIT은 10분이 지나면 거부한다. 일회용 비밀키(e_c, ek_c, e_s)는 래칫 직후 지운다. 첫 UP2를 받은 뒤에는 UP(옛 키)를
+  거부한다. 다만 래칫 전에 봉인되어 늦게 도착한 UP(믹스넷은 순서를 바꾼다)는 120초 동안 64개까지 받는다. 클라이언트는 DOWN_R보다 먼저 도착한 DOWN2를 최대 64개 보관했다가 래칫 뒤에 연다.
   conn은 셀 세션 id와 같아야 한다. 서비스는 INIT보다 먼저 도착한 UP을 연결 1000개·연결당 64개·총 16MB까지만 보관한다.
 - 응답: 서비스는 SURB 패킷을 자기 게이트웨이로 보낸다 (링크 프레임 `F_FORWARD = target(16) ‖ packet`).
   게이트웨이가 대신 첫 홉에 전달하므로 믹스는 서비스 IP를 알 수 없다.

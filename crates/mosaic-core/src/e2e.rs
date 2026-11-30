@@ -22,6 +22,11 @@ pub const OVERHEAD: usize = HDR_LEN + 16;
 pub const INIT_EXTRA: usize = 32 + MLKEM_CT_LEN;
 pub const INIT_OVERHEAD: usize = OVERHEAD + INIT_EXTRA + 8 + MLKEM_PK_LEN;
 pub const RATCHET_EXTRA: usize = 32 + MLKEM_CT_LEN;
+/// 첫 UP2 뒤에도 늦게 도착한 UP(래칫 전에 봉인됨)를 받는 시간. 믹스넷은 메시지 순서를 바꾸므로, 래칫 전에 보낸 UP가
+/// 뒤에 보낸 UP2보다 늦게 올 수 있다. 전에는 이를 영원히 거부해 스트림이 멈췄다.
+pub const UP_GRACE: std::time::Duration = std::time::Duration::from_secs(120);
+/// 그 시간 안에 받는 늦은 UP 수의 상한
+pub const UP_GRACE_MAX: u32 = 64;
 
 fn now() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
@@ -196,7 +201,9 @@ pub struct ServerSession {
     k2_down: Zeroizing<[u8; 32]>,
     ratchet_hdr: Vec<u8>,
     sent_ratchet: bool,
-    client_ratcheted: bool,
+    /// 클라이언트의 첫 UP2를 받은 시각
+    client_ratcheted: Option<std::time::Instant>,
+    late_up: u32,
 }
 
 impl ServerSession {
@@ -227,7 +234,7 @@ impl ServerSession {
         let mut ratchet_hdr = es_pk.to_vec();
         ratchet_hdr.extend_from_slice(&ct2);
         Ok((
-            Self { conn, k_up, k2_up, k2_down, ratchet_hdr, sent_ratchet: false, client_ratcheted: false },
+            Self { conn, k_up, k2_up, k2_down, ratchet_hdr, sent_ratchet: false, client_ratcheted: None, late_up: 0 },
             pt[8 + MLKEM_PK_LEN..].to_vec(),
         ))
     }
@@ -240,10 +247,20 @@ impl ServerSession {
         match t {
             T_UP2 => {
                 let pt = open(&self.k2_up, msg, 0)?;
-                self.client_ratcheted = true;
+                self.client_ratcheted.get_or_insert_with(std::time::Instant::now);
                 Ok(pt)
             }
-            T_UP if !self.client_ratcheted => open(&self.k_up, msg, 0),
+            // 래칫 뒤에는 옛 키를 받지 않는다 (장기 키를 가진 공격자의 주입·다운그레이드 방지). 단, 래칫 전에 봉인되어
+            // 늦게 도착한 UP는 짧은 유예 동안, 정해진 수까지만 받는다.
+            T_UP => match self.client_ratcheted {
+                None => open(&self.k_up, msg, 0),
+                Some(t) if t.elapsed() < UP_GRACE && self.late_up < UP_GRACE_MAX => {
+                    let pt = open(&self.k_up, msg, 0)?;
+                    self.late_up += 1;
+                    Ok(pt)
+                }
+                Some(_) => Err(Error::E2e("old key after ratchet")),
+            },
             _ => Err(Error::E2e("unexpected e2e message")),
         }
     }
@@ -278,8 +295,18 @@ mod tests {
         let up = cli.seal(b"data");
         assert_eq!(up[0], T_UP2);
         assert_eq!(srv.open(&up).unwrap(), b"data");
+        // An UP sealed before the ratchet may arrive after a UP2 (the mixnet reorders): accepted, but only for a
+        // bounded grace period and number.
+        let late = seal(&srv.k_up.clone(), T_UP, &conn, b"late", &[]);
+        assert_eq!(srv.open(&late).unwrap(), b"late");
+        srv.late_up = UP_GRACE_MAX;
         let old = seal(&srv.k_up.clone(), T_UP, &conn, b"downgrade", &[]);
-        assert!(srv.open(&old).is_err());
+        assert!(srv.open(&old).is_err(), "no more old-key messages once the grace budget is spent");
+        srv.late_up = 0;
+        if let Some(t) = std::time::Instant::now().checked_sub(UP_GRACE) {
+            srv.client_ratcheted = Some(t);
+            assert!(srv.open(&old).is_err(), "nor after the grace period");
+        }
     }
 
     fn pair() -> ([u8; 32], DecapKey, ClientSession, ServerSession, Vec<u8>) {

@@ -298,6 +298,12 @@ def test_ratchet_reordering_and_downgrade():
     cli.open(down_r)
     assert cli.open(early) == b"second"
     srv.open(cli.seal(b"x"))                                  # UP2 이후
+    # 래칫 전에 봉인된 UP가 UP2보다 늦게 도착할 수 있다 (믹스넷은 순서를 바꾼다): 유예 안에서는 받는다
+    assert srv.open(E._seal(srv.k_up, E.T_UP, conn, b"late")) == b"late"
     old_style = E._seal(srv.k_up, E.T_UP, conn, b"downgrade")
-    with pytest.raises(E.E2EError):                           # 옛 키(UP)로의 되돌림 거부
+    srv.late_up = E.UP_GRACE_MAX
+    with pytest.raises(E.E2EError):                           # 유예 수를 넘으면 옛 키(UP) 거부
+        srv.open(old_style)
+    srv.late_up, srv.client_ratcheted = 0, srv.client_ratcheted - E.UP_GRACE
+    with pytest.raises(E.E2EError):                           # 유예 시간이 지나도 거부
         srv.open(old_style)
