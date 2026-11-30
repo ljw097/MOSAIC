@@ -347,17 +347,25 @@ impl LinkAuth {
         self.claim.as_ref().map_or([0; 16], |c| c.0)
     }
 
+    /// 이 링크가 지금 합의에 있는 노드의 것인가. 결과는 합의 주기(valid_after)마다 한 번 계산한다: 주기가 바뀌면
+    /// 노드가 아직 목록에 있는지와 서명을 다시 확인한다. 목록에서 빠진 노드(폐기·키 유출)의 링크는 그 주기부터
+    /// 미인증 링크로 강등된다 (외부 감사 11차).
     fn trusted(&mut self, node: &Node, binding: &[u8; 32]) -> bool {
-        if self.verified {
-            return true;
-        }
         let Some((id, sig)) = &self.claim else { return false };
         let Some(c) = node.consensus() else { return false };
         if self.checked_at == Some(c.valid_after) {
-            return false;
+            return self.verified;
         }
         self.checked_at = Some(c.valid_after);
+        let was = self.verified;
         self.verified = c.nodes.get(id).is_some_and(|d| C::ed_verify(&d.identity_pk, sig, &W::auth_message(binding)));
+        if was && !self.verified {
+            tracing::info!(
+                "{}: node {} left the consensus; its link is now untrusted",
+                node.cfg.name,
+                hex::encode(&id[..4])
+            );
+        }
         self.verified
     }
 }

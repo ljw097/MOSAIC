@@ -328,6 +328,9 @@ pub struct StreamInner {
     paused: std::sync::atomic::AtomicBool,
 }
 
+/// 서비스 응답이 레인 큐에 쌓일 수 있는 패킷 수 (넘으면 넣는 쪽이 기다린다)
+pub const FORWARD_BACKLOG: usize = 1024;
+
 /// 스트림 하나에 쌓아 둘 수 있는 받은 데이터. 넘으면 SURB를 더 주지 않아 상대가 보내지 못하게 한다 (역압력).
 pub const STREAM_RECV_LIMIT: usize = 4 << 20;
 /// 모든 스트림을 합친 상한
@@ -1125,9 +1128,14 @@ impl Client {
     }
 
     /// 서비스·엔드포인트가 SURB 응답 패킷을 자기 게이트웨이 링크의 Poisson 큐에 넣는다 (F_FORWARD).
-    pub fn enqueue_forward(&self, first_hop: [u8; 16], packet: Vec<u8>) {
+    /// 레인 큐가 FORWARD_BACKLOG를 넘으면 빠질 때까지 기다린다: 기다리는 동안 호출자(응답 채널 → 출구 서비스 →
+    /// 백엔드 TCP 읽기)가 멈춰 역압력이 백엔드까지 전해진다. 큐는 상한을 넘어 자라지 않는다 (외부 감사 11차).
+    pub async fn enqueue_forward(&self, first_hop: [u8; 16], packet: Vec<u8>) {
         if self.lanes.is_empty() {
             return;
+        }
+        while self.backlog() >= FORWARD_BACKLOG {
+            sleep(Duration::from_millis(20)).await;
         }
         let lane = &self.lanes[C::uniform(self.lanes.len())];
         let mut body = first_hop.to_vec();

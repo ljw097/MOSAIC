@@ -238,8 +238,11 @@ Defaults in parentheses; `mosaic node --help` lists the flags.
   no frame for `--idle-timeout` (120 s) is closed; nodes send a DUMMY on their outgoing links every quarter of that,
   clients already send cover traffic continuously.
 - **Who is a node**: a link is trusted only after a valid AUTH frame (§3) from a node in the consensus. The source
-  IP plays no part: another machine behind the same address gets no exemption. If the consensus doesn't know the
-  node yet, the AUTH is checked again when the consensus changes.
+  IP plays no part: another machine behind the same address gets no exemption. The AUTH is checked again in every
+  consensus period: a node that is no longer listed (revoked, key leaked) loses the exemption on links it opened
+  earlier, and a node not yet listed gains it once it is.
+- **Service replies**: a `.mosaic` service queues reply packets on its gateway lanes up to 1024 in total; past that
+  the reply producer waits, which stops it reading from the backend (backpressure).
 - **Rates** (token bucket, bursts of twice the rate), all checked before any Sphinx work:
   - Gateway FORWARD frames: 200 per second per client link (`--client-rate`) **and** 1600 per second shared by all
     client links from one source (`--client-rate-per-ip`).

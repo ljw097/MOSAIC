@@ -142,6 +142,13 @@ Three findings, all confirmed in the code. Regression tests: `crates/mosaic-net/
 | Medium | **Consensus replay and rollback.** Signed documents were accepted regardless of age; votes were counted across documents of different periods; `valid_after` and `epoch` were chosen independently; the start and service-lookup paths didn't check freshness | Votes counted only within one `valid_after`; the newest period that reaches the threshold wins. Every fetch path refuses documents more than three periods old (or in the future) and never goes back to an older period |
 | P3 | SOCKS5 password not verified | As documented: the username is an isolation key, not authentication; SOCKS binds to 127.0.0.1 |
 
+### Round 11 (external static review, 0.4.4)
+
+| ID | Severity | Issue | Fix |
+|---|---|---|---|
+| — | Medium | Link trust (F_AUTH) was checked once: a node later removed from the consensus (revoked, key leaked) kept its exemptions on links it had opened | Re-checked every consensus period; removed nodes' links are treated as untrusted from the next period |
+| AUDIT-02 | Medium | Service replies went into unbounded lane queues drained at the Poisson rate, so a fast backend could grow them without limit | At most 1024 queued replies; the producer then waits, which propagates backpressure to the backend (Rust and Python) |
+
 ### Round 10 (external static review, 0.4.3)
 
 | ID | Severity | Issue | Fix |

@@ -382,3 +382,22 @@ async fn unread_data_applies_backpressure() {
     .expect("reading resumes the stream");
     assert_eq!(got, TOTAL);
 }
+
+/// Review round 11: replies a service hands to its gateway lanes can't pile up without bound; past the backlog the
+/// producer waits (which stops it reading from its backend).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn service_reply_queue_is_bounded() {
+    let tn = net(32200, 2, 2, 2).await;
+    let c = client(&tn).await;
+    let pkt = vec![0u8; S::PACKET_LEN];
+    let c2 = c.clone();
+    let producer = tokio::spawn(async move {
+        for _ in 0..3 * mosaic_net::client::FORWARD_BACKLOG {
+            c2.enqueue_forward([0u8; 16], pkt.clone()).await;
+        }
+    });
+    sleep(Duration::from_secs(2)).await;
+    assert!(c.backlog() <= mosaic_net::client::FORWARD_BACKLOG, "backlog {}", c.backlog());
+    assert!(!producer.is_finished(), "the producer is held back instead of queueing everything");
+    producer.abort();
+}
