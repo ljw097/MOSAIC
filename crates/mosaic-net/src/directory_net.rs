@@ -206,7 +206,15 @@ pub async fn fetch_consensus(auths: &[AuthoritySpec], threshold: usize) -> Resul
         }
     }
     let pks: Vec<Vec<u8>> = auths.iter().map(|a| a.pk.clone()).collect();
-    Ok(build_consensus(&docs, &pks, threshold)?)
+    let c = build_consensus(&docs, &pks, threshold)?;
+    if !crate::consensus_fresh(c.valid_after) {
+        return Err(NetError::Other(format!(
+            "consensus for period {} is not current (now in period {}); refusing a stale or replayed document",
+            c.valid_after,
+            crate::period_start()
+        )));
+    }
+    Ok(c)
 }
 
 // ---------------------------------------------------------------- 권한 서버

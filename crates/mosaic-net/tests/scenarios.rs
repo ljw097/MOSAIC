@@ -350,3 +350,35 @@ async fn mailbox_cannot_be_hijacked_with_public_id() {
         assert_eq!(t, W::F_DUMMY, "the attacker's link only gets dummies");
     }
 }
+
+/// Review round 7: data the application hasn't read yet is bounded. When a stream's buffer is full the client
+/// stops handing out SURBs, so a server that keeps sending can't grow the client's memory; reading resumes it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn unread_data_applies_backpressure() {
+    let tn = net(32100, 2, 2, 2).await;
+    let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = l.local_addr().unwrap().port();
+    const TOTAL: usize = 1 << 20;
+    tokio::spawn(async move {
+        let (mut s, _) = l.accept().await.unwrap();
+        let _ = s.write_all(&vec![7u8; TOTAL]).await; // a server that just keeps sending
+    });
+    let c = client(&tn).await;
+    c.set_recv_limits(64 * 1024, 1 << 20);
+    let mut st = c.open_stream("127.0.0.1", port, "t").await.unwrap();
+    sleep(Duration::from_secs(4)).await; // don't read
+    let held = c.recv_buffered.load(Ordering::Relaxed);
+    // at most the limit plus what the SURBs already handed out can carry (window 8 × one cell)
+    assert!(held <= 64 * 1024 + 8 * 20 * 1024, "unread data kept growing: {held} bytes");
+    let mut got = 0;
+    timeout(Duration::from_secs(120), async {
+        while got < TOTAL {
+            let d = st.read().await.unwrap();
+            assert!(!d.is_empty(), "closed early after {got} bytes");
+            got += d.len();
+        }
+    })
+    .await
+    .expect("reading resumes the stream");
+    assert_eq!(got, TOTAL);
+}

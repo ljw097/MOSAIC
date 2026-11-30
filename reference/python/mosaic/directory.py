@@ -512,18 +512,15 @@ class Consensus:
 
 
 def build_consensus(documents: list[dict], authority_pks: list[bytes], threshold: int) -> Consensus:
-    """권한 서버 문서들을 기술자 단위로 투표해 합의를 만든다.
+    """권한 서버 문서들을 기술자 단위로 투표해 합의를 만든다. Rust `build_consensus`와 같다.
 
     - 문서 하나·기술자 하나의 형식 오류가 전체를 멈추지 않는다 (레코드마다 격리, 2차 외부 감사 MOSAIC-05).
-    - 한 권한 서버는 같은 기술자에 한 표만 던진다. 전에는 같은 기술자를 문서에 두 번 넣으면 두 표로 세져서,
-      악성 권한 서버 하나가 혼자 임계값을 넘겨 가짜 노드를 넣을 수 있었다."""
-    votes: Counter[str] = Counter()
-    seen: dict[str, Descriptor] = {}
-    epochs: Counter[int] = Counter()
-    periods: Counter[int] = Counter()
+    - 한 권한 서버는 같은 기술자에 한 표만 던진다.
+    - 같은 합의 주기(valid_after)의 문서끼리만 센다. 임계값을 넘는 가장 새 주기를 고른다. 서로 다른 주기의 문서
+      (재전송된 옛 문서 포함)를 섞어 표를 모으지 못하게 한다 (외부 감사 7차)."""
     trusted = {pk.hex() for pk in authority_pks}
     voted: set[str] = set()
-    services: dict[str, ServiceDescriptor] = {}
+    valid: list[tuple[int, int, list, list]] = []     # (valid_after, epoch, descriptors, services)
     for doc in documents:
         try:
             a = str(doc.get("authority", ""))
@@ -543,8 +540,22 @@ def build_consensus(documents: list[dict], authority_pks: list[bytes], threshold
             log.warning("malformed consensus document ignored: %s", e)
             continue
         voted.add(a)
+        valid.append((valid_after, epoch, descs, svcs))
+    if len(valid) < threshold:
+        raise RuntimeError(f"only {len(valid)} valid authority documents (< threshold {threshold})")
+    per_period = Counter(v[0] for v in valid)
+    ok = [va for va, n in per_period.items() if n >= threshold]
+    if not ok:
+        raise RuntimeError(f"no consensus period has {threshold} authority documents")
+    valid_after = max(ok)
+    votes: Counter[str] = Counter()
+    seen: dict[str, Descriptor] = {}
+    epochs: Counter[int] = Counter()
+    services: dict[str, ServiceDescriptor] = {}
+    for va, epoch, descs, svcs in valid:
+        if va != valid_after:
+            continue
         epochs[epoch] += 1
-        periods[valid_after] += 1
         for sj in svcs:
             try:
                 sd = ServiceDescriptor.from_json(sj)
@@ -566,17 +577,21 @@ def build_consensus(documents: list[dict], authority_pks: list[bytes], threshold
             mine.add(dg)
             votes[dg] += 1
             seen[dg] = d
-    if len(voted) < threshold:
-        raise RuntimeError(f"only {len(voted)} valid authority documents (< threshold {threshold})")
     nodes: dict[bytes, Descriptor] = {}
     for dg, n in votes.items():
         if n >= threshold:
             d = seen[dg]
             if d.node_id not in nodes or nodes[d.node_id].published < d.published:
                 nodes[d.node_id] = d
-    c = Consensus(epochs.most_common(1)[0][0], nodes, services, periods.most_common(1)[0][0])
+    c = Consensus(max(epochs.items(), key=lambda x: (x[1], x[0]))[0], nodes, services, valid_after)
     c.assign_layers()
     return c
+
+
+def consensus_fresh(valid_after: int, now: float | None = None) -> bool:
+    """합의 주기가 지금 쓸 만한가: 지금 주기에서 세 주기 + 60초 이내, 미래로 60초 이내. Rust와 같다."""
+    now = time.time() if now is None else now
+    return valid_after <= now + 60 and valid_after + 3 * consensus_period() + 60 >= period_start(now)
 
 
 async def fetch_consensus(authorities: list[tuple[str, int, bytes]], threshold: int) -> Consensus:
@@ -586,7 +601,10 @@ async def fetch_consensus(authorities: list[tuple[str, int, bytes]], threshold: 
             docs.append(await _request(host, port, {"op": "consensus"}))
         except Exception as e:     # noqa: BLE001
             log.warning("consensus fetch from %s:%d failed: %s", host, port, e)
-    return build_consensus(docs, [pk for _, _, pk in authorities], threshold)
+    c = build_consensus(docs, [pk for _, _, pk in authorities], threshold)
+    if not consensus_fresh(c.valid_after):
+        raise RuntimeError(f"consensus for period {c.valid_after} is not current; refusing a stale or replayed document")
+    return c
 
 
 def parse_authorities(spec: list[str]) -> list[tuple[str, int, bytes]]:

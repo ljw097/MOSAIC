@@ -262,7 +262,16 @@ pub struct StreamInner {
     overhead: usize,
     st: Mutex<StreamState>,
     data_tx: mpsc::UnboundedSender<Option<Vec<u8>>>,
+    /// 받았지만 애플리케이션이 아직 읽지 않은 바이트
+    buffered: AtomicUsize,
+    /// 버퍼가 차서 SURB 공급을 멈췄는가 (읽으면 다시 공급한다)
+    paused: std::sync::atomic::AtomicBool,
 }
+
+/// 스트림 하나에 쌓아 둘 수 있는 받은 데이터. 넘으면 SURB를 더 주지 않아 상대가 보내지 못하게 한다 (역압력).
+pub const STREAM_RECV_LIMIT: usize = 4 << 20;
+/// 모든 스트림을 합친 상한
+pub const CLIENT_RECV_LIMIT: usize = 64 << 20;
 
 /// 스트림 = 읽기 반쪽 + 쓰기 반쪽. into_split()으로 나눠 서로 다른 태스크에서 동시에 쓴다
 /// (HTTP처럼 요청 뒤 쓰기를 닫지 않는 프로토콜에서 순차 처리하면 교착된다).
@@ -330,6 +339,17 @@ impl Drop for StreamWriter {
 pub struct StreamReader {
     rx: mpsc::UnboundedReceiver<Option<Vec<u8>>>,
     eof: bool,
+    client: Arc<Client>,
+    inner: Arc<StreamInner>,
+}
+
+impl Drop for StreamReader {
+    /// 읽지 않고 남긴 데이터를 전체 예산에서 돌려준다
+    fn drop(&mut self) {
+        let _g = self.inner.st.lock();
+        let n = self.inner.buffered.swap(0, Ordering::Relaxed);
+        self.client.recv_buffered.fetch_sub(n, Ordering::Relaxed);
+    }
 }
 
 impl StreamReader {
@@ -344,7 +364,17 @@ impl StreamReader {
                 self.eof = true;
                 Ok(vec![])
             }
-            Ok(Some(Some(d))) => Ok(d),
+            Ok(Some(Some(d))) => {
+                self.inner.buffered.fetch_sub(d.len(), Ordering::Relaxed);
+                self.client.recv_buffered.fetch_sub(d.len(), Ordering::Relaxed);
+                // 버퍼가 차서 멈췄던 SURB 공급을 다시 연다
+                if self.inner.paused.load(Ordering::Relaxed) {
+                    if let Ok(mut st) = self.inner.st.lock() {
+                        self.client.refill(&self.inner, &mut st);
+                    }
+                }
+                Ok(d)
+            }
         }
     }
 }
@@ -385,6 +415,10 @@ pub struct Client {
     /// 서비스 모드: SURB가 아닌 우편함 전달(정방향 조각)을 넘길 곳
     pub forward_tx: Mutex<Option<mpsc::Sender<Vec<u8>>>>,
     pub stats: ClientStats,
+    /// 모든 스트림에서 받았지만 아직 읽지 않은 바이트
+    pub recv_buffered: AtomicUsize,
+    /// (스트림당, 전체) 받은 데이터 상한. 기본 STREAM_RECV_LIMIT, CLIENT_RECV_LIMIT
+    recv_limits: (AtomicUsize, AtomicUsize),
     #[cfg(feature = "test-hooks")]
     pub hooks: crate::hooks::ClientHooks,
 }
@@ -438,6 +472,8 @@ impl Client {
             reasm: Mutex::new(Reassembler::default()),
             forward_tx: Mutex::new(None),
             stats: ClientStats::default(),
+            recv_buffered: AtomicUsize::new(0),
+            recv_limits: (AtomicUsize::new(STREAM_RECV_LIMIT), AtomicUsize::new(CLIENT_RECV_LIMIT)),
             #[cfg(feature = "test-hooks")]
             hooks: Default::default(),
         });
@@ -451,6 +487,12 @@ impl Client {
         let c = client.clone();
         tokio::spawn(async move { c.maintenance().await });
         Ok(client)
+    }
+
+    /// 받았지만 읽지 않은 데이터의 상한을 바꾼다 (스트림당, 전체)
+    pub fn set_recv_limits(&self, per_stream: usize, total: usize) {
+        self.recv_limits.0.store(per_stream, Ordering::Relaxed);
+        self.recv_limits.1.store(total, Ordering::Relaxed);
     }
 
     fn prof(&self) -> Profile {
@@ -815,6 +857,14 @@ impl Client {
         while st.sets.front().is_some_and(|e| *e < cur) {
             st.sets.pop_front();
         }
+        // 역압력: 읽지 않은 데이터가 상한을 넘으면 SURB를 더 주지 않는다. 상대는 SURB 없이 보낼 수 없으므로
+        // 쌓이는 양은 상한 + 이미 준 묶음 수만큼으로 묶인다.
+        let full = s.buffered.load(Ordering::Relaxed) >= self.recv_limits.0.load(Ordering::Relaxed)
+            || self.recv_buffered.load(Ordering::Relaxed) >= self.recv_limits.1.load(Ordering::Relaxed);
+        s.paused.store(full, Ordering::Relaxed);
+        if full {
+            return;
+        }
         let w = st.target;
         if !st.eof && st.sets.len() + (w / 4).max(1) <= w {
             let n = w - st.sets.len();
@@ -841,7 +891,14 @@ impl Client {
                     }
                 }
                 K::D_DATA => {
-                    let _ = s.data_tx.send(Some(c.data));
+                    // st 잠금 안에서 센다: StreamReader가 drop될 때도 이 잠금을 잡고 셈을 되돌린다
+                    let n = c.data.len();
+                    s.buffered.fetch_add(n, Ordering::Relaxed);
+                    self.recv_buffered.fetch_add(n, Ordering::Relaxed);
+                    if s.data_tx.send(Some(c.data)).is_err() {
+                        s.buffered.fetch_sub(n, Ordering::Relaxed); // 읽는 쪽이 이미 없다
+                        self.recv_buffered.fetch_sub(n, Ordering::Relaxed);
+                    }
                     st.target = (st.target + 1).min(self.prof().window);
                 }
                 K::D_CLOSE | K::D_ERROR => {
@@ -1069,7 +1126,9 @@ impl Client {
             if let Ok(nc) = fetch_consensus(&self.authorities, self.threshold).await {
                 if nc.usable() {
                     if let Ok(mut g) = self.consensus.write() {
-                        *g = Arc::new(nc);
+                        if nc.valid_after >= g.valid_after {
+                            *g = Arc::new(nc); // 이미 받은 것보다 옛 주기의 문서로는 바꾸지 않는다
+                        }
                     }
                     c = self.consensus();
                 }
@@ -1133,6 +1192,8 @@ impl Client {
                 closed_local: false,
             }),
             data_tx,
+            buffered: AtomicUsize::new(0),
+            paused: std::sync::atomic::AtomicBool::new(false),
         });
         if let Ok(mut m) = self.streams.lock() {
             m.insert(sid, inner.clone());
@@ -1147,7 +1208,7 @@ impl Client {
         self.stats.streams_opened.fetch_add(1, Ordering::Relaxed);
         match timeout(Duration::from_secs(60), crx).await {
             Ok(Ok(Ok(()))) => Ok(StreamHandle {
-                reader: StreamReader { rx, eof: false },
+                reader: StreamReader { rx, eof: false, client: self.clone(), inner: inner.clone() },
                 writer: StreamWriter { client: self.clone(), inner },
             }),
             Ok(Ok(Err(e))) => Err(NetError::Other(e)),

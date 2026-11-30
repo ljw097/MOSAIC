@@ -211,3 +211,50 @@ def test_python_nodes_authenticate_their_links():
         assert C.ed_verify(me.keys.identity_pk, body[16:80], W.auth_message(binding))
         srv.close()
     asyncio.run(run())
+
+
+def test_exit_requires_open_first_and_caps_surbs():
+    """외부 감사 7차: 세션의 첫 셀은 C_OPEN이어야 하고, 세션당 SURB 묶음 수에 상한이 있다."""
+    from mosaic import cells as K
+    from mosaic import sphinx as S
+    from mosaic.exit import ExitService, MAX_SURB_SETS
+
+    def surbs(sid, seq, n):
+        k = S.keygen()
+        hop = [S.Hop(os.urandom(16), k.pub)]
+        surb, _ = S.create_surb(hop, [S.Routing(S.DELIVER_MAILBOX, 0, os.urandom(16), os.urandom(8))])
+        return K.Cell(K.C_SURBS, sid, seq, K.pack_surb_sets([[surb] * 2] * n, 0))
+
+    async def run():
+        x = ExitService(allow_private=True)
+        x.sink = lambda *a: None
+        sid = os.urandom(16)
+        x.on_cell(surbs(sid, 0, 3))
+        assert sid not in x.sessions                       # OPEN 없이 시작한 세션은 없앤다
+        from mosaic.exit import Session
+        sid = os.urandom(16)
+        s = x.sessions[sid] = Session(sid)
+        s.opened, s.next_up = True, 1                      # C_OPEN을 이미 처리한 세션
+        for seq in range(1, 30):
+            x.on_cell(surbs(sid, seq, 4))
+        assert len(x.sessions[sid].surb_sets) <= MAX_SURB_SETS
+    import os
+    asyncio.run(run())
+
+
+def test_consensus_votes_per_period_and_stale_refused():
+    from mosaic.directory import build_consensus, canonical, consensus_fresh, period_start
+    import pytest
+
+    def sign_document(sk, body):
+        return {"authority": C.ed25519.Ed25519PrivateKey.from_private_bytes(sk).public_key().public_bytes_raw().hex(),
+                "doc": body, "sig": C.ed_sign(sk, b"MOSAIC-consensus" + canonical(body)).hex()}
+    ks = [C.ed_keygen() for _ in range(3)]
+    descs = [Descriptor.create(NodeKeys.generate(), r, "10.9.0.1", i + 1).to_json()
+             for i, r in enumerate(["gateway", "mix", "mix", "mix", "exit"])]
+    doc = lambda k, va: sign_document(k[0], {"epoch": 1, "valid_after": va, "descriptors": descs, "services": []})
+    with pytest.raises(RuntimeError):                       # 서로 다른 주기의 문서는 합쳐 세지 않는다
+        build_consensus([doc(ks[0], 1000), doc(ks[1], 2000)], [k[1] for k in ks[:2]], 2)
+    c = build_consensus([doc(ks[0], 1000), doc(ks[1], 2000), doc(ks[2], 2000)], [k[1] for k in ks], 2)
+    assert c.valid_after == 2000 and len(c.nodes) == 5
+    assert consensus_fresh(period_start()) and not consensus_fresh(period_start() - 7200)

@@ -249,6 +249,12 @@ Defaults in parentheses; `mosaic node --help` lists the flags.
   collected after the TTL even if the close was noticed late.
 - **Delayed packets**: at most 32768 packets wait in mixing delays at once; more are dropped.
 - **Authority**: at most 512 connections at once and 32 concurrent reachability checks.
+- **Exit sessions**: the first cell a session handles (seq 0) must be C_OPEN, or the session is torn down; before
+  that, at most 64 out-of-order cells wait, and an unopened session is dropped after 30 s. A session keeps at most
+  32 SURB sets. SURB sets, waiting cells and data received before the connection opens share one 256 MiB budget per
+  exit; beyond it they are dropped.
+- **Client receive buffer**: data the application hasn't read is limited to 4 MiB per stream and 64 MiB per client.
+  At the limit the client stops supplying SURB sets, so the sender can't send more; reading resumes the supply.
 
 ## 9. Directory
 
@@ -267,7 +273,12 @@ Defaults in parentheses; `mosaic node --help` lists the flags.
   - Nodes fetch the new document right after a period starts (maintenance tick ≤ 2 s). Clients fetch after a
     random delay of up to min(2 s, P/4) past the boundary. A node that meets an unknown next hop while holding a
     previous-period document fetches the new one immediately and looks again.
-  - Documents without `valid_after` are treated as 0 (compatible with older versions).
+  - **Votes are counted per period.** Only documents with the same `valid_after` are counted together, and the
+    newest period with at least `threshold` documents is used. Documents of different periods can't be combined.
+  - **Freshness.** Every fetch (client start, refresh, service lookup, nodes) refuses a consensus whose
+    `valid_after` is more than three periods plus 60 s behind the current period, or more than 60 s in the future,
+    and never replaces an accepted consensus with an older period. A signed document replayed later by someone on
+    the path to the authorities is therefore refused.
 - Clients verify signatures against pinned authority keys. A descriptor is used only if its digest appears in at
   least `threshold` documents. Each authority gets one vote per descriptor; a malformed document or descriptor is
   skipped on its own.
