@@ -2,6 +2,15 @@
 
 All notable changes. The release workflow uses the section of the tagged version as the release notes.
 
+## 0.4.4 — 2026-11-30
+
+### Security
+- **Link trust is re-checked every consensus period (round 11).** A node removed from the consensus (revoked, key
+  leaked) no longer keeps its exemptions on links it opened before; from the next period its packets are treated
+  as untrusted.
+- **Service reply queue is bounded (AUDIT-02).** A `.mosaic` service queues at most 1024 reply packets on its
+  gateway lanes; past that the producer waits, so a fast backend can't grow the queue without limit. Rust and Python.
+
 ## 0.4.3 — 2026-11-30
 
 ### Security

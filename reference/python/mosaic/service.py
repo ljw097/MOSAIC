@@ -37,6 +37,9 @@ MAX_SESSIONS = 20_000
 SESSION_IDLE = 600
 
 
+FORWARD_BACKLOG = 1024     # 서비스 응답이 레인 큐에 쌓일 수 있는 패킷 수
+
+
 class _ServiceExit(ExitService):
     """출구 세션 로직을 재사용하되, 요청된 host와 상관없이 로컬 백엔드에만 연결한다 (포트별 매핑 가능)."""
 
@@ -212,5 +215,8 @@ class ServiceHost(E2EReceiver):
 
     async def send_packet(self, first_hop: bytes, packet: bytes):
         """SURB 응답 패킷을 게이트웨이 링크의 Poisson 큐에 넣는다. 게이트웨이가 첫 홉으로 전달한다."""
+        # 레인 큐가 FORWARD_BACKLOG를 넘으면 빠질 때까지 기다린다 (응답 → 백엔드 읽기까지 역압력, Rust와 같다)
+        while sum(l.queue.qsize() for l in self.client.lanes) >= FORWARD_BACKLOG:
+            await asyncio.sleep(0.02)
         lane = rng.choice(self.client.lanes)
         lane.queue.put_nowait((W.F_FORWARD, first_hop + packet))

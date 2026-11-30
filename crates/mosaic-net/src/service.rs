@@ -105,7 +105,7 @@ impl ServiceHost {
         let c = client.clone();
         tokio::spawn(async move {
             while let Some((first, pkt)) = sink_rx.recv().await {
-                c.enqueue_forward(first, pkt);
+                c.enqueue_forward(first, pkt).await;
             }
         });
         // 정방향 조각 수신

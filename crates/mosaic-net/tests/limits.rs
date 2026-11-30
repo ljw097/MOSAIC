@@ -421,3 +421,50 @@ async fn one_node_cannot_exhaust_the_replay_cache() {
     assert_eq!(s.loops_absorbed.load(Ordering::Relaxed), 15, "10 of its packets and all 5 honest ones were processed");
     assert_eq!(s.replay_cache_full.load(Ordering::Relaxed), 0, "the cache never filled");
 }
+
+/// Review round 11: link trust is re-checked every consensus period. A node removed from the consensus (revoked,
+/// key leaked) loses its exemption on links it opened earlier; its packets are then treated as untrusted.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn removed_nodes_lose_trust_on_existing_links() {
+    let mix = start(
+        "mix",
+        0.0,
+        NodeLimits { untrusted_packets_per_sec: 5.0, untrusted_packets_per_ip: 5.0, ..NodeLimits::default() },
+    )
+    .await;
+    let (peer, sk) = peer_node("peer");
+    let mut c = consensus_of(vec![peer.descriptor(), mix.node.descriptor()]);
+    *mix.node.consensus.write().unwrap() = Some(Arc::new(c.clone()));
+    let (tx, _rx) = mix.link().await.unwrap();
+    let mut auth = peer.node_id().to_vec();
+    auth.extend_from_slice(&C::ed_sign(&sk, &W::auth_message(&tx.binding)));
+    tx.send(W::F_AUTH, &auth).await.unwrap();
+    let junk = vec![0u8; S::PACKET_LEN];
+    let s = &mix.node.stats;
+    for _ in 0..30 {
+        tx.send(W::F_PACKET, &junk).await.unwrap();
+    }
+    timeout(Duration::from_secs(5), async {
+        while s.input.load(Ordering::Relaxed) < 30 {
+            sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("period N: authenticated, not limited");
+    assert_eq!(s.rate_limited.load(Ordering::Relaxed), 0);
+
+    // Period N+1: the node is no longer listed. Same TCP link, same AUTH.
+    c.nodes.remove(&peer.node_id());
+    c.valid_after += 1;
+    *mix.node.consensus.write().unwrap() = Some(Arc::new(c));
+    for _ in 0..30 {
+        tx.send(W::F_PACKET, &junk).await.unwrap();
+    }
+    timeout(Duration::from_secs(5), async {
+        while s.rate_limited.load(Ordering::Relaxed) < 15 {
+            sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("period N+1: the removed node's link is untrusted and limited");
+}
