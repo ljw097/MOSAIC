@@ -2,6 +2,23 @@
 
 All notable changes. The release workflow uses the section of the tagged version as the release notes.
 
+## 0.3.1 — 2026-11-30
+
+### Security
+- **Exit policy bypass through the upstream proxy (medium).** With `--upstream-proxy`, exits forwarded the
+  requested host to the proxy before resolving it or checking that it is public, so `--allow-private` off did not
+  stop loopback or internal destinations; a permissive proxy let users reach internal services. Exits now always
+  resolve the destination themselves, apply the policy to the address, and send `CONNECT` only for that checked IP.
+  Exits with a proxy therefore need working DNS.
+- Destination strings are restricted to DNS names and IP literals, so they can't inject headers into the
+  `CONNECT` request.
+
+### Fixed
+- Exits pick the first *public* address of a name instead of refusing when the first record is private.
+
+### Added
+- `crates/mosaic-net/tests/exit_policy.rs` and a Python regression test.
+
 ## 0.3.0 — 2026-11-30
 
 Fixes from an external review of resource limits and path independence (threat model, round 5). **Breaking for
