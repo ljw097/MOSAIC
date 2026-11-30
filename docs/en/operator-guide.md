@@ -181,7 +181,10 @@ An exit connects to the open internet for anonymous users, so think about it bef
   reverse DNS name and a web page explaining that the host is an anonymity-network exit. Most traffic will be HTTPS,
   which you can't read.
 - **Upstream proxy**: `upstream-proxy = "host:port"` sends outbound connections through an HTTP CONNECT proxy (for
-  example to keep the exit's own address separate).
+  example to keep the exit's own address separate). The exit still resolves every destination itself, applies the
+  exit policy to the address, and asks the proxy only for that checked IP address (`CONNECT 203.0.113.7:443`), so
+  the proxy never resolves names and can't be steered to internal addresses. The exit therefore needs working DNS
+  even with a proxy.
 - Exits also carry fragments to multi-entry endpoints (one fragment per message), which is end-to-end encrypted.
 
 ## 11. Services and endpoints

@@ -257,14 +257,26 @@ impl ExitService {
                 if BLOCKED_PORTS.contains(&port) || port == 0 {
                     return Err(NetError::Proto("exit policy rejects port"));
                 }
-                let loopback = host == "127.0.0.1" || host == "::1" || host == "localhost";
-                if let (Some((ph, pp)), false) = (upstream, *allow_private && loopback) {
-                    return via_proxy(ph, *pp, host, port).await;
-                }
-                let addrs: Vec<SocketAddr> = tokio::net::lookup_host((host, port)).await?.collect();
-                let addr = *addrs.first().ok_or(NetError::Proto("no address"))?;
-                if !*allow_private && !is_global(&addr.ip()) {
+                if !valid_host(host) {
                     return Err(NetError::Proto("exit policy rejects destination"));
+                }
+                let loopback = host == "127.0.0.1" || host == "::1" || host == "localhost";
+                if let (Some((ph, pp)), true) = (upstream, *allow_private) {
+                    // 시험망: 사설 목적지를 허용했으므로 이름 그대로 프록시에 맡긴다 (루프백은 직접)
+                    if !loopback {
+                        return via_proxy(ph, *pp, host, port).await;
+                    }
+                }
+                // 목적지는 언제나 여기서 해석하고 정책을 검사한다. 업스트림 프록시가 있어도 검사한 IP로만 CONNECT
+                // 하므로, 프록시가 이름을 사설·루프백 주소로 해석해 내부망에 닿는 일이 없다 (DNS 재바인딩 포함).
+                let addrs: Vec<SocketAddr> = tokio::net::lookup_host((host, port)).await?.collect();
+                let addr = addrs
+                    .iter()
+                    .copied()
+                    .find(|a| *allow_private || is_global(&a.ip()))
+                    .ok_or(NetError::Proto("exit policy rejects destination"))?;
+                if let Some((ph, pp)) = upstream {
+                    return via_proxy(ph, *pp, &addr.ip().to_string(), port).await;
                 }
                 // 해석한 주소로 바로 연결 (DNS 재바인딩 TOCTOU 없음)
                 Ok(timeout(Duration::from_secs(20), TcpStream::connect(addr))
@@ -496,10 +508,22 @@ pub fn piece_cap(host: &str) -> usize {
     P::FRAG_CAP.saturating_sub(4 + host.len() + 32)
 }
 
+/// 목적지 이름으로 쓸 수 있는 문자열인가: DNS 이름 또는 IP 리터럴만 (CONNECT 줄에 헤더를 끼워 넣지 못하게).
+pub fn valid_host(host: &str) -> bool {
+    !host.is_empty()
+        && host.len() <= 253
+        && (host.parse::<std::net::IpAddr>().is_ok()
+            || host.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'.' || b == b'_'))
+}
+
 async fn via_proxy(ph: &str, pp: u16, host: &str, port: u16) -> Result<TcpStream, NetError> {
+    if !valid_host(host) {
+        return Err(NetError::Proto("exit policy rejects destination"));
+    }
+    let target = if host.contains(':') { format!("[{host}]:{port}") } else { format!("{host}:{port}") };
     let mut s =
         timeout(Duration::from_secs(20), TcpStream::connect((ph, pp))).await.map_err(|_| NetError::Timeout)??;
-    s.write_all(format!("CONNECT {host}:{port} HTTP/1.1\r\nHost: {host}:{port}\r\n\r\n").as_bytes()).await?;
+    s.write_all(format!("CONNECT {target} HTTP/1.1\r\nHost: {target}\r\n\r\n").as_bytes()).await?;
     let mut r = BufReader::new(&mut s);
     let mut status = String::new();
     r.read_line(&mut status).await?;

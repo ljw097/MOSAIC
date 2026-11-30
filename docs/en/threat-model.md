@@ -107,6 +107,13 @@ checked against the code and confirmed except where noted. Regression tests are 
 | (found while fixing) | Streams to `.mosaic` services and endpoints stalled now and then (about 1 in 30 test runs, before this release too): after the first UP2 the server refused every UP, but an UP sealed before the ratchet can arrive after a later UP2 because the mixnet reorders messages | Late UP accepted for 120 s after the first UP2, at most 64. Someone holding the service's long-term key and a recorded INIT could inject old-key cells only in that window of a live session, which they could already do before the ratchet; confidentiality after the ratchet is unchanged |
 | — | Unbounded channels | Reviewed: the node's exit channel is bounded (4096); client lane queues are local and bounded by `backlog()` back-pressure (writers wait above 1024 queued packets). Delayed packets are now capped (above) |
 
+### Round 5 follow-up (external static review, 0.3.1)
+
+| Severity | Issue | Fix |
+|---|---|---|
+| Medium | **Private-network policy bypass through the upstream proxy.** With `upstream-proxy` set, the exit sent the requested host to the proxy before resolving it or checking `is_global`, so `allow-private = false` did not stop requests for loopback or internal addresses; a proxy that allowed them let MOSAIC users reach internal services | The exit always resolves the destination, picks a public address (unless `allow-private`), and sends `CONNECT` to that IP only, so the proxy can't resolve a name to an internal address either (DNS rebinding) |
+| Low | (found while fixing) The destination string was written into the `CONNECT` line unchecked, so CR/LF could inject proxy headers | Destinations must be DNS names or IP literals; IPv6 is bracketed |
+
 ## Known limits, stated honestly
 
 1. **Not audited.** The Rust implementation forbids `unsafe` code, erases key material from memory when it is

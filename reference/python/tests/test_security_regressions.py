@@ -129,3 +129,35 @@ def test_deliveries_do_not_create_mailboxes_and_idle_ones_are_collected(monkeypa
         gw.gc_mailboxes()
         assert mid not in gw.mailboxes and gw.mailbox_bytes == 0
     asyncio.run(run())
+
+
+def test_upstream_proxy_cannot_reach_private_destinations():
+    """업스트림 프록시가 있어도 사설·루프백 목적지는 프록시에 닿기 전에 거부하고, 프록시에는 출구가 검사한 IP만 묻는다."""
+    from mosaic.exit import ExitService, valid_host
+
+    async def run():
+        seen = []
+
+        async def proxy(r, w):
+            seen.append((await r.readline()).decode().strip())
+            while (await r.readline()) not in (b"\r\n", b""):
+                pass
+            w.write(b"HTTP/1.1 200 OK\r\n\r\n")
+            await w.drain()
+            w.close()
+
+        srv = await asyncio.start_server(proxy, "127.0.0.1", 0)
+        x = ExitService(allow_private=False, upstream_proxy=("127.0.0.1", srv.sockets[0].getsockname()[1]))
+        for host in ("127.0.0.1", "localhost", "10.0.0.1", "169.254.169.254", "::1"):
+            try:
+                await x._connect(host, 80)
+                raise AssertionError(host)
+            except PermissionError:
+                pass
+        assert seen == []
+        r, w = await x._connect("1.1.1.1", 443)
+        w.close()
+        assert seen == ["CONNECT 1.1.1.1:443 HTTP/1.1"]
+        assert not valid_host("evil.org:80 HTTP/1.1\r\nX: 1") and valid_host("example.org")
+        srv.close()
+    asyncio.run(run())

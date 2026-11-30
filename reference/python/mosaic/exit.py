@@ -44,6 +44,17 @@ class Session:
         self.close_after_connect = False
 
 
+def valid_host(host: str) -> bool:
+    """DNS 이름 또는 IP 리터럴만 (CONNECT 줄에 헤더를 끼워 넣지 못하게)."""
+    if not host or len(host) > 253:
+        return False
+    try:
+        ipaddress.ip_address(host)
+        return True
+    except ValueError:
+        return all(c.isascii() and (c.isalnum() or c in "-._") for c in host)
+
+
 class ExitService:
     def __init__(self, allow_private: bool = False, blocked_ports=(25, 465, 587),
                  upstream_proxy: tuple[str, int] | None = None):
@@ -208,21 +219,30 @@ class ExitService:
         s.reader_task = asyncio.create_task(self._pump(s, r))
 
     async def _connect(self, host: str, port: int):
-        if self.upstream_proxy and not (self.allow_private and host in ("127.0.0.1", "::1", "localhost")):
-            return await self._via_proxy(host, port)
-        infos = await asyncio.get_running_loop().getaddrinfo(host, port, type=socket.SOCK_STREAM)
-        addr = infos[0][4][0]
-        if not self._allowed(host, port, addr):
+        if port in self.blocked_ports or not (0 < port < 65536) or not valid_host(host):
             raise PermissionError("exit policy rejects destination")
+        if self.upstream_proxy and self.allow_private and host not in ("127.0.0.1", "::1", "localhost"):
+            return await self._via_proxy(host, port)       # 시험망: 사설 목적지 허용 → 이름 그대로
+        # 목적지는 언제나 여기서 해석하고 검사한다. 업스트림 프록시가 있어도 검사한 IP로만 CONNECT한다
+        # (프록시가 이름을 사설 주소로 해석해 내부망에 닿지 못하게, DNS 재바인딩 포함). Rust와 같다.
+        infos = await asyncio.get_running_loop().getaddrinfo(host, port, type=socket.SOCK_STREAM)
+        addr = next((i[4][0] for i in infos if self._allowed(host, port, i[4][0])), None)
+        if addr is None:
+            raise PermissionError("exit policy rejects destination")
+        if self.upstream_proxy:
+            return await self._via_proxy(addr, port)
         return await asyncio.wait_for(asyncio.open_connection(addr, port), 20)
 
     async def _via_proxy(self, host: str, port: int):
         """테스트 환경용: 상위 HTTP CONNECT 프록시를 거쳐 나간다."""
         if port in self.blocked_ports:
             raise PermissionError("exit policy rejects port")
+        if not valid_host(host):
+            raise PermissionError("exit policy rejects destination")
+        target = f"[{host}]:{port}" if ":" in host else f"{host}:{port}"
         ph, pp = self.upstream_proxy
         r, w = await asyncio.wait_for(asyncio.open_connection(ph, pp), 20)
-        w.write(f"CONNECT {host}:{port} HTTP/1.1\r\nHost: {host}:{port}\r\n\r\n".encode())
+        w.write(f"CONNECT {target} HTTP/1.1\r\nHost: {target}\r\n\r\n".encode())
         await w.drain()
         status = await r.readline()
         if b" 200" not in status:
