@@ -219,9 +219,12 @@ allow `http://` because they are inside an E2E tunnel.
 
 There is one cache per epoch key, created and erased with the key. It remembers the tag (first 16 bytes) of every
 packet processed while the key is alive. When it reaches its limit (default 4 million) new packets are refused
-(fail-closed) rather than forgetting old tags. Filling it takes millions of valid packets per epoch; the rate
-limits in §8d make that expensive, and `mosaic_node_replay_cache_entries` plus a log warning above 50 % show it
-coming.
+(fail-closed) rather than forgetting old tags. **Each source gets a share**: an authenticated node (by node id) or an
+unauthenticated link's source (IPv4 address / IPv6 /64) may fill at most `--replay-share` (25 %) of the cache per
+epoch; further new packets from it are refused (`mosaic_node_replay_quota_refused_total`) while everyone else
+continues. So one malicious node, even a fully authenticated one, can't make the cache refuse other nodes'
+traffic; it takes at least four colluding sources. The node's own packets (returning loops) don't count against any
+share. `mosaic_node_replay_cache_entries` plus a log warning above 50 % show the fill level.
 
 ## 8d. Node resource limits
 
@@ -241,7 +244,7 @@ Defaults in parentheses; `mosaic node --help` lists the flags.
   - Gateway FORWARD frames: 200 per second per client link (`--client-rate`) **and** 1600 per second shared by all
     client links from one source (`--client-rate-per-ip`).
   - PACKET frames on untrusted links: 50 per second per link **and** 50 per second shared by all untrusted links
-    from one source. Authenticated nodes are not limited.
+    from one source. Authenticated nodes: 5000 per second per node, shared by all its links (`--node-rate`).
   - Node-wide: 20000 frames per second from all unauthenticated links together (`--unauthenticated-rate`).
   - A source is an IPv4 address or an IPv6 /64, so rotating addresses inside one IPv6 prefix doesn't multiply the
     budget; the per-source connection cap counts the same way.

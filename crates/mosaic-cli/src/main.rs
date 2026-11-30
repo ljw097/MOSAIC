@@ -211,6 +211,12 @@ enum Cmd {
         /// Frames per second from all links that haven't proven a node identity, together
         #[arg(long, default_value_t = 20_000.0)]
         unauthenticated_rate: f64,
+        /// PACKET frames per second one authenticated node may send (all its links together)
+        #[arg(long, default_value_t = 5000.0)]
+        node_rate: f64,
+        /// Share of an epoch's replay cache one source (a node, or an unauthenticated address) may fill, 0..1
+        #[arg(long, default_value_t = 0.25)]
+        replay_share: f64,
         /// Gateway: memory for queued mailbox messages, in MiB
         #[arg(long, default_value_t = 256)]
         mailbox_budget_mb: usize,
@@ -693,6 +699,8 @@ async fn run(cli: Cli) -> Result<(), NetError> {
             client_rate,
             client_rate_per_ip,
             unauthenticated_rate,
+            node_rate,
+            replay_share,
             mailbox_budget_mb,
             family,
             loop_rate,
@@ -724,6 +732,8 @@ async fn run(cli: Cli) -> Result<(), NetError> {
                     client_frames_per_sec: client_rate,
                     client_frames_per_ip: client_rate_per_ip,
                     unauthenticated_frames_per_sec: unauthenticated_rate,
+                    node_packets_per_sec: node_rate,
+                    replay_share: replay_share.clamp(0.01, 1.0),
                     mailbox_bytes: mailbox_budget_mb << 20,
                     ..NodeLimits::default()
                 },

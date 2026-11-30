@@ -2,6 +2,17 @@
 
 All notable changes. The release workflow uses the section of the tagged version as the release notes.
 
+## 0.4.3 — 2026-11-30
+
+### Security
+- **Replay cache can't be exhausted by one node (MOSAIC-01, round 10).** Each source (an authenticated node by id,
+  or an unauthenticated link's IPv4 address / IPv6 /64) may fill at most 25 % of an epoch's replay cache
+  (`--replay-share`); beyond that its new packets are refused while other sources continue. Authenticated nodes
+  are now rate limited too (`--node-rate`, 5000 packets/s per node across its links). Before, a malicious or
+  captured node in the directory could fill the cache with valid packets and make the victim refuse all traffic
+  until the next epoch.
+- Metric `mosaic_node_replay_quota_refused_total`.
+
 ## 0.4.2 — 2026-11-30
 
 ### Security

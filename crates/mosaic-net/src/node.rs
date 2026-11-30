@@ -54,6 +54,12 @@ pub struct NodeLimits {
     pub mailbox_ttl: Duration,
     /// 지연 대기 중인 패킷 수 상한 (패킷마다 약 14 KB)
     pub max_inflight: usize,
+    /// 인증한 노드 하나(모든 링크 합계)가 초당 보낼 수 있는 F_PACKET 수 (순간 허용량은 두 배)
+    pub node_packets_per_sec: f64,
+    /// epoch마다 재전송 캐시에 넣을 수 있는 태그 수 (가득 차면 그 epoch의 새 패킷을 거부한다)
+    pub replay_limit: usize,
+    /// 출발지 하나(노드 또는 주소)가 재전송 캐시에서 쓸 수 있는 몫 (0..1)
+    pub replay_share: f64,
 }
 
 impl Default for NodeLimits {
@@ -70,6 +76,9 @@ impl Default for NodeLimits {
             mailbox_bytes: 256 << 20,
             mailbox_ttl: MAILBOX_TTL,
             max_inflight: 32_768,
+            node_packets_per_sec: 5000.0,
+            replay_limit: REPLAY_LIMIT,
+            replay_share: 0.25,
         }
     }
 }
@@ -95,16 +104,40 @@ pub struct NodeConfig {
 struct ReplayCache {
     tags: HashSet<[u8; 16]>,
     limit: usize,
+    /// 출발지마다 이 epoch에 캐시에 넣은 태그 수
+    per_source: HashMap<Source, usize>,
+    /// 출발지 하나가 넣을 수 있는 태그 수 (limit × replay_share)
+    quota: usize,
+}
+
+/// 패킷이 어디서 왔는가. 재전송 캐시의 몫을 나누는 단위.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Source {
+    /// F_AUTH로 신원을 증명한 노드
+    Node([u8; 16]),
+    /// 증명하지 않은 링크의 출발지 (IPv4 주소 / IPv6 /64)
+    Addr(IpAddr),
+    /// 이 노드 자신 (루프 커버가 돌아옴, 자기에게 보낸 패킷)
+    Local,
 }
 
 enum Verdict {
     Ok,
     Replay,
     Full,
+    /// 이 출발지가 자기 몫을 다 썼다
+    Quota,
 }
 
 impl ReplayCache {
-    fn check(&mut self, tag: &[u8; 32]) -> Verdict {
+    fn new(limit: usize, share: f64) -> Self {
+        let quota = ((limit as f64) * share.clamp(0.0, 1.0)) as usize;
+        Self { tags: HashSet::new(), limit, per_source: HashMap::new(), quota: quota.max(1) }
+    }
+
+    /// 재전송이면 거부. 아니면 넣는다. 출발지 하나는 캐시의 일부(quota)만 채울 수 있다: 악성 노드 하나가 유효한
+    /// 패킷을 쏟아부어도 자기 몫만 채우고, 다른 노드의 패킷은 계속 처리된다 (외부 감사 10차).
+    fn check(&mut self, tag: &[u8; 32], src: Source) -> Verdict {
         let mut t = [0u8; 16];
         t.copy_from_slice(&tag[..16]);
         if self.tags.contains(&t) {
@@ -112,6 +145,13 @@ impl ReplayCache {
         }
         if self.tags.len() >= self.limit {
             return Verdict::Full;
+        }
+        if src != Source::Local {
+            let n = self.per_source.entry(src).or_default();
+            if *n >= self.quota {
+                return Verdict::Quota;
+            }
+            *n += 1;
         }
         self.tags.insert(t);
         Verdict::Ok
@@ -302,6 +342,11 @@ impl LinkAuth {
         }
     }
 
+    /// 검증된 노드 id (trusted가 참일 때만 의미가 있다)
+    fn node_id(&self) -> [u8; 16] {
+        self.claim.as_ref().map_or([0; 16], |c| c.0)
+    }
+
     fn trusted(&mut self, node: &Node, binding: &[u8; 32]) -> bool {
         if self.verified {
             return true;
@@ -345,6 +390,8 @@ pub struct NodeStats {
     pub overload_dropped: AtomicU64,
     /// 없는 우편함으로 온 전달
     pub no_mailbox: AtomicU64,
+    /// 출발지가 재전송 캐시의 자기 몫을 다 써서 거부한 패킷
+    pub replay_quota_refused: AtomicU64,
 }
 
 pub struct Node {
@@ -361,6 +408,8 @@ pub struct Node {
     forward_per_ip: RateTable,
     untrusted_per_ip: RateTable,
     unauthenticated: Mutex<Bucket>,
+    /// 인증한 노드별 F_PACKET 버킷
+    node_rate: Mutex<HashMap<[u8; 16], Bucket>>,
     mailbox_notify: Notify,
     pub exit: Option<Arc<ExitService>>,
     pub stats: NodeStats,
@@ -402,6 +451,7 @@ impl Node {
             forward_per_ip: RateTable::new(lim.client_frames_per_ip),
             untrusted_per_ip: RateTable::new(lim.untrusted_packets_per_ip),
             unauthenticated: Mutex::new(Bucket::new(lim.unauthenticated_frames_per_sec)),
+            node_rate: Mutex::new(HashMap::new()),
             mailbox_notify: Notify::new(),
             exit,
             stats: NodeStats::default(),
@@ -433,7 +483,7 @@ impl Node {
         for x in [e, e + 1] {
             if let std::collections::btree_map::Entry::Vacant(v) = keys.entry(x) {
                 v.insert(Arc::new(HopKey::generate()));
-                reps.insert(x, ReplayCache { tags: HashSet::new(), limit: REPLAY_LIMIT });
+                reps.insert(x, ReplayCache::new(self.cfg.limits.replay_limit, self.cfg.limits.replay_share));
                 changed = true;
             }
         }
@@ -557,6 +607,9 @@ impl Node {
                 mbs.gc(self.cfg.limits.mailbox_ttl);
             }
             self.forward_per_ip.gc();
+            if let Ok(mut m) = self.node_rate.lock() {
+                m.retain(|_, b| b.at.elapsed() < Duration::from_secs(60));
+            }
             self.untrusted_per_ip.gc();
             // 보내는 쪽 링크가 조용해도 상대의 유휴 시간 제한에 닫히지 않게 (닫힌 링크에 쓴 패킷은 사라질 수 있다)
             if last_keepalive.elapsed() > self.cfg.limits.idle_timeout / 4 {
@@ -596,15 +649,24 @@ impl Node {
             match ftype {
                 W::F_AUTH => auth.claim(&body),
                 W::F_PACKET => {
-                    if !auth.trusted(&self, &tx.binding) {
+                    let src = if auth.trusted(&self, &tx.binding) {
+                        let id = auth.node_id();
+                        // 인증한 노드도 제한한다 (높게): 악성 노드가 재전송 캐시를 빠르게 채우지 못하게
+                        if !self.take_node(&id) {
+                            self.stats.rate_limited.fetch_add(1, Ordering::Relaxed);
+                            continue;
+                        }
+                        Source::Node(id)
+                    } else {
                         let ok =
                             packet_bucket.take() && self.untrusted_per_ip.take(peer) && self.take_unauthenticated();
                         if !ok {
                             self.stats.rate_limited.fetch_add(1, Ordering::Relaxed);
                             continue;
                         }
-                    }
-                    self.on_packet(body[..S::PACKET_LEN.min(body.len())].to_vec());
+                        Source::Addr(source_key(peer))
+                    };
+                    self.on_packet_from(body[..S::PACKET_LEN.min(body.len())].to_vec(), src);
                 }
                 W::F_FORWARD if self.cfg.role == "gateway" && mailbox.is_some() && body.len() >= 16 + S::PACKET_LEN => {
                     if !(forward_bucket.take() && self.forward_per_ip.take(peer) && self.take_unauthenticated()) {
@@ -658,6 +720,12 @@ impl Node {
                 }
             }
         }
+    }
+
+    fn take_node(&self, id: &[u8; 16]) -> bool {
+        let Ok(mut m) = self.node_rate.lock() else { return false };
+        let rate = self.cfg.limits.node_packets_per_sec;
+        m.entry(*id).or_insert_with(|| Bucket::new(rate)).take()
     }
 
     fn take_unauthenticated(&self) -> bool {
@@ -732,7 +800,12 @@ impl Node {
         self.mailboxes.lock().map(|m| m.map.get(id).is_some_and(|mb| mb.link.is_some())).unwrap_or(false)
     }
 
+    /// 이 노드 자신에게서 온 패킷 (루프 커버, 자기에게 보낸 패킷)
     pub fn on_packet(self: &Arc<Self>, packet: Vec<u8>) {
+        self.on_packet_from(packet, Source::Local);
+    }
+
+    pub fn on_packet_from(self: &Arc<Self>, packet: Vec<u8>, src: Source) {
         #[cfg(feature = "test-hooks")]
         if !crate::hooks::filter(&self.hooks.on_packet, &packet) {
             return;
@@ -759,7 +832,7 @@ impl Node {
             return;
         };
         let verdict = match self.replays.lock() {
-            Ok(mut r) => r.get_mut(&epoch).map_or(Verdict::Full, |c| c.check(&p.tag)),
+            Ok(mut r) => r.get_mut(&epoch).map_or(Verdict::Full, |c| c.check(&p.tag, src)),
             Err(_) => Verdict::Full,
         };
         match verdict {
@@ -769,6 +842,10 @@ impl Node {
             }
             Verdict::Full => {
                 self.stats.replay_cache_full.fetch_add(1, Ordering::Relaxed);
+                return;
+            }
+            Verdict::Quota => {
+                self.stats.replay_quota_refused.fetch_add(1, Ordering::Relaxed);
                 return;
             }
             Verdict::Ok => {}
@@ -1008,13 +1085,29 @@ mod tests {
     /// 재전송 캐시는 키가 살아 있는 동안 아무것도 잊지 않고, 가득 차면 새 패킷을 거부한다 (fail-closed).
     #[test]
     fn replay_cache_never_forgets_and_fails_closed() {
-        let mut rc = ReplayCache { tags: HashSet::new(), limit: 1000 };
+        let mut rc = ReplayCache::new(1000, 1.0);
         let first: [u8; 32] = C::rand_bytes();
-        assert!(matches!(rc.check(&first), Verdict::Ok));
+        assert!(matches!(rc.check(&first, Source::Local), Verdict::Ok));
         for _ in 0..999 {
-            assert!(matches!(rc.check(&C::rand_bytes()), Verdict::Ok));
+            assert!(matches!(rc.check(&C::rand_bytes(), Source::Local), Verdict::Ok));
         }
-        assert!(matches!(rc.check(&C::rand_bytes()), Verdict::Full));
-        assert!(matches!(rc.check(&first), Verdict::Replay));
+        assert!(matches!(rc.check(&C::rand_bytes(), Source::Local), Verdict::Full));
+        assert!(matches!(rc.check(&first, Source::Local), Verdict::Replay));
+    }
+
+    /// 출발지 하나는 캐시의 몫만 채운다: 악성 노드가 몫을 다 써도 다른 노드의 패킷은 들어간다.
+    #[test]
+    fn replay_cache_shares_per_source() {
+        let mut rc = ReplayCache::new(100, 0.25);
+        let evil = Source::Node([1; 16]);
+        let mut refused = 0;
+        for _ in 0..100 {
+            if matches!(rc.check(&C::rand_bytes(), evil), Verdict::Quota) {
+                refused += 1;
+            }
+        }
+        assert_eq!(refused, 75, "the attacker fills only its 25 % share");
+        assert!(matches!(rc.check(&C::rand_bytes(), Source::Node([2; 16])), Verdict::Ok), "honest nodes go on");
+        assert!(matches!(rc.check(&C::rand_bytes(), Source::Addr([9, 9, 9, 9].into())), Verdict::Ok));
     }
 }

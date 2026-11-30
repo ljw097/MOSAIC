@@ -110,6 +110,11 @@ fn render(src: &MetricsSource) -> String {
                     &s.overload_dropped,
                 ),
                 ("mosaic_node_no_mailbox_total", "Deliveries to a mailbox nobody registered.", &s.no_mailbox),
+                (
+                    "mosaic_node_replay_quota_refused_total",
+                    "Packets refused because their source used up its share of the replay cache.",
+                    &s.replay_quota_refused,
+                ),
             ] {
                 put(name, "counter", help, g(v));
             }
