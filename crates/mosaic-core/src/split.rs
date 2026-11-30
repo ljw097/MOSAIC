@@ -1,4 +1,4 @@
-//! k-of-n 임계 분산 (Krawczyk SSMS): AEAD + Rabin IDA over GF(2^8) + Shamir 키 분할. `mosaic/split.py`와 바이트 호환.
+//! k-of-n 임계 분산 (Krawczyk SSMS): AEAD + Rabin IDA over GF(2^8) + Shamir 키 분할. 형식은 참조 벡터(`tests/reference_vectors.rs`)로 고정한다.
 
 use std::collections::{BTreeSet, HashMap};
 use std::time::{Duration, Instant};

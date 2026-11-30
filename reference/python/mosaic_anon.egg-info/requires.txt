@@ -1,0 +1,5 @@
+cryptography>=47
+publicsuffixlist>=1.0
+
+[test]
+pytest>=8

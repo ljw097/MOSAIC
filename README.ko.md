@@ -21,7 +21,7 @@ MOSAIC은 브라우저를 함께 갖춘 익명 통신 네트워크입니다. 네
 | **믹싱과 커버 트래픽** | 홉마다의 무작위 지연과 늘 흐르는 Poisson 커버 트래픽이 *언제*, *얼마나* 통신하는지를 숨깁니다 |
 | **출구가 없거나, 하나에 몰리지 않음** | `.mosaic` 서비스에는 출구가 아예 없고, 다중 입구 엔드포인트는 여러 출구에서 온 조각을 직접 합칩니다. 일반 사이트는 HTTPS 전용에 사이트마다 출구가 따로입니다 |
 | **새지 않는 브라우저** | 페이지 스크립트를 실행하지 않고, 모든 사용자가 같은 헤더를 보내며, 사이트마다 출구와 쿠키가 따로입니다. 정화기는 브라우저와 같은 HTML·URL 파서를 씁니다 |
-| **메모리 안전, 교차 검증** | `unsafe`를 금지하고 키를 메모리에서 지우는 Rust 구현, 퍼징한 파서, 독립된 Python 참조 구현과의 바이트 단위 상호운용 |
+| **메모리 안전, 교차 검증** | `unsafe`를 금지하고 키를 메모리에서 지우는 Rust 구현, 퍼징한 파서, 독립된 두 번째 구현에서 얻은 바이트 단위 테스트 벡터 |
 
 ## 빠른 시작
 
@@ -63,7 +63,6 @@ mosaic status
 
 ```
 crates/            Rust 구현: mosaic-core, mosaic-net, mosaic-browser, mosaic-cli (실행 파일 `mosaic`)
-reference/python/  참조 구현이자 상호운용 검증기
 deploy/            systemd 유닛, docker-compose 예시
 docs/              문서 (en, ko, ja, zh-CN)
 ```
@@ -71,9 +70,8 @@ docs/              문서 (en, ko, ja, zh-CN)
 ## 빌드와 테스트
 
 ```bash
-cargo test --release                                       # 단위·속성 테스트
-cargo build --release -p mosaic-cli -p mosaic-core --bins
-cd reference/python && pip install -e '.[test]' && pytest -q tests   # 참조, 상호운용, Python/Rust 혼합 망
+cargo test --release                                       # 단위·속성·벡터·망 테스트
+cargo build --release -p mosaic-cli
 docker build -t mosaic .                                   # 54MB distroless 이미지
 ```
 

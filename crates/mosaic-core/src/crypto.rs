@@ -1,4 +1,4 @@
-//! 암호 프리미티브. Python 참조 구현(`mosaic/crypto.py`)과 바이트 단위로 같은 결과를 낸다.
+//! 암호 프리미티브. 참조 벡터(`tests/reference_vectors.rs`)와 바이트 단위로 같은 결과를 낸다.
 
 use blake2::digest::consts::U32;
 use blake2::digest::{Update, VariableOutput};

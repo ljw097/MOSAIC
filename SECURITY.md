@@ -17,8 +17,8 @@ denial of service…). We aim to acknowledge reports within 7 days and to publis
 available, crediting you unless you prefer otherwise.
 
 In scope: the protocol (anonymity, unlinkability, confidentiality, integrity), the Rust implementation
-(`crates/`), the browser (sanitizer bypasses, leaks outside the mixnet, cookie or site-isolation flaws), the
-reference implementation (`reference/python/`) and the deployment files (`deploy/`, `Dockerfile`).
+(`crates/`), the browser (sanitizer bypasses, leaks outside the mixnet, cookie or site-isolation flaws) and the deployment
+files (`deploy/`, `Dockerfile`).
 
 Known limits listed in the threat model (no audit, small network, classical directory signatures, long-term
 intersection attacks) are not vulnerabilities by themselves, but new attacks that make them worse are welcome.

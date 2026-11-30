@@ -1,5 +1,5 @@
 //! 사이트(eTLD+1) 판정: 컴파일 시 내장된 Mozilla Public Suffix List (`psl` 크레이트).
-//! 실행 중에 목록을 받지 않는다 (받는 행위 자체가 누출이다). `mosaic/browser/psl.py`와 같은 의미.
+//! 실행 중에 목록을 받지 않는다 (받는 행위 자체가 누출이다).
 
 use std::net::IpAddr;
 

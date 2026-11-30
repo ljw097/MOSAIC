@@ -78,19 +78,17 @@ However strong the network, a leaking browser ends anonymity. The MOSAIC browser
   different document than the browser" class of bypasses. It is fuzzed with tens of thousands of random attack
   documents, and the output is re-parsed the way a browser would to check it.
 
-## Two implementations that check each other
+## One implementation, checked against another
 
-- **Rust** (`crates/`, the `mosaic` binary): what you run. `#![forbid(unsafe_code)]`, secrets zeroized when dropped,
-  integer overflow checks in release builds, every network parser fuzzed. Config files, metrics, systemd units,
-  container image and release binaries make it deployable.
-- **Python reference** (`reference/python/`): easy to read and experiment with.
+**Rust** (`crates/`, the `mosaic` binary) is what you run. `#![forbid(unsafe_code)]`, secrets zeroized when dropped,
+integer overflow checks in release builds, every network parser fuzzed. Config files, metrics, systemd units,
+container image and release binaries make it deployable.
 
-The two are **byte-for-byte compatible**. Each processes the other's packets, fragments, E2E messages, link frames
-and signatures, and a network that interleaves Python and Rust nodes carries traffic between clients of both to
-services hosted by either. Two implementations in different languages giving the same answers is the strongest
-evidence that both follow the specification — and this cross-checking found real bugs (a gateway silently dropping
-packets because of an older consensus, a SOCKS proxy not passing on half-closed connections, URLs escaping through
-EOF-terminated CSS strings, packet loss while nodes join).
+Until 0.4.8 a separate Python reference implementation ran side by side with it: each processed the other's packets,
+fragments, E2E messages, link frames and signatures, and mixed networks of both carried real traffic. That
+cross-checking found real bugs (a gateway silently dropping packets because of an older consensus, a SOCKS proxy not
+passing on half-closed connections, URLs escaping through EOF-terminated CSS strings, packet loss while nodes join).
+The Python code is gone, but the bytes it produced are kept as test vectors that the Rust code must match.
 
 ## Who it is for
 

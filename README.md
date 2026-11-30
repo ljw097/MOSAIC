@@ -23,7 +23,7 @@ talking to whom**.
 | **Mixing and cover traffic** | Random per-hop delays and constant Poisson cover traffic hide *when* and *how much* you communicate |
 | **No exit, or no single exit** | `.mosaic` services have no exit at all; multi-entry endpoints reassemble fragments from several exits themselves; ordinary sites are HTTPS-only with one exit per site |
 | **A browser that doesn't leak** | Pages never run scripts; identical headers for everyone; per-site exits and cookie jars; a sanitizer built on the same HTML and URL parsers browsers use |
-| **Memory-safe and cross-checked** | Rust with `unsafe` forbidden and keys zeroized, fuzzed parsers, and byte-for-byte interop with an independent Python reference implementation |
+| **Memory-safe and cross-checked** | Rust with `unsafe` forbidden and keys zeroized, fuzzed parsers, and byte-level test vectors from an independent second implementation |
 
 ## Quick start
 
@@ -65,7 +65,6 @@ and [Simplified Chinese](docs/zh-CN/getting-started.md). The English text is can
 
 ```
 crates/            Rust implementation: mosaic-core, mosaic-net, mosaic-browser, mosaic-cli (the `mosaic` binary)
-reference/python/  reference implementation and interop oracle
 deploy/            systemd units, docker-compose example
 docs/              documentation (en, ko, ja, zh-CN)
 ```
@@ -73,9 +72,8 @@ docs/              documentation (en, ko, ja, zh-CN)
 ## Building and testing
 
 ```bash
-cargo test --release                                       # unit and property tests
-cargo build --release -p mosaic-cli -p mosaic-core --bins
-cd reference/python && pip install -e '.[test]' && pytest -q tests   # reference, interop, mixed Python/Rust network
+cargo test --release                                       # unit, property, vector and network tests
+cargo build --release -p mosaic-cli
 docker build -t mosaic .                                   # 54 MB distroless image
 ```
 

@@ -68,7 +68,8 @@ compatibility mode, Chromium's temporary profile (also deleted on exit).
 See the [operator guide](operator-guide.md). In short: `mosaic init node --role mix …`, then run it under systemd or
 in a container.
 
-### Why is there a Python implementation too?
+### Wasn't there a Python implementation too?
 
-It's the reference implementation. Running both side by side — exchanging bytes and sharing one network — is how
-the specification is checked; it has caught real bugs in both. You run the Rust `mosaic` binary.
+Until 0.4.8 there was a Python reference implementation, run side by side with Rust to check the specification; that
+cross-checking caught real bugs in both. It was removed to stop maintaining two implementations. The bytes it
+produced live on as test vectors (`crates/mosaic-core/tests/reference_vectors.rs`). You run the Rust `mosaic` binary.

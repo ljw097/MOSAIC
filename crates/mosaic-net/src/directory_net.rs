@@ -1,4 +1,4 @@
-//! 노드 키, 권한 서버(JSON-lines over TCP), 디렉터리 클라이언트. Python 권한 서버·노드와 같은 프로토콜.
+//! 노드 키, 권한 서버(JSON-lines over TCP), 디렉터리 클라이언트.
 
 use std::collections::{HashMap, HashSet};
 use std::net::IpAddr;
@@ -23,7 +23,7 @@ use crate::{epoch_len, NetError};
 
 pub const MAX_DOC: usize = 64 * 1024 * 1024;
 
-/// 노드 장기 키. 파일 형식은 Python `NodeKeys`와 같다 (hex JSON).
+/// 노드 장기 키. 파일 형식은 hex JSON.
 pub struct NodeKeys {
     pub identity_sk: Zeroizing<[u8; 32]>,
     pub identity_pk: [u8; 32],

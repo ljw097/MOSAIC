@@ -1,6 +1,6 @@
 //! MOSAIC protocol core (Rust).
 //!
-//! Python 참조 구현과 **바이트 단위로 호환**된다 (`tests/test_rust_interop.py`가 양방향으로 검증).
+//! 바이트 형식은 독립된 (예전 Python) 참조 구현이 만든 벡터와 같아야 한다 (`tests/reference_vectors.rs`).
 //! 메모리 안전성: `unsafe`를 쓰지 않는다. 비밀값은 `zeroize`로 지운다. 모든 파서는 길이를 먼저 검사하고
 //! 패닉 대신 `Error`를 돌려준다 (퍼즈 테스트로 확인).
 #![forbid(unsafe_code)]

@@ -1,4 +1,4 @@
-//! 다중 입구 엔드포인트: 공개 서버가 서로 다른 출구에서 조각을 직접 받아 스스로 합친다. `mosaic/endpoint.py`와 같은 프로토콜.
+//! 다중 입구 엔드포인트: 공개 서버가 서로 다른 출구에서 조각을 직접 받아 스스로 합친다.
 
 use std::collections::HashMap;
 use std::path::Path;
@@ -32,7 +32,7 @@ pub const IDLE_TIMEOUT: Duration = Duration::from_secs(300);
 /// 끝났거나 오래 쉰 E2E 세션을 정리하는 주기
 pub const GC_INTERVAL: Duration = Duration::from_secs(60);
 
-/// 파일 형식은 Python `EndpointKeys`와 같다.
+/// 엔드포인트 장기 키. 파일 형식은 hex JSON.
 pub struct EndpointKeys {
     pub identity_sk: Zeroizing<[u8; 32]>,
     pub identity_pk: [u8; 32],

@@ -1,4 +1,4 @@
-//! MOSAIC 노드: 게이트웨이 · 믹스 · 출구. `mosaic/node.py`와 같은 동작 (Poisson 믹싱, epoch 키, 재전송 캐시 fail-closed,
+//! MOSAIC 노드: 게이트웨이 · 믹스 · 출구. (Poisson 믹싱, epoch 키, 재전송 캐시 fail-closed,
 //! 게이트웨이 우편함과 하향 커버, F_FORWARD 지연 전달, 노드 루프 커버).
 
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};

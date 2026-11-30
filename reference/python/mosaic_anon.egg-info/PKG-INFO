@@ -1,0 +1,9 @@
+Metadata-Version: 2.4
+Name: mosaic-anon
+Version: 0.4.6
+Summary: MOSAIC: Sphinx mixnet with cover traffic, post-quantum hybrid links, and a script-free anonymous browser
+Requires-Python: >=3.11
+Requires-Dist: cryptography>=47
+Requires-Dist: publicsuffixlist>=1.0
+Provides-Extra: test
+Requires-Dist: pytest>=8; extra == "test"

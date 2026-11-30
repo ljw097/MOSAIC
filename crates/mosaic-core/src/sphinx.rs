@@ -1,4 +1,4 @@
-//! 패킷 포맷 v2: 하이브리드 포스트-양자 Sphinx (홉별 X25519 + ML-KEM-768). `mosaic/sphinx.py`와 바이트 호환.
+//! 패킷 포맷 v2: 하이브리드 포스트-양자 Sphinx (홉별 X25519 + ML-KEM-768). 형식은 참조 벡터(`tests/reference_vectors.rs`)로 고정한다.
 
 use zeroize::Zeroizing;
 

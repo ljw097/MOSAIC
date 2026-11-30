@@ -13,7 +13,6 @@ crates/
   mosaic-net/       tokio 위의 네트워킹: 노드, 권한 서버, 클라이언트, SOCKS5, .mosaic 서비스, 엔드포인트, 테스트망
   mosaic-browser/   브라우저 서버: HTML/CSS 정화기, HTTP 페처(rustls), 쿠키 저장소, 셸 정적 파일, 다국어 문자열
   mosaic-cli/       실행 파일 `mosaic`: 명령, 설정 파일, init, 지표, status, check(MHS-1)
-reference/python/   참조 구현이자 상호운용 검증기 (pytest. Rust 상호운용과 혼합 망 포함)
 deploy/             systemd 유닛, docker-compose 예시
 docs/               en/(정본), ko/, ja/, zh-CN/, assets/
 Dockerfile, .github/workflows/   컨테이너 이미지, CI, 태그 기반 릴리스
@@ -33,7 +32,6 @@ Dockerfile, .github/workflows/   컨테이너 이미지, CI, 태그 기반 릴�
 | `e2e` | 하이브리드 래칫을 쓰는 서비스·엔드포인트 E2E 세션 (§6) |
 | `wire` | 링크 핸드셰이크와 고정 길이 프레임 (§3) |
 | `directory` | 기술자, 서명, 정규 JSON, 합의 계산과 투표 (§9) |
-| `bin/mosaic-interop` | Python 상호운용 테스트가 쓰는 JSON-lines 도구 |
 
 ### mosaic-net
 
@@ -51,8 +49,7 @@ Dockerfile, .github/workflows/   컨테이너 이미지, CI, 태그 기반 릴�
 
 `server`(셸 경로, API, 보안 헤더), `sanitizer`(html5ever의 WHATWG 토크나이저, WHATWG URL 파서, 기본 거부 방식의 URL·CSS 재작성),
 `fetcher`(SOCKS + rustls, 격리 키별 keep-alive 연결 풀, RFC 6265bis 쿠키, 상한 있는 압축 해제), `psl`(Public Suffix List),
-`i18n`(`i18n/*.json`의 문자열). 셸 자체는 `static/`의 정적 HTML/CSS/JS이고 실행 파일에 들어갑니다. Python 참조 구현도 같은
-파일을 씁니다.
+`i18n`(`i18n/*.json`의 문자열). 셸 자체는 `static/`의 정적 HTML/CSS/JS이고 실행 파일에 들어갑니다.
 
 ## 웹 요청이 지나는 길
 
@@ -84,18 +81,15 @@ Dockerfile, .github/workflows/   컨테이너 이미지, CI, 태그 기반 릴�
 | 자원 상한 | `crates/mosaic-net/tests/limits.rs` | 우편함은 REGISTER 뒤에만 생기고, 바이트 예산을 나눠 쓰며, 쓰지 않으면 지워진다. 링크는 전체·IP별로 상한이 있고 유휴 시 닫힌다. 클라이언트와 신뢰하지 않는 링크는 속도가 제한된다 |
 | Sybil 저항 | `crates/mosaic-net/tests/sybil.rs` | 악성 권한 서버에 대해 보수적으로 합치는 노드 정보, ASN 하나 = 그룹 하나, 성숙한 노드 우선과 새 노드의 낮은 가중치, 새 신원·ASN별 제한, 응답 없는 노드 제외, 다시 시작해도 남는 기록 |
 | 브라우저 | `crates/mosaic-browser/tests/browser.rs` | 실제 망 위에서 HTTPS 전용 차단, 정화, CSP, 재작성, 사이트별 쿠키, `.mosaic` 페이지 |
-| 참조 테스트 | `reference/python/tests` | 같은 동작을 Python 참조 구현에 대해 |
-| 상호운용 | `reference/python/tests/test_rust_interop.py` | 모든 형식에서 Rust와 Python이 서로의 바이트를 만들고 받아들임 |
-| 혼합 망 | `reference/python/tests/test_rust_mixed_network.py` | 두 구현의 권한 서버와 노드를 번갈아 섞은 한 망에서 양쪽 클라이언트가 출구와 양쪽이 호스팅한 서비스에 도달. 어디서도 패킷이 사라지지 않음 |
+| 참조 벡터 | `crates/mosaic-core/tests/reference_vectors.rs` | 예전 Python 참조 구현이 만든 바이트: 프리미티브, KEM과 서명, 링크 키 스케줄과 프레임, 모든 경로 길이의 Sphinx 패킷, SURB, 조각, 셀, 정규 JSON, 기술자와 합의. Rust는 이 바이트를 정확히 만들고 받아들여야 한다 |
 
 ```bash
 cargo test --release                                   # Rust: 단위, 속성, 망 시나리오 (test-hooks)
-cargo build --release -p mosaic-cli -p mosaic-core --bins
-cd reference/python && pip install -e '.[test]' && pytest -q tests   # 참조, 상호운용, 혼합 망
+cargo build --release -p mosaic-cli
 ```
 
 CI(`.github/workflows/ci.yml`)는 포맷 검사, 경고를 오류로 보는 clippy, 모든 테스트, 최소 Rust 버전(1.88) 빌드, macOS·Windows
-빌드, 참조 테스트, 컨테이너 빌드를 돌립니다.
+빌드, 컨테이너 빌드를 돌립니다.
 
 ## 릴리스
 

@@ -1,0 +1,2 @@
+[console_scripts]
+mosaic-py = mosaic.cli:main

@@ -2,8 +2,8 @@
 
 [English](../en/protocol.md) · **한국어**
 
-상태: 초안. 패킷 포맷 v2, 링크 프로토콜 `MOSAIC/2`. Rust 구현(`crates/`)과 Python 참조 구현(`reference/python/`)은 이 문서대로
-바이트 단위로 호환된다. `reference/python/tests/test_rust_interop.py`의 상호운용 테스트가 이 문서의 실행 가능한 형태다.
+상태: 초안. 패킷 포맷 v2, 링크 프로토콜 `MOSAIC/2`. Rust 구현(`crates/`)은 이 문서를 바이트 단위로 따른다.
+독립된 구현에서 얻은 벡터를 담은 `crates/mosaic-core/tests/reference_vectors.rs`가 이 문서의 실행 가능한 형태다.
 영어판이 정본이며, 두 판이 다르면 영어판을 따른다.
 
 ## 1. 암호 프리미티브

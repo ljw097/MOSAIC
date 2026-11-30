@@ -10,7 +10,7 @@ Fixes from an external report (threat model, round 15).
 - **Authority connection slots per source (AUTH-01, Medium).** The authority capped connections only in total (512)
   and gave each one 10 s to send its request line, so one host could hold every slot with silent connections.
   Now at most 16 connections per source (IPv4 address, IPv6 /64) and 10 new connections/s per source, and 5 s
-  for the request line. Loopback is exempt from the per-source limits (same machine). Rust and Python.
+  for the request line. Loopback is exempt from the per-source limits (same machine).
 - **Cheap checks before reachability probes (AUTH-02, Medium).** Registration probed the descriptor's address
   (an outbound link handshake, up to 5 s) before the hourly new-identity limit, and failed probes weren't
   remembered, so descriptors pointing at a host that accepts TCP but never answers could keep all 32 probe slots
@@ -18,9 +18,16 @@ Fixes from an external report (threat model, round 15).
   room for a new identity this hour (checked before probing, recorded only after success), then the probe. Probe
   slots are split between new identities (16) and identities the authority already knows (16), only one probe
   runs per public /24 (/48) at a time, and a failed probe is remembered for 60 s per identity and address (not per
-  address alone, so a bogus descriptor can't block the address's real owner). Rust and Python.
-- The Python reference now applies the same authority limits, including the hourly new-identity limit, and its
-  README says it isn't meant for production.
+  address alone, so a bogus descriptor can't block the address's real owner).
+
+### Removed
+- **The Python reference implementation (`reference/python/`)** and the `mosaic-interop` tool it drove. Before
+  removal, its bytes were frozen into `crates/mosaic-core/tests/reference_vectors.rs`: primitives, X25519, ML-KEM
+  and Ed25519, the link key schedule and frames, Sphinx packets at every path length, SURBs, fragments, cells,
+  canonical JSON, node/service/endpoint descriptors and consensus. The Rust code must still produce and accept
+  exactly those bytes. Randomized flows (handshakes, E2E sessions) are no longer cross-checked between
+  implementations; their building blocks are covered by the vectors and their behavior by the Rust network tests.
+  The CI interop job is gone with it.
 
 ## 0.4.7 — 2026-11-30
 
