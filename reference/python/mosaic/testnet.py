@@ -50,7 +50,7 @@ async def start_testnet(base_port: int = 17000, n_authorities: int = 3, threshol
     port = base_port
     for _ in range(n_authorities):
         sk, _pk = C.ed_keygen()
-        a = Authority(sk, host, port)
+        a = Authority(sk, host, port, allow_private_hosts=True)   # 루프백 시험망
         port += 1
         await a.start()
         tn.authorities.append(a)

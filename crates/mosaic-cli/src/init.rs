@@ -69,7 +69,7 @@ pub fn run(a: InitArgs) -> Result<(), NetError> {
             let port = listen.rsplit_once(':').map_or("7000", |x| x.1);
             let host = a.public_host.clone().unwrap_or_else(|| "<public-host>".into());
             next.push(format!("Give clients and nodes this authority spec:  {host}:{port}:{}", hex::encode(pk)));
-            format!("# MOSAIC directory authority\nkey = {keyq}\nlisten = {}\n{}# Max nodes per public /24 (IPv6 /48) network; 0 = unlimited\nmax-per-subnet = 2\n# Optional allowlist: one node identity public key (hex) per line; other nodes are refused\n# allowlist = \"/etc/mosaic/allowlist.txt\"\n# Prometheus metrics (bind to loopback or an internal network only)\n# metrics = \"127.0.0.1:9100\"\n",
+            format!("# MOSAIC directory authority\nkey = {keyq}\nlisten = {}\n{}# Max nodes per public /24 (IPv6 /48) network; 0 = unlimited\nmax-per-subnet = 2\n# Optional allowlist: one node identity public key (hex) per line; other nodes are refused\n# allowlist = \"/etc/mosaic/allowlist.txt\"\n# Nodes must be reachable from here: before admitting one, the authority connects to its address.\n# Accept nodes on private/loopback addresses (test networks only)\n# allow-private-hosts = true\n# Prometheus metrics (bind to loopback or an internal network only)\n# metrics = \"127.0.0.1:9100\"\n",
                     q(&listen), a.public_host.as_deref().map(|h| format!("public-host = {}\n", q(h))).unwrap_or_default())
         }
         "node" => {
@@ -79,7 +79,7 @@ pub fn run(a: InitArgs) -> Result<(), NetError> {
             }
             let k = NodeKeys::load_or_create(&key)?;
             next.push(format!("node id: {}", hex::encode(k.node_id())));
-            format!("# MOSAIC {role} node\nrole = {}\nkey = {keyq}\nlisten = {}\n# Address other nodes and clients connect to (DNS name or public IP)\n{}\n{}# Use the same family for all nodes you operate, so no path runs through only your nodes\n# family = \"my-org\"\n# Prometheus metrics (bind to loopback or an internal network only)\nmetrics = \"127.0.0.1:9101\"\n{}",
+            format!("# MOSAIC {role} node\nrole = {}\nkey = {keyq}\nlisten = {}\n# Public IP address other nodes and clients connect to (a DNS name is resolved once at start;\n# descriptors carry the IP address)\n{}\n{}# Use the same family for all nodes you operate, so no path runs through only your nodes\n# family = \"my-org\"\n# Prometheus metrics (bind to loopback or an internal network only)\nmetrics = \"127.0.0.1:9101\"\n{}",
                     q(&role), q(a.listen.as_deref().unwrap_or("0.0.0.0:7100")),
                     a.public_host.as_deref().map(|h| format!("public-host = {}", q(h))).unwrap_or_else(|| "# public-host = \"node1.example.org\"".into()),
                     authorities_block(&a.authority, a.threshold),

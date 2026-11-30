@@ -80,7 +80,8 @@ Dockerfile, .github/workflows/   컨테이너 이미지, CI, 태그 기반 릴�
 | 속성 테스트(퍼징) | `crates/mosaic-core/tests/robustness.rs`, `crates/mosaic-browser/src/sanitizer.rs` | 어떤 입력에도 파서가 패닉하지 않음. 패킷·조각·E2E 메시지·프레임을 조금이라도 바꾸면 거부. 정화기 출력을 브라우저처럼 다시 읽어 능동 콘텐츠나 프록시를 거치지 않는 URL이 없음을 확인 |
 | 망 시나리오 | `crates/mosaic-net/tests/scenarios.rs` | 실제 소켓 위의 실제 망에 `test-hooks` 기능으로 공격을 주입: 모든 패킷을 버리는 장악된 믹스도 전달을 막지 못하고 메시지당 조각을 ceil(n/4)개 이하로만 본다. `.mosaic` 서비스에는 출구가 관여하지 않고, 공모한 게이트웨이가 복원하는 것은 E2E 암호문뿐이다. 엔드포인트는 출구 하나가 블랙홀이어도 서로 다른 출구에서 온 조각을 합친다. 공개된 우편함 id로는 전달을 가로챌 수 없다 |
 | 키 로테이션 | `crates/mosaic-net/tests/rotation.rs` | 4초 epoch에서 스트림이 경계를 넘어 이어지고, 녹화한 패킷은 키가 지워지면 열 수 없으며, 재전송은 거부되고, epoch 키는 서명된다 |
-| 디렉터리 보안 | `crates/mosaic-net/tests/directory.rs` | 악성·이중 투표 권한 서버는 노드를 넣지 못하고, 깨진 기록은 격리되며, /24 제한·허가 목록, 서명된 패밀리, 독립 그룹, 큰 문서, 비암호 난수 미사용 |
+| 디렉터리 보안 | `crates/mosaic-net/tests/directory.rs` | 악성·이중 투표 권한 서버는 노드를 넣지 못하고, 깨진 기록은 격리되며, IP 전용 호스트, /24 제한·도달성 확인·허가 목록, 서명된 패밀리, 패밀리로 나눌 수 없는 독립 그룹과 그룹을 다시 쓰지 않는 경로, 큰 문서, 비암호 난수 미사용 |
+| 자원 상한 | `crates/mosaic-net/tests/limits.rs` | 우편함은 REGISTER 뒤에만 생기고, 바이트 예산을 나눠 쓰며, 쓰지 않으면 지워진다. 링크는 전체·IP별로 상한이 있고 유휴 시 닫힌다. 클라이언트와 신뢰하지 않는 링크는 속도가 제한된다 |
 | 브라우저 | `crates/mosaic-browser/tests/browser.rs` | 실제 망 위에서 HTTPS 전용 차단, 정화, CSP, 재작성, 사이트별 쿠키, `.mosaic` 페이지 |
 | 참조 테스트 | `reference/python/tests` | 같은 동작을 Python 참조 구현에 대해 |
 | 상호운용 | `reference/python/tests/test_rust_interop.py` | 모든 형식에서 Rust와 Python이 서로의 바이트를 만들고 받아들임 |
@@ -102,5 +103,5 @@ CI(`.github/workflows/ci.yml`)는 포맷 검사, 경고를 오류로 보는 clip
 GitHub 릴리스에 올립니다. 컨테이너 이미지는 `ghcr.io`에 올립니다.
 
 ```bash
-git tag -a v0.2.1 -m "MOSAIC 0.2.1" && git push origin v0.2.1
+git tag -a v0.3.0 -m "MOSAIC 0.3.0" && git push origin v0.3.0
 ```

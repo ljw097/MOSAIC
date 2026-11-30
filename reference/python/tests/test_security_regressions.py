@@ -1,5 +1,6 @@
 """보안 재검토에서 찾은 문제들의 회귀 테스트."""
 import asyncio
+import time
 
 from mosaic import wire as W
 from mosaic.browser.fetcher import CookieJar
@@ -12,7 +13,7 @@ def test_mailbox_cannot_be_hijacked_with_public_id():
     """서비스 intro의 우편함 id는 공개된다. id만으로 REGISTER해도 그 우편함을 가로챌 수 없다."""
     async def run():
         sk, _ = C.ed_keygen()
-        auth = Authority(sk, "127.0.0.1", 0)
+        auth = Authority(sk, "127.0.0.1", 0, allow_private_hosts=True)
         gw = Node(NodeKeys.generate(), "gateway", "127.0.0.1", 0, [], 1, loop_rate=0, downstream_rate=200)
         gw.server = await asyncio.start_server(gw._on_conn, "127.0.0.1", 0)
         port = gw.server.sockets[0].getsockname()[1]
@@ -54,7 +55,7 @@ def test_consensus_larger_than_64kb():
     """노드가 많아 합의 문서가 64KB를 넘어도 받을 수 있어야 한다 (전에는 노드 20여 개에서 실패)."""
     async def run():
         sk, _ = C.ed_keygen()
-        a = Authority(sk, "127.0.0.1", 0)
+        a = Authority(sk, "127.0.0.1", 0, allow_private_hosts=True)
         a.server = await asyncio.start_server(a._handle, "127.0.0.1", 0)
         port = a.server.sockets[0].getsockname()[1]
         roles = ["gateway"] * 5 + ["mix"] * 45 + ["exit"] * 10
@@ -93,3 +94,38 @@ def test_decompression_bomb_is_bounded():
     assert len(bomb) < 100_000
     with pytest.raises(FetchError):
         decompress("gzip", bomb)
+
+
+def test_deliveries_do_not_create_mailboxes_and_idle_ones_are_collected(monkeypatch):
+    """5차 검토: 등록되지 않은 우편함으로 온 전달은 아무것도 만들지 않는다. 전역 바이트 예산이 있고, 링크 없이
+    TTL이 지난 우편함은 메시지와 함께 지운다."""
+    from mosaic import node as N
+    from mosaic import sphinx as S
+    from mosaic import directory as D
+
+    async def run():
+        gw = Node(NodeKeys.generate(), "gateway", "127.0.0.1", 0, [], 1, loop_rate=0, downstream_rate=0.1)
+        e = D.current_epoch()
+        key = gw.epoch_keys[e][0]
+
+        def pkt(mid):
+            hops = [S.Hop(gw.keys.node_id, key.pub)]
+            return S.create_packet(hops, [S.Routing(S.DELIVER_MAILBOX, 0, mid, b"\0" * 8)], b"reply")[0]
+
+        stranger = b"x" * 16
+        for _ in range(5):
+            gw.on_packet(pkt(stranger))
+        assert stranger not in gw.mailboxes and gw.stats["no_mailbox"] == 5 and gw.mailbox_bytes == 0
+
+        mid = b"m" * 16
+        gw.mailboxes[mid] = N.Mailbox()                  # REGISTER가 만든 것과 같다 (링크 없음)
+        one = len(W.pack_deliver(b"\0" * 8, b"\0" * S.PAYLOAD_LEN))
+        monkeypatch.setattr(N, "MAILBOX_BUDGET", 3 * one)
+        for _ in range(6):
+            gw.on_packet(pkt(mid))
+        assert gw.mailbox_bytes <= 3 * one and gw.stats["overload_dropped"] >= 3
+
+        gw.mailboxes[mid].idle_since = time.time() - N.MAILBOX_TTL - 1
+        gw.gc_mailboxes()
+        assert mid not in gw.mailboxes and gw.mailbox_bytes == 0
+    asyncio.run(run())

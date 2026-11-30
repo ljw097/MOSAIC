@@ -2,6 +2,48 @@
 
 All notable changes. The release workflow uses the section of the tagged version as the release notes.
 
+## 0.3.0 — 2026-11-30
+
+Fixes from an external review of resource limits and path independence (threat model, round 5). **Breaking for
+operators:** descriptors must carry IP addresses, and authorities check that nodes are reachable.
+
+### Security
+- **Sybil via host names closed.** A descriptor whose host is not an IP literal is now invalid: authorities refuse
+  it and clients drop it from the consensus. Before, the per-/24 limit and the /16 independence group only parsed IP
+  addresses, so one machine registered under many DNS names counted as many independent nodes.
+  `mosaic node --public-host NAME` resolves the name once at start.
+- **Authorities verify reachability.** Before admitting a node the authority completes a link handshake with the
+  descriptor's keys at its address (cached 30 minutes per node and address; a changed address is checked again), so
+  a descriptor can't claim an address its operator doesn't control. Nodes now listen before they register.
+  `--no-verify-reachability` turns it off; private and loopback node addresses need `--allow-private-hosts`.
+- **Independence groups can't be split by `family`.** Groups are now connected components of "same family or same
+  public /16 (IPv6 /32)". Before, a self-declared family replaced the /16 group.
+- **Paths never reuse a group.** One independence group carries at most one fragment of a message across all layers
+  and paths (bipartite matching), and the groups of the client's gateways and of the destination are excluded.
+  With too few groups n is reduced; when even the size-required minimum is unavailable the message is refused
+  (`messages_refused`) instead of falling back to reused groups. Stream cells are sized to the current capacity.
+- **Gateway mailboxes are bounded.** Mailboxes are created only by REGISTER; deliveries to unregistered ids allocate
+  nothing. All mailboxes share a byte budget (`--mailbox-budget-mb`, 256 MiB), and expired messages and mailboxes
+  whose link has been gone for 10 minutes are collected periodically. Before, any delivery created a mailbox (about
+  781 MiB worst case) and expired messages stayed until a client read them.
+- **Node links are bounded.** Global (`--max-conns`, 4096) and per-IP (`--max-conns-per-ip`, 32) caps, an idle
+  timeout (`--idle-timeout`, 120 s) with node keepalives, per-link rate limits for client FORWARD frames
+  (`--client-rate`) and for PACKET frames from addresses not in the consensus, a cap on packets waiting in mixing
+  delays, and connection limits on authorities. These also make filling the fail-closed replay cache costlier; its
+  fill level is now exported and logged.
+
+### Added
+- Metrics: `mosaic_node_conns_refused_total`, `_rate_limited_total`, `_overload_dropped_total`,
+  `_no_mailbox_total`, `_open_links`, `_mailboxes`, `_mailbox_bytes`, `_replay_cache_entries`.
+- Tests: `crates/mosaic-net/tests/limits.rs` (mailbox creation, budget and collection, connection caps, idle
+  timeout, rate limits), directory tests for host names, family splitting, group reuse and reachability, and the
+  same in the Python reference.
+
+### Documentation
+- Protocol §4 (path selection), §8d (node resource limits) and §9 (admission, groups); threat model round 5 and
+  updated limits; operator guide and configuration reference for the new flags and metrics; the SOCKS username is
+  documented as a stream-isolation key, not authentication.
+
 ## 0.2.1 — 2026-11-29
 
 ### Fixed

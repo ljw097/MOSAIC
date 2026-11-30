@@ -79,7 +79,7 @@ Connects to a network and runs the browser and a SOCKS5 proxy.
 
 | Option | Default | Meaning |
 |---|---|---|
-| `--socks` | 9050 | Local SOCKS5 port (always on 127.0.0.1) |
+| `--socks` | 9050 | Local SOCKS5 port (always on 127.0.0.1). The SOCKS username is a stream-isolation key, not a login; the password is ignored. Anything that can reach the port can use your client |
 | `--browser-port` | 8118 | Local browser port (127.0.0.1) |
 | `--no-browser` | — | SOCKS5 only |
 | `--open` / `--no-open` | `client`: off, `demo`: on | Open the browser in your default browser |
@@ -122,6 +122,8 @@ to do next. Refuses to overwrite existing files without `--force`.
 | `--public-host` | listen host | Name printed in the authority spec |
 | `--max-per-subnet` | 2 | Nodes per public /24 (IPv6 /48); 0 = unlimited |
 | `--allowlist` | — | File of allowed node identity keys (hex, one per line, `#` comments) |
+| `--allow-private-hosts` | off | Accept nodes on private and loopback addresses (**test networks only**) |
+| `--no-verify-reachability` | off | Skip the check that a registering node answers at its address with its link key |
 | `--metrics` | — | Prometheus endpoint, e.g. `127.0.0.1:9100` |
 
 Prints `authority spec: host:port:pubkey` on start.
@@ -133,8 +135,12 @@ Prints `authority spec: host:port:pubkey` on start.
 | `--role` | required | `gateway`, `mix` or `exit` |
 | `--key` | required | Node key file (created if missing) |
 | `--listen` | `0.0.0.0:7100` | Listen address |
-| `--public-host` | listen host | Address others connect to |
+| `--public-host` | listen host | IP address others connect to. A host name is resolved once at start; descriptors carry only IP addresses |
 | `--authority`, `--threshold` | required, 1 | Authorities and agreement threshold |
+| `--max-conns`, `--max-conns-per-ip` | 4096, 32 | Accepted links in total and per source address |
+| `--idle-timeout` | 120 | Seconds without a frame before a link is closed |
+| `--client-rate` | 200 | Gateway: FORWARD frames per second per client link (bursts of twice this) |
+| `--mailbox-budget-mb` | 256 | Gateway: memory for queued mailbox messages |
 | `--family` | — | Operator family (same on all your nodes) |
 | `--loop-rate` | 1.0 | Node loop cover packets per second |
 | `--downstream-rate` | 30.0 | Gateway: packets per second to each client |

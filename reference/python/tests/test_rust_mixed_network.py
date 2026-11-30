@@ -137,7 +137,8 @@ def net(tmp_path_factory):
         specs = []
         for i, impl in enumerate(os.environ.get("MIXED_AUTH", "py,rs,py").split(",")):
             port = _free_port()
-            args = ("authority", "--key", str(tmp / f"auth{i}.key"), "--listen", f"127.0.0.1:{port}")
+            args = ("authority", "--key", str(tmp / f"auth{i}.key"), "--listen", f"127.0.0.1:{port}",
+                    "--allow-private-hosts")
             log = (n.py if impl == "py" else n.rs)(*args, name=f"auth{i}-{impl}")
             specs.append(n.wait_for(log, r"authority spec: (\S+)").group(1))
         auth = [x for s in specs for x in ("--authority", s)]

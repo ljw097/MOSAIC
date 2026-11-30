@@ -89,13 +89,30 @@ found the following. Each has a regression test.
 | Low | Rust nodes registered their first descriptor before generating epoch keys | Keys generated first |
 | Medium | Rust client measured time since the period boundary in whole seconds: with short periods it kept a node list whose epoch keys had been erased, and streams stalled at key rotation (packets were silently undecryptable) | Sub-second timing; a list missing the current or next epoch key is refetched immediately |
 
+### Round 5 (external review of resource limits and path independence, 0.3.0)
+
+An external reviewer read 0.2.1 and recommended holding the release for a hostile public network. Every finding was
+checked against the code and confirmed except where noted. Regression tests are in
+`crates/mosaic-net/tests/{directory,limits,scenarios}.rs` and `reference/python/tests/{test_audit2,test_diamond}.py`.
+
+| Priority | Issue | Fix |
+|---|---|---|
+| P1 | **Sybil via host names.** The /24 limit and the /16 group parsed only IP literals; an authority admitted any descriptor whose host was a name, and clients put each such node in its own group. One machine under many DNS names counted as many independent nodes | Descriptor hosts must be IP literals (`verify` fails otherwise, so authorities refuse and clients drop them). The authority checks reachability: it completes a link handshake with the descriptor's keys at `host:port`, so a descriptor can't claim someone else's address; a changed address is checked again. `--public-host NAME` is resolved once at start |
+| P1 | (found while fixing) A self-declared `family` replaced the /16 group, so giving each node in one /16 a different family made them "independent" | Groups are connected components of "same family **or** same /16": a family can only merge |
+| P1 | **Mailbox memory exhaustion.** Any DELIVER_MAILBOX created a mailbox (up to 100 000 × 4096 messages, about 781 MiB in the worst case), and expired messages were removed only when a client read them | Mailboxes are created only by REGISTER (secret proof); deliveries to unknown ids allocate nothing. A global byte budget (256 MiB). Periodic GC removes expired messages and mailboxes whose link has been gone for the TTL |
+| P1 | **Path independence fell back to reuse.** With fewer groups than needed, `n = max(avail, need)` and path selection reused groups | One group carries at most one fragment of a message, across all layers and paths (bipartite matching); the client's gateways and the destination are excluded. Too few groups: n shrinks; below what the message size needs, the message is refused (`messages_refused`) and streams size cells to the current capacity |
+| P1 | **Unbounded links.** `accept` spawned without limit and links stayed open forever after the handshake | Global (4096) and per-IP (32) caps, a 120 s idle timeout with node keepalives, per-link rate limits for client FORWARD frames and for PACKET frames from addresses not in the consensus, a cap on packets waiting in mixing delays, and connection limits on authorities |
+| P2 | **Replay cache saturation.** Filling the 4 M-tag cache with valid packets makes the node refuse traffic until the next epoch | Kept fail-closed (forgetting tags would allow replays). The rate limits above raise the cost, and the fill level is exported as a metric and logged above 50 %. Residual risk: limit 15 |
+| P3 | SOCKS5 username/password isn't authentication | Confirmed and intended: the username is a stream-isolation key and the password is ignored. SOCKS binds to 127.0.0.1 by default; anyone who can reach it can use your client. Now stated in the configuration reference |
+| — | Unbounded channels | Reviewed: the node's exit channel is bounded (4096); client lane queues are local and bounded by `backlog()` back-pressure (writers wait above 1024 queued packets). Delayed packets are now capped (above) |
+
 ## Known limits, stated honestly
 
 1. **Not audited.** The Rust implementation forbids `unsafe` code, erases key material from memory when it is
    dropped (`zeroize`), checks integer overflow in release builds and is fuzzed (property tests on every network
    parser and the sanitizer). It relies on established crates (RustCrypto, dalek, ml-kem, rustls) for constant-time
-   primitives, but MOSAIC's own code has had no side-channel review, and DoS resistance is not yet at production
-   level for a hostile public network.
+   primitives, but MOSAIC's own code has had no side-channel review. Nodes have connection, rate and memory limits
+   (protocol §8d), but they haven't been load-tested against a determined attacker on a public network.
 2. **Scope of post-quantum protection.** Links, packets (Sphinx v2) and service E2E (ratchet) all combine X25519 with
    ML-KEM-768. What remains classical are **signatures** (Ed25519: node descriptors, authority consensus, service
    addresses). A future quantum attacker could forge signatures, but that is an active attack on the directory from
@@ -109,9 +126,11 @@ found the following. Each has a regression test.
 5. **Reliability.** Links are TCP, so packets don't vanish in normal operation. When a node fails or drops packets,
    the diamond absorbs up to n−k losses per message; beyond that the stream stalls and times out (120 s). There is no
    cell-level retransmission yet (roadmap).
-6. **Sybil attacks.** Per-network limits, the allowlist and signed families exist, but an attacker can rent many
-   networks and hosting providers, and families are self-declared. A public network needs operator verification,
-   bandwidth measurement and uptime-weighted selection. The client's /16 grouping partly limits packing one hoster.
+6. **Sybil attacks.** Descriptors carry verified IP addresses, authorities limit nodes per /24 and check
+   reachability, and clients group nodes by /16 and family. An attacker who rents addresses in many networks and
+   providers still gets many independent-looking nodes. Grouping by provider (ASN) needs routing data the network
+   doesn't have yet. A public network needs operator verification, bandwidth measurement and uptime-weighted
+   selection.
 7. **Key rotation.** Sphinx keys are fresh every epoch (1 h by default) and erased one epoch later (forward secrecy,
    with replay caches). Nodes whose clocks are far off drop packets (±1 epoch tolerated).
 8. **Browser compatibility.** The default mode runs no JavaScript, so single-page apps and some logins don't work.
@@ -121,8 +140,9 @@ found the following. Each has a regression test.
     every fragment (the right corner); splitting adds no confidentiality at the exit. HTTPS-only and end-to-end TLS
     carry that. Use `.mosaic` services when you need no exit at all. On the left corner, more gateways also means
     more nodes that know your IP; the default of 2 is a compromise.
-11. **Cost of splitting.** Bandwidth is about n/k times. When a layer has fewer independence groups than n, n is
-    reduced, so on a small network `paranoid` splitting is narrower than configured (shown in the network panel).
+11. **Cost of splitting.** Bandwidth is about n/k times. Each fragment needs three groups of its own, so a network
+    with G independent mix groups carries at most G/3 fragments per message; on a small network n is reduced
+    (shown in the network panel as clamped paths) and with fewer than three groups nothing is sent.
 12. **`.mosaic` services.** With the ratchet a leaked long-term key doesn't expose data, but the INIT (connection
     request) still decrypts with it. A service's intro gateways know its IP and the volume it receives. Service
     descriptors are public in the consensus, so the list of services is not hidden (blinded-key directory: roadmap).
@@ -133,6 +153,10 @@ found the following. Each has a regression test.
     endpoints with `--endpoint-file`.
 14. **Small network.** Anonymity comes from the crowd. Until a public network with many users and independent
     operators exists, MOSAIC can't give the protection its design allows.
+15. **Denial of service.** The replay cache is fail-closed: an attacker who gets millions of valid packets per epoch
+    into one node (spread over many client links or addresses) makes it refuse traffic until the next epoch. Rate
+    limits only raise the cost. Clients route around nodes that drop packets (n−k), but a large botnet can degrade a
+    small network. Per-source admission (proof of work, paid tokens) is a roadmap item.
 
 ## Roadmap
 

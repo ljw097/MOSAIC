@@ -7,7 +7,7 @@ import random
 import pytest
 
 from mosaic import split as P
-from mosaic.client import MosaicClient, disjoint_paths
+from mosaic.client import MosaicClient, independent_capacity, plan_paths
 from mosaic.directory import Consensus, Descriptor, NodeKeys
 from mosaic.testnet import start_testnet
 
@@ -50,7 +50,7 @@ def _consensus(per_layer):
     nodes = {}
     for role, cnt in (("gateway", 2), ("mix", 3 * per_layer), ("exit", 1)):
         for i in range(cnt):
-            d = Descriptor.create(NodeKeys.generate(), role, "h", i)
+            d = Descriptor.create(NodeKeys.generate(), role, "10.9.0.1", i + 1)
             nodes[d.node_id] = d
     c = Consensus(1, nodes)
     c.assign_layers()
@@ -59,23 +59,20 @@ def _consensus(per_layer):
 
 def test_disjoint_paths_never_share_a_mix():
     c = _consensus(5)
+    assert independent_capacity(c) == 5
     for n in range(1, 6):
-        paths = disjoint_paths(c, n)
-        assert len(paths) == n
+        plan = plan_paths(c, n)
+        assert len(plan.mixes) == n
+        ids = [h.node_id for p in plan.mixes for h in p]
+        assert len(set(ids)) == 3 * n                       # 어떤 믹스도 한 메시지의 조각을 둘 보지 않는다
         for layer in range(3):
-            ids = [p[layer].node_id for p in paths]
-            assert len(set(ids)) == n                       # 계층마다 서로 다른 노드
-            assert all(p[layer].layer == layer for p in paths)
+            assert all(p[layer].layer == layer for p in plan.mixes)
 
 
-def test_disjoint_paths_spread_evenly_when_short():
+def test_paths_are_refused_rather_than_reused_when_short():
     c = _consensus(2)
-    paths = disjoint_paths(c, 5)
-    for layer in range(3):
-        counts = {}
-        for p in paths:
-            counts[p[layer].node_id] = counts.get(p[layer].node_id, 0) + 1
-        assert max(counts.values()) - min(counts.values()) <= 1
+    assert independent_capacity(c) == 2
+    assert plan_paths(c, 5) is None                         # 모자라면 다시 쓰지 않고 실패한다
 
 
 # ---------------------------------------------------------------- 장악된 노드가 있어도 동작

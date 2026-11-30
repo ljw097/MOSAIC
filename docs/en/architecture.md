@@ -80,7 +80,8 @@ Cover traffic (drop, loop, gateway dummies) flows on the same links at the same 
 | Property tests (fuzzing) | `crates/mosaic-core/tests/robustness.rs`, `crates/mosaic-browser/src/sanitizer.rs` | No parser panics on arbitrary input; any tampering with packets, fragments, E2E messages or frames is rejected; the sanitizer never emits active content or an un-proxied URL, checked by re-parsing its output like a browser |
 | Network scenarios | `crates/mosaic-net/tests/scenarios.rs` | Real networks on real sockets, with attacks injected through the `test-hooks` feature: a captured mix dropping every packet can't stop delivery and sees ≤ ceil(n/4) fragments per message; a `.mosaic` service involves no exit and colluding gateways recover only E2E ciphertext; an endpoint reassembles from distinct exits with one exit black-holed; a public mailbox id can't hijack deliveries |
 | Key rotation | `crates/mosaic-net/tests/rotation.rs` | With 4-second epochs a stream survives epoch boundaries, recorded packets become undecryptable once their key is erased, replays are refused, epoch keys are signed |
-| Directory security | `crates/mosaic-net/tests/directory.rs` | A rogue or double-voting authority can't add nodes; malformed records are isolated; per-/24 limits and allowlists; signed families; independence groups; large documents; no non-cryptographic RNG |
+| Directory security | `crates/mosaic-net/tests/directory.rs` | A rogue or double-voting authority can't add nodes; malformed records are isolated; IP-only hosts, per-/24 limits, reachability checks and allowlists; signed families; independence groups that a family can't split and paths that never reuse one; large documents; no non-cryptographic RNG |
+| Resource limits | `crates/mosaic-net/tests/limits.rs` | Mailboxes exist only after REGISTER, share a byte budget and are collected when idle; links are capped globally and per IP and closed when idle; client and untrusted links are rate limited |
 | Browser | `crates/mosaic-browser/tests/browser.rs` | Over a real network: HTTPS-only blocking, sanitizing, CSP, rewriting, per-site cookies, `.mosaic` pages |
 | Reference suite | `reference/python/tests` | The same behaviors against the Python reference implementation |
 | Interop | `reference/python/tests/test_rust_interop.py` | Rust and Python produce and accept each other's bytes for every format |
@@ -102,5 +103,5 @@ aarch64) and Windows are built, packaged with the docs and deploy files, checksu
 GitHub release whose notes come from `CHANGELOG.md`; the container image is pushed to `ghcr.io`.
 
 ```bash
-git tag -a v0.2.1 -m "MOSAIC 0.2.1" && git push origin v0.2.1
+git tag -a v0.3.0 -m "MOSAIC 0.3.0" && git push origin v0.3.0
 ```

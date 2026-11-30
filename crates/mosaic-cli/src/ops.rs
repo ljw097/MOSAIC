@@ -122,6 +122,28 @@ fn render(src: &MetricsSource) -> String {
                 "Packets refused because the replay cache was full.",
                 g(&s.replay_cache_full),
             );
+            for (name, help, v) in [
+                ("mosaic_node_conns_refused_total", "Connections refused by the connection limits.", &s.conns_refused),
+                ("mosaic_node_rate_limited_total", "Frames dropped by per-link rate limits.", &s.rate_limited),
+                (
+                    "mosaic_node_overload_dropped_total",
+                    "Packets dropped because the in-flight or mailbox budget was exhausted.",
+                    &s.overload_dropped,
+                ),
+                ("mosaic_node_no_mailbox_total", "Deliveries to a mailbox nobody registered.", &s.no_mailbox),
+            ] {
+                put(name, "counter", help, g(v));
+            }
+            let (mailboxes, mailbox_bytes) = n.mailbox_usage();
+            put("mosaic_node_open_links", "gauge", "Accepted links currently open.", n.open_conns() as u64);
+            put("mosaic_node_mailboxes", "gauge", "Gateway mailboxes.", mailboxes as u64);
+            put("mosaic_node_mailbox_bytes", "gauge", "Bytes queued in gateway mailboxes.", mailbox_bytes as u64);
+            put(
+                "mosaic_node_replay_cache_entries",
+                "gauge",
+                "Tags in this epoch's replay cache (new packets are refused when it reaches its limit).",
+                n.replay_cache_len() as u64,
+            );
             let (nodes, valid) = n.consensus().map(|c| (c.nodes.len() as u64, c.valid_after)).unwrap_or((0, 0));
             put("mosaic_node_consensus_nodes", "gauge", "Nodes in the current consensus.", nodes);
             put(
@@ -336,7 +358,7 @@ mod tests {
 
     #[test]
     fn authority_metrics_render() {
-        let a = Authority::new(*mosaic_core::crypto::ed_keygen().0, 2, None);
+        let a = Authority::new(*mosaic_core::crypto::ed_keygen().0, Default::default());
         let t = render(&MetricsSource::Authority(a));
         assert!(t.contains("mosaic_authority_registered_nodes 0"));
         assert!(t.contains(&format!("mosaic_build_info{{version=\"{VERSION}\"}} 1")));

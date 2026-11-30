@@ -2,7 +2,8 @@
 //! 게이트웨이 우편함과 하향 커버, F_FORWARD 지연 전달, 노드 루프 커버).
 
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::net::IpAddr;
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant};
 
@@ -13,7 +14,7 @@ use mosaic_core::wire as W;
 use serde_json::json;
 use tokio::net::TcpListener;
 use tokio::sync::{mpsc, Notify};
-use tokio::time::sleep;
+use tokio::time::{sleep, timeout};
 
 use crate::directory_net::{fetch_consensus, register, AuthoritySpec, NodeKeys};
 use crate::exit::{ExitService, Mode};
@@ -22,10 +23,47 @@ use crate::{current_epoch, epoch_len, NetError};
 
 pub const MAX_DELAY_MS: u32 = 30_000;
 pub const GATEWAY_MEAN_DELAY: f64 = 0.02;
+/// 우편함 하나에 쌓이는 메시지 수 상한 (넘치면 오래된 것부터 버린다)
 pub const MAILBOX_LIMIT: usize = 4096;
 pub const MAILBOX_TTL: Duration = Duration::from_secs(600);
 pub const MAX_MAILBOXES: usize = 100_000;
 pub const REPLAY_LIMIT: usize = 4_000_000;
+
+/// 자원 상한. 공개 인터넷에서 연결·메모리를 무한히 쓰게 만드는 공격을 막는다.
+#[derive(Clone, Debug)]
+pub struct NodeLimits {
+    /// 동시에 받는 링크 수
+    pub max_conns: usize,
+    /// 한 IP에서 동시에 받는 링크 수 (NAT 뒤의 여러 사용자를 생각해 너무 낮추지 않는다)
+    pub max_conns_per_ip: usize,
+    /// 이 시간 동안 프레임이 하나도 오지 않은 링크는 닫는다 (클라이언트는 커버 트래픽을, 노드는 keepalive를 보낸다)
+    pub idle_timeout: Duration,
+    /// 게이트웨이: 클라이언트 링크 하나가 초당 보낼 수 있는 F_FORWARD 프레임 수 (순간 허용량은 두 배)
+    pub client_frames_per_sec: f64,
+    /// 합의에 없는 IP에서 온 링크 하나가 초당 보낼 수 있는 F_PACKET 수. 합의에 있는 노드는 제한하지 않는다.
+    pub untrusted_packets_per_sec: f64,
+    /// 모든 우편함에 쌓인 바이트 합의 상한
+    pub mailbox_bytes: usize,
+    /// 우편함 메시지의 수명, 그리고 링크가 끊긴 우편함을 지우기까지의 시간
+    pub mailbox_ttl: Duration,
+    /// 지연 대기 중인 패킷 수 상한 (패킷마다 약 14 KB)
+    pub max_inflight: usize,
+}
+
+impl Default for NodeLimits {
+    fn default() -> Self {
+        Self {
+            max_conns: 4096,
+            max_conns_per_ip: 32,
+            idle_timeout: Duration::from_secs(120),
+            client_frames_per_sec: 200.0,
+            untrusted_packets_per_sec: 50.0,
+            mailbox_bytes: 256 << 20,
+            mailbox_ttl: MAILBOX_TTL,
+            max_inflight: 32_768,
+        }
+    }
+}
 
 #[derive(Clone)]
 pub struct NodeConfig {
@@ -41,6 +79,7 @@ pub struct NodeConfig {
     pub allow_private: bool,
     pub upstream_proxy: Option<(String, u16)>,
     pub name: String,
+    pub limits: NodeLimits,
 }
 
 /// epoch 키 하나의 수명 동안 본 모든 태그. 절대 잊지 않고, 가득 차면 거부한다.
@@ -74,6 +113,131 @@ struct Mailbox {
     queue: VecDeque<(Instant, Vec<u8>)>,
     link: Option<Arc<LinkTx>>,
     generation: u64,
+    /// 링크가 끊긴 시각. mailbox_ttl 동안 다시 등록되지 않으면 지운다.
+    idle_since: Option<Instant>,
+}
+
+impl Mailbox {
+    fn new() -> Self {
+        Self { queue: VecDeque::new(), link: None, generation: 0, idle_since: Some(Instant::now()) }
+    }
+}
+
+/// 우편함은 REGISTER(비밀값 증명)로만 생긴다. 전달(DELIVER_MAILBOX)은 있는 우편함에만 쌓인다.
+#[derive(Default)]
+struct Mailboxes {
+    map: HashMap<[u8; 16], Mailbox>,
+    /// 모든 큐의 본문 바이트 합
+    bytes: usize,
+}
+
+impl Mailboxes {
+    fn pop(&mut self, id: &[u8; 16], ttl: Duration) -> Option<Option<Vec<u8>>> {
+        let mb = self.map.get_mut(id)?;
+        let mut out = None;
+        while let Some((t, b)) = mb.queue.pop_front() {
+            self.bytes -= b.len();
+            if t.elapsed() < ttl {
+                out = Some(b);
+                break;
+            }
+        }
+        Some(out)
+    }
+
+    /// 만료된 메시지와, 링크 없이 ttl이 지난 우편함을 지운다.
+    fn gc(&mut self, ttl: Duration) {
+        let mut freed = 0;
+        self.map.retain(|_, mb| {
+            while mb.queue.front().is_some_and(|(t, _)| t.elapsed() >= ttl) {
+                if let Some((_, b)) = mb.queue.pop_front() {
+                    freed += b.len();
+                }
+            }
+            let keep = mb.link.is_some() || mb.idle_since.is_none_or(|t| t.elapsed() < ttl);
+            if !keep {
+                freed += mb.queue.iter().map(|(_, b)| b.len()).sum::<usize>();
+            }
+            keep
+        });
+        self.bytes -= freed;
+    }
+}
+
+/// 연결 수 세기 (전체, IP별). 가드가 drop되면 줄어든다.
+#[derive(Default)]
+struct ConnTracker {
+    total: AtomicUsize,
+    per_ip: Mutex<HashMap<IpAddr, usize>>,
+}
+
+struct ConnGuard {
+    t: Arc<ConnTracker>,
+    ip: IpAddr,
+}
+
+impl ConnTracker {
+    fn acquire(self: &Arc<Self>, ip: IpAddr, l: &NodeLimits) -> Option<ConnGuard> {
+        let mut m = self.per_ip.lock().ok()?;
+        if self.total.load(Ordering::Relaxed) >= l.max_conns {
+            return None;
+        }
+        let c = m.entry(ip).or_default();
+        if *c >= l.max_conns_per_ip {
+            return None;
+        }
+        *c += 1;
+        self.total.fetch_add(1, Ordering::Relaxed);
+        Some(ConnGuard { t: self.clone(), ip })
+    }
+}
+
+impl Drop for ConnGuard {
+    fn drop(&mut self) {
+        if let Ok(mut m) = self.t.per_ip.lock() {
+            if let Some(c) = m.get_mut(&self.ip) {
+                *c -= 1;
+                if *c == 0 {
+                    m.remove(&self.ip);
+                }
+            }
+        }
+        self.t.total.fetch_sub(1, Ordering::Relaxed);
+    }
+}
+
+/// 초당 rate개, 순간 2·rate개까지 허용하는 토큰 버킷
+struct Bucket {
+    rate: f64,
+    tokens: f64,
+    at: Instant,
+}
+
+impl Bucket {
+    fn new(rate: f64) -> Self {
+        Self { rate, tokens: 2.0 * rate, at: Instant::now() }
+    }
+
+    fn take(&mut self) -> bool {
+        let now = Instant::now();
+        self.tokens = (self.tokens + now.duration_since(self.at).as_secs_f64() * self.rate).min(2.0 * self.rate);
+        self.at = now;
+        if self.tokens >= 1.0 {
+            self.tokens -= 1.0;
+            true
+        } else {
+            false
+        }
+    }
+}
+
+/// 지연 대기 중인 패킷 하나. drop되면 수가 줄어든다.
+struct Inflight(Arc<AtomicUsize>);
+
+impl Drop for Inflight {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::Relaxed);
+    }
 }
 
 #[derive(Default)]
@@ -87,6 +251,14 @@ pub struct NodeStats {
     pub loops_absorbed: AtomicU64,
     pub replay_cache_full: AtomicU64,
     pub send_failed: AtomicU64,
+    /// 연결 상한으로 거절한 연결
+    pub conns_refused: AtomicU64,
+    /// 속도 제한으로 버린 프레임
+    pub rate_limited: AtomicU64,
+    /// 지연 대기 상한·우편함 예산을 넘어 버린 패킷
+    pub overload_dropped: AtomicU64,
+    /// 없는 우편함으로 온 전달
+    pub no_mailbox: AtomicU64,
 }
 
 pub struct Node {
@@ -97,7 +269,11 @@ pub struct Node {
     replays: Mutex<HashMap<u64, ReplayCache>>,
     pub consensus: RwLock<Option<Arc<Consensus>>>,
     pool: tokio::sync::Mutex<HashMap<[u8; 16], Arc<LinkTx>>>,
-    mailboxes: Mutex<HashMap<[u8; 16], Mailbox>>,
+    mailboxes: Mutex<Mailboxes>,
+    conns: Arc<ConnTracker>,
+    inflight: Arc<AtomicUsize>,
+    /// 합의에 있는 노드들의 IP (F_PACKET 속도 제한 면제)
+    node_ips: RwLock<HashSet<IpAddr>>,
     mailbox_notify: Notify,
     pub exit: Option<Arc<ExitService>>,
     pub stats: NodeStats,
@@ -109,6 +285,12 @@ pub struct Node {
 
 impl Node {
     pub fn new(cfg: NodeConfig, keys: NodeKeys) -> Result<Arc<Self>, NetError> {
+        if cfg.public_host.parse::<IpAddr>().is_err() {
+            return Err(NetError::Other(format!(
+                "public host {:?} must be an IP address (descriptors with host names are refused)",
+                cfg.public_host
+            )));
+        }
         let link_kem = keys.link_kem()?;
         let (tx, rx) = mpsc::channel::<([u8; 16], Vec<u8>)>(4096);
         let exit = (cfg.role == "exit").then(|| {
@@ -126,7 +308,10 @@ impl Node {
             replays: Mutex::new(HashMap::new()),
             consensus: RwLock::new(None),
             pool: tokio::sync::Mutex::new(HashMap::new()),
-            mailboxes: Mutex::new(HashMap::new()),
+            mailboxes: Mutex::new(Mailboxes::default()),
+            conns: Arc::default(),
+            inflight: Arc::default(),
+            node_ips: RwLock::new(HashSet::new()),
             mailbox_notify: Notify::new(),
             exit,
             stats: NodeStats::default(),
@@ -201,17 +386,31 @@ impl Node {
 
     pub async fn start(self: &Arc<Self>) -> Result<(), NetError> {
         let listener = TcpListener::bind((self.cfg.listen_host.as_str(), self.cfg.port)).await?;
-        // 첫 기술자부터 epoch 키를 실어야 한다. 그렇지 않으면 초기 합의를 받은 클라이언트가 쓸 수 없는 키로 암호화한다.
-        self.rotate();
-        register(&self.cfg.authorities, &self.descriptor()).await;
+        // 권한 서버가 등록 때 이 주소로 핸드셰이크를 해 보므로, 등록 전에 연결을 받기 시작한다.
         let me = self.clone();
         tokio::spawn(async move {
             loop {
-                let Ok((stream, _)) = listener.accept().await else { continue };
+                let (stream, addr) = match listener.accept().await {
+                    Ok(x) => x,
+                    Err(_) => {
+                        sleep(Duration::from_millis(50)).await; // 파일 기술자 고갈 등: 바쁜 반복을 피한다
+                        continue;
+                    }
+                };
+                let Some(guard) = me.conns.acquire(addr.ip(), &me.cfg.limits) else {
+                    me.stats.conns_refused.fetch_add(1, Ordering::Relaxed);
+                    continue;
+                };
                 let n = me.clone();
-                tokio::spawn(async move { n.on_conn(stream).await });
+                tokio::spawn(async move {
+                    let _guard = guard;
+                    n.on_conn(stream, addr.ip()).await;
+                });
             }
         });
+        // 첫 기술자부터 epoch 키를 실어야 한다. 그렇지 않으면 초기 합의를 받은 클라이언트가 쓸 수 없는 키로 암호화한다.
+        self.rotate();
+        register(&self.cfg.authorities, &self.descriptor()).await;
         let me = self.clone();
         tokio::spawn(async move { me.maintenance().await });
         if self.cfg.loop_rate > 0.0 && (self.cfg.role == "mix" || self.cfg.role == "gateway") {
@@ -225,6 +424,9 @@ impl Node {
     pub async fn refresh(&self) {
         match fetch_consensus(&self.cfg.authorities, self.cfg.threshold).await {
             Ok(c) => {
+                if let Ok(mut ips) = self.node_ips.write() {
+                    *ips = c.nodes.values().filter_map(Descriptor::host_ip).collect();
+                }
                 if let Ok(mut g) = self.consensus.write() {
                     *g = Some(Arc::new(c));
                 }
@@ -254,11 +456,25 @@ impl Node {
         let mut last_refresh = Instant::now() - Duration::from_secs(3600);
         let mut last_register = Instant::now();
         let mut last_log = Instant::now();
-        let mut anomalies = [0u64; 5];
+        let mut last_keepalive = Instant::now();
+        let mut anomalies = [0u64; 8];
         loop {
             if last_log.elapsed() > Duration::from_secs(20) {
                 self.log_anomalies(&mut anomalies);
                 last_log = Instant::now();
+            }
+            if let Ok(mut mbs) = self.mailboxes.lock() {
+                mbs.gc(self.cfg.limits.mailbox_ttl);
+            }
+            // 보내는 쪽 링크가 조용해도 상대의 유휴 시간 제한에 닫히지 않게 (닫힌 링크에 쓴 패킷은 사라질 수 있다)
+            if last_keepalive.elapsed() > self.cfg.limits.idle_timeout / 4 {
+                let links: Vec<Arc<LinkTx>> = self.pool.lock().await.values().cloned().collect();
+                for l in links {
+                    if !l.is_closed() && l.send(W::F_DUMMY, b"").await.is_err() {
+                        l.mark_closed();
+                    }
+                }
+                last_keepalive = Instant::now();
             }
             let rotated = self.rotate();
             if rotated || last_register.elapsed() > Duration::from_secs(300) {
@@ -275,13 +491,29 @@ impl Node {
         }
     }
 
-    async fn on_conn(self: Arc<Self>, stream: tokio::net::TcpStream) {
+    async fn on_conn(self: Arc<Self>, stream: tokio::net::TcpStream, peer: IpAddr) {
         let Ok((tx, mut rx)) = link::accept(stream, &self.keys.link_sk, &self.link_kem).await else { return };
         let mut mailbox: Option<[u8; 16]> = None;
-        while let Ok((ftype, body)) = rx.recv().await {
+        let lim = &self.cfg.limits;
+        let mut forward_bucket = Bucket::new(lim.client_frames_per_sec);
+        let mut packet_bucket = Bucket::new(lim.untrusted_packets_per_sec);
+        loop {
+            let Ok(Ok((ftype, body))) = timeout(lim.idle_timeout, rx.recv()).await else { break };
             match ftype {
-                W::F_PACKET => self.on_packet(body[..S::PACKET_LEN.min(body.len())].to_vec()),
+                W::F_PACKET => {
+                    let trusted = self.node_ips.read().is_ok_and(|ips| ips.contains(&peer));
+                    if !trusted && !packet_bucket.take() {
+                        self.stats.rate_limited.fetch_add(1, Ordering::Relaxed);
+                        continue;
+                    }
+                    self.on_packet(body[..S::PACKET_LEN.min(body.len())].to_vec());
+                }
                 W::F_FORWARD if self.cfg.role == "gateway" && mailbox.is_some() && body.len() >= 16 + S::PACKET_LEN => {
+                    if !forward_bucket.take() {
+                        self.stats.rate_limited.fetch_add(1, Ordering::Relaxed);
+                        continue;
+                    }
+                    let Some(slot) = self.reserve_inflight() else { continue };
                     // 클라이언트 패킷(v2에서 게이트웨이는 Sphinx 홉이 아니다)과 서비스의 SURB 응답: 자기 지연 후 첫 홉으로
                     let mut target = [0u8; 16];
                     target.copy_from_slice(&body[..16]);
@@ -291,6 +523,7 @@ impl Node {
                     let me = self.clone();
                     let delay = C::expovariate(1.0 / GATEWAY_MEAN_DELAY);
                     tokio::spawn(async move {
+                        let _slot = slot;
                         sleep(Duration::from_secs_f64(delay)).await;
                         me.forward(target, pkt).await;
                     });
@@ -299,12 +532,13 @@ impl Node {
                     let id = W::mailbox_id(&body[..32.min(body.len())]); // 비밀값 증명
                     let gen = {
                         let Ok(mut mbs) = self.mailboxes.lock() else { break };
-                        if !mbs.contains_key(&id) && mbs.len() >= MAX_MAILBOXES {
+                        if !mbs.map.contains_key(&id) && mbs.map.len() >= MAX_MAILBOXES {
                             continue;
                         }
-                        let mb = mbs.entry(id).or_insert(Mailbox { queue: VecDeque::new(), link: None, generation: 0 });
+                        let mb = mbs.map.entry(id).or_insert_with(Mailbox::new);
                         mb.generation += 1;
                         mb.link = Some(tx.clone());
+                        mb.idle_since = None;
                         mb.generation
                     };
                     mailbox = Some(id);
@@ -317,12 +551,52 @@ impl Node {
         }
         tx.mark_closed();
         if let (Some(id), Ok(mut mbs)) = (mailbox, self.mailboxes.lock()) {
-            if let Some(mb) = mbs.get_mut(&id) {
+            if let Some(mb) = mbs.map.get_mut(&id) {
                 if mb.link.as_ref().is_some_and(|l| Arc::ptr_eq(l, &tx)) {
                     mb.link = None;
+                    mb.idle_since = Some(Instant::now());
                 }
             }
         }
+    }
+
+    /// 지연 대기 칸 하나를 잡는다. 상한을 넘으면 None (패킷을 버린다).
+    fn reserve_inflight(&self) -> Option<Inflight> {
+        if self.inflight.fetch_add(1, Ordering::Relaxed) >= self.cfg.limits.max_inflight {
+            self.inflight.fetch_sub(1, Ordering::Relaxed);
+            self.stats.overload_dropped.fetch_add(1, Ordering::Relaxed);
+            return None;
+        }
+        Some(Inflight(self.inflight.clone()))
+    }
+
+    /// (우편함 수, 쌓인 바이트) — 지표용
+    pub fn mailbox_usage(&self) -> (usize, usize) {
+        self.mailboxes.lock().map(|m| (m.map.len(), m.bytes)).unwrap_or((0, 0))
+    }
+
+    /// 지금 열린 링크 수 — 지표용
+    pub fn open_conns(&self) -> usize {
+        self.conns.total.load(Ordering::Relaxed)
+    }
+
+    /// 지금 epoch의 재전송 캐시에 든 태그 수 — 지표용
+    pub fn replay_cache_len(&self) -> usize {
+        self.replays.lock().map(|r| r.get(&current_epoch()).map_or(0, |c| c.tags.len())).unwrap_or(0)
+    }
+
+    /// (테스트) 우편함 GC를 지금 돌린다
+    #[cfg(feature = "test-hooks")]
+    pub fn test_gc_mailboxes(&self) {
+        if let Ok(mut m) = self.mailboxes.lock() {
+            m.gc(self.cfg.limits.mailbox_ttl);
+        }
+    }
+
+    /// (테스트) 우편함이 있는가
+    #[cfg(feature = "test-hooks")]
+    pub fn test_has_mailbox(&self, id: &[u8; 16]) -> bool {
+        self.mailboxes.lock().is_ok_and(|m| m.map.contains_key(id))
     }
 
     /// (테스트) 지금 보관 중인 epoch 키
@@ -341,7 +615,8 @@ impl Node {
     #[cfg(feature = "test-hooks")]
     pub fn test_put_mailbox(&self, id: [u8; 16], body: Vec<u8>) {
         if let Ok(mut mbs) = self.mailboxes.lock() {
-            let mb = mbs.entry(id).or_insert(Mailbox { queue: VecDeque::new(), link: None, generation: 0 });
+            mbs.bytes += body.len();
+            let mb = mbs.map.entry(id).or_insert_with(Mailbox::new);
             mb.queue.push_back((Instant::now(), body));
         }
         self.mailbox_notify.notify_waiters();
@@ -350,7 +625,7 @@ impl Node {
     /// (테스트) 우편함에 연결된 링크가 있는가
     #[cfg(feature = "test-hooks")]
     pub fn test_mailbox_linked(&self, id: &[u8; 16]) -> bool {
-        self.mailboxes.lock().map(|m| m.get(id).is_some_and(|mb| mb.link.is_some())).unwrap_or(false)
+        self.mailboxes.lock().map(|m| m.map.get(id).is_some_and(|mb| mb.link.is_some())).unwrap_or(false)
     }
 
     pub fn on_packet(self: &Arc<Self>, packet: Vec<u8>) {
@@ -398,9 +673,11 @@ impl Node {
         match r.flag {
             S::RELAY => {
                 if let Some(next) = p.packet {
+                    let Some(slot) = self.reserve_inflight() else { return };
                     let me = self.clone();
                     let delay = Duration::from_millis(u64::from(r.delay_ms.min(MAX_DELAY_MS)));
                     tokio::spawn(async move {
+                        let _slot = slot;
                         sleep(delay).await;
                         me.forward(r.target, next).await;
                     });
@@ -419,20 +696,28 @@ impl Node {
                 }
             }
             S::DELIVER_MAILBOX if self.cfg.role == "gateway" => {
-                let Ok(mut mbs) = self.mailboxes.lock() else { return };
-                if !mbs.contains_key(&r.target) && mbs.len() >= MAX_MAILBOXES {
-                    self.stats.dropped.fetch_add(1, Ordering::Relaxed);
-                    return;
-                }
-                self.stats.delivered.fetch_add(1, Ordering::Relaxed);
-                let mb = mbs.entry(r.target).or_insert(Mailbox { queue: VecDeque::new(), link: None, generation: 0 });
                 let mut body = r.extra[..S::SURB_ID_LEN].to_vec();
                 body.extend_from_slice(&p.payload);
+                let Ok(mut mbs) = self.mailboxes.lock() else { return };
+                if mbs.bytes + body.len() > self.cfg.limits.mailbox_bytes {
+                    self.stats.overload_dropped.fetch_add(1, Ordering::Relaxed);
+                    return;
+                }
+                let Mailboxes { map, bytes } = &mut *mbs;
+                let Some(mb) = map.get_mut(&r.target) else {
+                    // 등록되지 않은 우편함: 만들지 않는다 (아무나 우편함을 만들어 메모리를 채울 수 없게)
+                    self.stats.no_mailbox.fetch_add(1, Ordering::Relaxed);
+                    return;
+                };
+                self.stats.delivered.fetch_add(1, Ordering::Relaxed);
                 #[cfg(feature = "test-hooks")]
                 crate::hooks::spy(&self.hooks.on_mailbox, &body);
+                *bytes += body.len();
                 mb.queue.push_back((Instant::now(), body));
                 while mb.queue.len() > MAILBOX_LIMIT {
-                    mb.queue.pop_front();
+                    if let Some((_, b)) = mb.queue.pop_front() {
+                        *bytes -= b.len();
+                    }
                 }
                 drop(mbs);
                 self.mailbox_notify.notify_waiters();
@@ -481,7 +766,7 @@ impl Node {
     }
 
     /// 이상 카운터(복호 실패·재전송·드롭·전송 실패)가 늘었으면 기록한다. 패킷 손실을 진단할 수 있게.
-    fn log_anomalies(&self, last: &mut [u64; 5]) {
+    fn log_anomalies(&self, last: &mut [u64; 8]) {
         let s = &self.stats;
         let now = [
             s.undecryptable.load(Ordering::Relaxed),
@@ -489,19 +774,34 @@ impl Node {
             s.dropped.load(Ordering::Relaxed),
             s.send_failed.load(Ordering::Relaxed),
             s.replay_cache_full.load(Ordering::Relaxed),
+            s.conns_refused.load(Ordering::Relaxed),
+            s.rate_limited.load(Ordering::Relaxed),
+            s.overload_dropped.load(Ordering::Relaxed),
         ];
         if now != *last {
             tracing::warn!(
-                "{}: undecryptable={} replays={} dropped={} send_failed={} replay_cache_full={} (input={})",
+                "{}: undecryptable={} replays={} dropped={} send_failed={} replay_cache_full={} conns_refused={} \
+                 rate_limited={} overload_dropped={} (input={})",
                 self.cfg.name,
                 now[0],
                 now[1],
                 now[2],
                 now[3],
                 now[4],
+                now[5],
+                now[6],
+                now[7],
                 s.input.load(Ordering::Relaxed)
             );
             *last = now;
+        }
+        let fill = self.replay_cache_len();
+        if fill > REPLAY_LIMIT / 2 {
+            tracing::warn!(
+                "{}: replay cache for this epoch is {}% full; when full, new packets are refused until the next epoch",
+                self.cfg.name,
+                fill * 100 / REPLAY_LIMIT
+            );
         }
     }
 
@@ -537,18 +837,11 @@ impl Node {
             sleep(Duration::from_secs_f64(C::expovariate(rate))).await;
             let body = {
                 let Ok(mut mbs) = self.mailboxes.lock() else { return };
-                let Some(mb) = mbs.get_mut(&id) else { return };
+                let Some(mb) = mbs.map.get(&id) else { return };
                 if mb.generation != gen || link.is_closed() {
                     return;
                 }
-                let mut out = None;
-                while let Some((t, b)) = mb.queue.pop_front() {
-                    if t.elapsed() < MAILBOX_TTL {
-                        out = Some(b);
-                        break;
-                    }
-                }
-                out
+                mbs.pop(&id, self.cfg.limits.mailbox_ttl).flatten()
             };
             let res = match body {
                 Some(b) => link.send(W::F_DELIVER, &b).await,

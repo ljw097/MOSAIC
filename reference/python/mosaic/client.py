@@ -79,50 +79,77 @@ class StreamError(Exception):
     pass
 
 
-def _pick_groups(nodes: list[Descriptor], rng) -> list[list[Descriptor]]:
-    groups: dict[str, list[Descriptor]] = {}
-    for d in nodes:
-        groups.setdefault(d.independence_group(), []).append(d)
-    out = list(groups.values())
-    rng.shuffle(out)
-    return out
+@dataclass
+class PathPlan:
+    mixes: list[list[Descriptor]]       # 조각 i의 L1, L2, L3
+    finals: list[Descriptor]            # (엔드포인트일 때) 조각 i의 출구
 
 
-def independent_capacity(consensus: Consensus, finals: list[Descriptor] | None = None) -> int:
-    """한 메시지에 서로 독립인 경로를 몇 개까지 만들 수 있나: 각 믹스 계층(과 출구 목록)의 독립 그룹 수의 최솟값."""
-    caps = [len({d.independence_group() for d in consensus.layer(l)}) for l in range(3)]
+def _layers(consensus: Consensus, finals: list[Descriptor] | None):
+    layers = [consensus.layer(l) for l in range(3)]
     if finals is not None:
-        caps.append(len({d.independence_group() for d in finals}))
-    return max(1, min(caps))
+        layers.append(list(finals))
+    return layers
 
 
-def disjoint_paths(consensus: Consensus, n: int, rng=rng) -> list[list[Descriptor]]:
-    """n개의 믹스 경로(L1, L2, L3)를 고른다.
-    - 계층마다 서로 다른 독립 그룹(운영자 패밀리 / 공인 /16 / 노드)에서 하나씩 뽑는다. 한 운영자가 노드를 여럿
-      돌려도 메시지당 조각을 계층마다 하나 이상 보지 못한다.
-    - 한 경로 안에서도 같은 그룹이 두 번 나오지 않게 한다 (Tor의 패밀리 규칙).
-    호출자는 n을 independent_capacity 이하로 줄여서 부른다. 그래도 부족하면(단일 경로 커버 등) 돌려 쓴다."""
-    paths: list[list[Descriptor]] = [[] for _ in range(n)]
-    used_in_path: list[set[str]] = [set() for _ in range(n)]
-    for layer in range(3):
-        groups = _pick_groups(list(consensus.layer(layer)), rng)
-        free = list(range(len(groups)))
-        for i in range(n):
-            gi = next((g for g in free if groups[g][0].independence_group() not in used_in_path[i]), None)
-            if gi is None:
-                gi = free[0] if free else i % len(groups)
-            if gi in free:
-                free.remove(gi)
-            d = rng.choice(groups[gi])
-            paths[i].append(d)
-            used_in_path[i].add(d.independence_group())
-    return paths
+def _assign(consensus: Consensus, layers, n: int, exclude: set[str], rand: bool):
+    """층마다 n칸, 모든 칸(층·경로를 통틀어)에 서로 다른 독립 그룹을 배정한다 (이분 매칭). 그룹 하나는 메시지당 많아야
+    조각 하나만 본다. 배정이 없으면 None: 그룹을 다시 쓰는 대체 경로는 없다 (5차 검토). Rust `assign`과 같다."""
+    if n == 0:
+        return [[] for _ in layers]
+    members: list[dict[str, list[Descriptor]]] = []
+    for layer in layers:
+        m: dict[str, list[Descriptor]] = {}
+        for d in layer:
+            g = consensus.group(d.node_id)
+            if g not in exclude:
+                m.setdefault(g, []).append(d)
+        members.append(m)
+    slots = len(layers) * n
+    adj = []
+    for s_ in range(slots):
+        v = sorted(members[s_ // n])
+        if rand:
+            rng.shuffle(v)
+        if not v:
+            return None
+        adj.append(v)
+    owner: dict[str, int] = {}
+
+    def augment(s_, seen):
+        for g in adj[s_]:
+            if g in seen:
+                continue
+            seen.add(g)
+            if g not in owner or augment(owner[g], seen):
+                owner[g] = s_
+                return True
+        return False
+
+    for s_ in range(slots):
+        if not augment(s_, set()):
+            return None
+    slot_group = {s_: g for g, s_ in owner.items()}
+    return [[rng.choice(members[li][slot_group[li * n + j]]) for j in range(n)] for li in range(len(layers))]
 
 
-def independent_finals(nodes: list[Descriptor], n: int, rng=rng) -> list[Descriptor]:
-    """조각마다 서로 다른 독립 그룹의 노드(다중 입구의 출구 등)."""
-    groups = _pick_groups(list(nodes), rng)
-    return [rng.choice(groups[i % len(groups)]) for i in range(n)]
+def independent_capacity(consensus: Consensus, finals: list[Descriptor] | None = None,
+                         exclude: set[str] | None = None) -> int:
+    """그룹을 다시 쓰지 않고 만들 수 있는 경로 수의 최댓값 (0일 수 있다)."""
+    layers, exclude = _layers(consensus, finals), exclude or set()
+    n = 0
+    while n < P.MAX_N and _assign(consensus, layers, n + 1, exclude, False) is not None:
+        n += 1
+    return n
+
+
+def plan_paths(consensus: Consensus, n: int, finals: list[Descriptor] | None = None,
+               exclude: set[str] | None = None) -> PathPlan | None:
+    """독립 경로 n개. 모든 홉(그리고 finals가 있으면 마지막 노드)의 그룹이 서로 다르고 exclude에 없다. 불가능하면 None."""
+    a = _assign(consensus, _layers(consensus, finals), n, exclude or set(), True)
+    if a is None:
+        return None
+    return PathPlan([[a[l][j] for l in range(3)] for j in range(n)], a[3] if finals is not None else [])
 
 
 @dataclass
@@ -186,7 +213,9 @@ class MStream:
 
     @property
     def max_data(self) -> int:
-        return P.max_message(self.c.profile.split_k[0], self.cap) - K.HDR.size - self.overhead
+        """셀 하나의 데이터 상한. 지금 만들 수 있는 독립 경로 수보다 많은 조각이 필요하지 않게 한다."""
+        k = max(1, min(self.c.profile.split_k[0], self.c._capacity(self.dest)))
+        return P.max_message(k, self.cap) - K.HDR.size - self.overhead
 
     def _supply_surbs(self, nsets: int):
         prof = self.c.profile
@@ -195,6 +224,8 @@ class MStream:
             k = min(nsets, per)
             epoch = self.c.surb_epoch()
             sets = [self.c._make_surb_set(self, epoch) for _ in range(k)]
+            if any(not x for x in sets):
+                return          # 독립 응답 경로가 없다: 다음 refill에서 다시
             self._send(K.C_SURBS, K.pack_surb_sets(sets, epoch))
             self.sets.extend([epoch] * k)
             nsets -= k
@@ -281,7 +312,7 @@ class MosaicClient:
         self.stats = {"sent_real": 0, "sent_cover": 0, "sent_loop": 0, "loops_back": 0,
                       "recv_real": 0, "recv_dummy": 0, "loop_rtt_ms": 0.0,
                       "messages_split": 0, "fragments_sent": 0, "messages_reassembled": 0, "streams_opened": 0,
-                      "paths_clamped": 0}
+                      "paths_clamped": 0, "messages_refused": 0}
 
     # 호환용
     @property
@@ -409,10 +440,33 @@ class MosaicClient:
         pkt, _ = S.create_packet(hops, routes + [final_routing], body)
         return path[0].node_id + pkt
 
+    def _exclusions(self, dest) -> set[str]:
+        """경로에 넣지 않을 그룹: 내 게이트웨이들과 목적지(출구·소개 게이트웨이)의 그룹."""
+        c = self.consensus
+        x = {c.group(l.gateway.node_id) for l in self.lanes}
+        if isinstance(dest, ServiceDest):
+            x |= {c.group(g.node_id) for g, _ in dest.intros}
+        elif isinstance(dest, Descriptor):
+            x.add(c.group(dest.node_id))
+        return x
+
+    def _finals(self, dest):
+        return self.consensus.by_role("exit") if isinstance(dest, EndpointDest) else None
+
+    def _capacity(self, dest) -> int:
+        return independent_capacity(self.consensus, self._finals(dest), self._exclusions(dest))
+
+    def _cover_mixes(self, last: Descriptor) -> list[Descriptor] | None:
+        c = self.consensus
+        x = {c.group(l.gateway.node_id) for l in self.lanes} | {c.group(last.node_id)}
+        plan = plan_paths(c, 1, None, x) or plan_paths(c, 1)
+        return plan.mixes[0] if plan else None
+
     def _send_message(self, dest, msg: bytes):
         """메시지 하나를 k-of-n으로 쪼개 마름모 경로로 보낸다.
         dest가 출구(Descriptor)면 모든 조각이 그 출구에서 모인다. ServiceDest면 서비스의 intro
-        게이트웨이들로 나뉘어 들어가고 서비스 자신이 모은다 (출구 없음)."""
+        게이트웨이들로 나뉘어 들어가고 서비스 자신이 모은다 (출구 없음).
+        조각 하나를 실을 독립 경로마저 모자라면 보내지 않는다: 같은 그룹을 두 번 쓰는 경로로 낮춰 보내지 않는다."""
         p = self.profile
         k = rng.randint(*p.split_k)
         cap = dest.cap if isinstance(dest, EndpointDest) else P.FRAG_CAP
@@ -421,21 +475,27 @@ class MosaicClient:
         # 내용을 못 보고, 손실 내성(n-k)과 조각 수의 무작위성은 그대로다. PQ 패킷(14KB)에서 상향 패킷을 크게 줄인다.
         k = 1 if need == 1 else max(k, need)
         n = min(P.MAX_N, k + rng.randint(*p.split_extra))
-        # 경로 독립성: 독립 그룹이 n보다 적으면 노드를 재사용하지 않고 n을 줄인다 (2차 외부 감사).
-        # 가능하면 여유 조각 하나(n-k ≥ 1)는 남긴다.
-        avail = independent_capacity(self.consensus,
-                                     self.consensus.by_role("exit") if isinstance(dest, EndpointDest) else None)
+        finals_pool, exclude = self._finals(dest), self._exclusions(dest)
+        avail = independent_capacity(self.consensus, finals_pool, exclude)
+        if need > avail:
+            self.stats["messages_refused"] += 1
+            log.warning("message refused: needs %d independent paths, only %d available", need, avail)
+            return
         if n > avail:
             self.stats["paths_clamped"] += 1
-            n = max(avail, need)
-            k = max(need, min(k, n - 1)) if n > 1 else 1
+            n = avail
+            k = max(need, min(k, n - 1))
         frags = P.split(msg, k, n, cap=cap)
-        paths = disjoint_paths(self.consensus, n)
+        plan = plan_paths(self.consensus, n, finals_pool, exclude)
+        if plan is None:
+            self.stats["messages_refused"] += 1
+            return
+        paths = plan.mixes
         lanes = self._lanes_for(n)
         finals: list[bytes] = []
         if isinstance(dest, EndpointDest):
             # 오른쪽 꼭짓점을 출구가 아니라 서버로: 조각마다 서로 다른 출구와 서로 다른 입구 포트
-            ex_for = independent_finals(self.consensus.by_role("exit"), n)
+            ex_for = plan.finals
         for i, (frag, mixes, lane) in enumerate(zip(frags, paths, lanes)):
             if isinstance(dest, EndpointDest):
                 from .endpoint import entry_header
@@ -468,10 +528,14 @@ class MosaicClient:
 
     def _make_surb_set(self, stream: MStream, epoch: int | None = None) -> list[S.SURB]:
         """응답 하나용 SURB n개. 경로가 서로 겹치지 않고 게이트웨이도 나눠 쓴다 (응답 마름모)."""
-        n = min(self.profile.reply_n, independent_capacity(self.consensus))
+        exclude = self._exclusions(stream.dest)
+        n = min(self.profile.reply_n, independent_capacity(self.consensus, None, exclude))
+        plan = plan_paths(self.consensus, n, None, exclude)
+        if plan is None:
+            return []
         epoch = self.surb_epoch() if epoch is None else epoch
         out = []
-        for mixes, lane in zip(disjoint_paths(self.consensus, n), self._lanes_for(n)):
+        for mixes, lane in zip(plan.mixes, self._lanes_for(n)):
             path = [self._fresh(d) for d in mixes + [lane.gateway]]
             hops = [S.Hop(d.node_id, d.sphinx_key(epoch)) for d in path]
             surb_id = os.urandom(S.SURB_ID_LEN)
@@ -512,18 +576,24 @@ class MosaicClient:
 
     async def _send_drop(self, lane: Lane):
         x = rng.choice(self.consensus.by_role("exit"))
+        mixes = self._cover_mixes(x)
+        if mixes is None:
+            return
         body = K.Cell(K.C_DROP, os.urandom(16), 0, b"").pack()
         self.stats["sent_cover"] += 1
         await self._transmit(lane, self._forward_packet(
-            lane.gateway, disjoint_paths(self.consensus, 1)[0], x, S.Routing(S.DELIVER_EXIT, 0, b"", b""), body),
+            lane.gateway, mixes, x, S.Routing(S.DELIVER_EXIT, 0, b"", b""), body),
             W.F_FORWARD)
 
     async def _send_loop(self, lane: Lane):
+        mixes = self._cover_mixes(lane.gateway)
+        if mixes is None:
+            return
         lid = os.urandom(S.SURB_ID_LEN)
         self.loops[lid] = time.time()
         self.stats["sent_loop"] += 1
         await self._transmit(lane, self._forward_packet(
-            lane.gateway, disjoint_paths(self.consensus, 1)[0], lane.gateway,
+            lane.gateway, mixes, lane.gateway,
             S.Routing(S.DELIVER_MAILBOX, 0, lane.mailbox, lid), b""), W.F_FORWARD)
 
     # ------------------------------------------------------------ 수신

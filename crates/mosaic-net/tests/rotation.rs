@@ -158,6 +158,7 @@ async fn replay_blocked_within_epoch_and_epoch_keys_signed() {
             allow_private: false,
             upstream_proxy: None,
             name: "mix".into(),
+            limits: Default::default(),
         },
         NodeKeys::generate(),
     )

@@ -13,6 +13,7 @@ ISP 같은 링크 관찰자에게는 실제 수신과 무수신이 똑같아 보
 from __future__ import annotations
 
 import asyncio
+import ipaddress
 import logging
 from .rand import rng
 import time
@@ -29,6 +30,10 @@ GATEWAY_MEAN_DELAY = 0.02       # 게이트웨이가 클라이언트 패킷을 �
 MAILBOX_LIMIT = 4096
 MAILBOX_TTL = 600
 MAX_MAILBOXES = 100_000
+MAILBOX_BUDGET = 256 << 20      # 모든 우편함에 쌓인 바이트 합의 상한
+MAX_CONNS = 4096                # 동시에 받는 링크 수
+MAX_CONNS_PER_IP = 32
+IDLE_TIMEOUT = 120              # 이 시간(초) 동안 프레임이 없는 링크는 닫는다
 
 
 class ReplayCache:
@@ -110,24 +115,38 @@ class LinkPool:
 
 
 class Mailbox:
+    """REGISTER(비밀값 증명)로만 생긴다. 전달은 있는 우편함에만 쌓이고, 링크 없이 MAILBOX_TTL이 지나면 지운다."""
+
     def __init__(self):
         self.queue: deque[tuple[float, bytes]] = deque()
         self.link: W.Link | None = None
+        self.idle_since: float | None = time.time()
         self.event = asyncio.Event()
 
-    def put(self, body: bytes):
+    def put(self, body: bytes) -> int:
+        """넣고, 상한 때문에 버린 바이트 수를 돌려준다."""
         self.queue.append((time.time(), body))
+        freed = 0
         while len(self.queue) > MAILBOX_LIMIT:
-            self.queue.popleft()
+            freed += len(self.queue.popleft()[1])
         self.event.set()
+        return freed
 
-    def pop(self) -> bytes | None:
-        now = time.time()
+    def pop(self) -> tuple[bytes | None, int]:
+        """(보낼 본문, 큐에서 빠진 바이트 수)"""
+        now, freed = time.time(), 0
         while self.queue:
             t, b = self.queue.popleft()
+            freed += len(b)
             if now - t < MAILBOX_TTL:
-                return b
-        return None
+                return b, freed
+        return None, freed
+
+    def expire(self) -> int:
+        now, freed = time.time(), 0
+        while self.queue and now - self.queue[0][0] >= MAILBOX_TTL:
+            freed += len(self.queue.popleft()[1])
+        return freed
 
 
 class Node:
@@ -137,6 +156,10 @@ class Node:
                  public_host: str | None = None, name: str | None = None, family: str = ""):
         self.keys, self.role, self.host, self.port = keys, role, host, port
         self.public_host = public_host or host
+        try:
+            ipaddress.ip_address(self.public_host)
+        except ValueError:
+            raise ValueError(f"public host {self.public_host!r} must be an IP address") from None
         self.authorities, self.threshold = authorities, threshold
         self.loop_rate, self.downstream_rate = loop_rate, downstream_rate
         self.name = name or f"{role}-{keys.node_id.hex()[:6]}"
@@ -151,13 +174,16 @@ class Node:
         self._last_stale_refresh = 0.0
         self._stale_lock = asyncio.Lock()
         self.mailboxes: dict[bytes, Mailbox] = {}
+        self.mailbox_bytes = 0
+        self._conns: dict[str, int] = {}
         self.exit_service = exit_service
         if exit_service is not None:
             exit_service.node = self
         self.tasks: list[asyncio.Task] = []
         self.server = None
         self.stats = {"in": 0, "relayed": 0, "delivered": 0, "dropped": 0, "replays": 0, "loops_sent": 0,
-                      "undecryptable": 0, "loops_absorbed": 0, "replay_cache_full": 0, "send_failed": 0}
+                      "undecryptable": 0, "loops_absorbed": 0, "replay_cache_full": 0, "send_failed": 0,
+                      "conns_refused": 0, "overload_dropped": 0, "no_mailbox": 0}
 
     # ------------------------------------------------------------ 수명주기
     def rotate(self) -> bool:
@@ -225,10 +251,33 @@ class Node:
             log.warning("%s: %s (in=%d)", self.name, " ".join(f"{k}={v}" for k, v in zip(keys, now)), self.stats["in"])
             self._last_anomalies = now
 
+    def gc_mailboxes(self):
+        """만료된 메시지와, 링크 없이 MAILBOX_TTL이 지난 우편함을 지운다."""
+        now = time.time()
+        for mid in list(self.mailboxes):
+            mb = self.mailboxes[mid]
+            self.mailbox_bytes -= mb.expire()
+            if mb.link is None and mb.idle_since is not None and now - mb.idle_since >= MAILBOX_TTL:
+                self.mailbox_bytes -= sum(len(b) for _, b in mb.queue)
+                del self.mailboxes[mid]
+
+    async def _keepalive(self):
+        """보내는 쪽 링크가 조용해도 상대의 유휴 시간 제한에 닫히지 않게."""
+        for link in list(self.pool.links.values()):
+            if not link.closed:
+                try:
+                    await link.send(W.F_DUMMY, b"")
+                except Exception:      # noqa: BLE001
+                    link.close()
+
     async def _maintenance(self):
-        last_refresh = last_register = last_log = 0.0
+        last_refresh = last_register = last_log = last_keepalive = 0.0
         while True:
             now = time.time()
+            self.gc_mailboxes()
+            if now - last_keepalive > IDLE_TIMEOUT / 4:
+                await self._keepalive()
+                last_keepalive = now
             if now - last_log > 20:
                 self._log_anomalies()
                 last_log = now
@@ -245,6 +294,20 @@ class Node:
 
     # ------------------------------------------------------------ 수신
     async def _on_conn(self, r: asyncio.StreamReader, w: asyncio.StreamWriter):
+        peer = (w.get_extra_info("peername") or ("?",))[0]
+        if sum(self._conns.values()) >= MAX_CONNS or self._conns.get(peer, 0) >= MAX_CONNS_PER_IP:
+            self.stats["conns_refused"] += 1
+            w.close()
+            return
+        self._conns[peer] = self._conns.get(peer, 0) + 1
+        try:
+            await self._serve_conn(r, w)
+        finally:
+            self._conns[peer] -= 1
+            if not self._conns[peer]:
+                del self._conns[peer]
+
+    async def _serve_conn(self, r: asyncio.StreamReader, w: asyncio.StreamWriter):
         try:
             link = await W.accept(r, w, self.keys.link_sk, self.keys.mlkem_seed)
         except Exception as e:      # noqa: BLE001
@@ -254,7 +317,7 @@ class Node:
         mailbox_id = None
         try:
             while True:
-                ftype, body = await link.recv()
+                ftype, body = await asyncio.wait_for(link.recv(), IDLE_TIMEOUT)
                 if ftype == W.F_PACKET:
                     self.on_packet(body[: S.PACKET_LEN])
                 elif ftype == W.F_FORWARD and self.role == "gateway" and mailbox_id is not None:
@@ -268,16 +331,20 @@ class Node:
                         asyncio.get_running_loop().call_later(delay, self._forward, target, pkt)
                 elif ftype == W.F_REGISTER and self.role == "gateway":
                     # 비밀값 증명: 공개된 우편함 id(예: 서비스 intro)만으로는 남의 우편함을 가로챌 수 없다
-                    mailbox_id = W.mailbox_id(body[:32])
+                    mid = W.mailbox_id(body[:32])
+                    if mid not in self.mailboxes and len(self.mailboxes) >= MAX_MAILBOXES:
+                        continue
+                    mailbox_id = mid
                     mb = self.mailboxes.setdefault(mailbox_id, Mailbox())
-                    mb.link = link
+                    mb.link, mb.idle_since = link, None
                     self.tasks.append(asyncio.create_task(self._downstream(mailbox_id, mb, link)))
                 # F_DUMMY: 무시
-        except (asyncio.IncompleteReadError, ConnectionError, W.LinkError):
+        except (asyncio.IncompleteReadError, ConnectionError, W.LinkError, asyncio.TimeoutError):
             pass
         finally:
             if mailbox_id and self.mailboxes.get(mailbox_id) and self.mailboxes[mailbox_id].link is link:
                 self.mailboxes[mailbox_id].link = None
+                self.mailboxes[mailbox_id].idle_since = time.time()
             link.close()
 
     def on_packet(self, packet: bytes):
@@ -313,12 +380,16 @@ class Node:
             self.stats["delivered"] += 1
             self.exit_service.on_endpoint_payload(p.payload)
         elif r.flag == S.DELIVER_MAILBOX and self.role == "gateway":
-            if r.target not in self.mailboxes and len(self.mailboxes) >= MAX_MAILBOXES:
-                self.stats["dropped"] += 1
+            mb = self.mailboxes.get(r.target)
+            if mb is None:          # 등록되지 않은 우편함은 만들지 않는다 (메모리 고갈 공격)
+                self.stats["no_mailbox"] += 1
+                return
+            body = W.pack_deliver(r.extra[: S.SURB_ID_LEN], p.payload)
+            if self.mailbox_bytes + len(body) > MAILBOX_BUDGET:
+                self.stats["overload_dropped"] += 1
                 return
             self.stats["delivered"] += 1
-            mb = self.mailboxes.setdefault(r.target, Mailbox())
-            mb.put(W.pack_deliver(r.extra[: S.SURB_ID_LEN], p.payload))
+            self.mailbox_bytes += len(body) - mb.put(body)
         elif r.flag == S.FINAL_DROP:
             self.stats["loops_absorbed"] += 1       # 노드 루프 커버가 제자리로 돌아옴
         else:      # 잘못된 역할
@@ -342,7 +413,8 @@ class Node:
         try:
             while not link.closed and mb.link is link:
                 await asyncio.sleep(rng.expovariate(self.downstream_rate))
-                body = mb.pop()
+                body, freed = mb.pop()
+                self.mailbox_bytes -= freed
                 if body is not None:
                     await link.send(W.F_DELIVER, body)
                 else:

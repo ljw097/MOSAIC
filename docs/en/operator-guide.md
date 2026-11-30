@@ -64,7 +64,10 @@ Collect the specs of all authorities and publish them together (website, signed 
 client of your network needs the full list and the same `threshold` (2 for 3 authorities is typical).
 
 Optional settings in `authority.toml`: `max-per-subnet` (nodes per public /24, default 2), `allowlist` (a file of
-node identity keys; other nodes are refused), `metrics`.
+node identity keys; other nodes are refused), `metrics`. The authority refuses descriptors whose host is not a public
+IP address, and before admitting a node it opens a link to the node's address to check that the node really answers
+there with its keys, so the authority must be able to reach every node's port. `allow-private-hosts` (private and
+loopback addresses) is for test networks only.
 
 Start it (see §6 for systemd): `mosaic authority --config /var/lib/mosaic/authority.toml`.
 
@@ -85,6 +88,15 @@ sudo -u mosaic mosaic node --config /var/lib/mosaic/node.toml
 
 The node registers with the authorities and appears in the node list at the start of the next **consensus period**
 (5 minutes by default). Check `mosaic_node_consensus_nodes` on its metrics endpoint (§9).
+
+Descriptors carry an **IP address**, never a host name. If `public-host` is a name, the node resolves it once at
+start and publishes the address (restart the node if the address changes). The port in the descriptor must be
+reachable from the authorities, other nodes and clients.
+
+Resource limits (defaults suit most hosts; see [configuration](configuration.md#mosaic-node)): `max-conns` (4096)
+and `max-conns-per-ip` (32) accepted links, `idle-timeout` (120 s), and on gateways `client-rate` (200 frames/s per
+client link) and `mailbox-budget-mb` (256). Raise `max-conns-per-ip` on a gateway that serves many users behind one
+NAT.
 
 ## 6. Run under systemd
 
@@ -146,6 +158,11 @@ curl -s 127.0.0.1:9101/healthz          # "ok"
 | `mosaic_node_replays_total` | Replays refused | Spikes (an active replay attack) |
 | `mosaic_node_replay_cache_full_total` | Packets refused because the cache is full | Any increase |
 | `mosaic_node_packets_dropped_total` | Dropped by policy | Increases |
+| `mosaic_node_replay_cache_entries` | Tags in this epoch's replay cache (refuses new packets at 4 M) | Above 2 M (a node also logs a warning) |
+| `mosaic_node_conns_refused_total`, `mosaic_node_open_links` | Links refused by the connection caps / open now | Refusals grow (connection flood, or a NAT that needs a higher per-IP cap) |
+| `mosaic_node_rate_limited_total` | Frames dropped by per-link rate limits | Grows steadily |
+| `mosaic_node_overload_dropped_total` | Dropped because the delay queue or mailbox budget was full | Any increase |
+| `mosaic_node_mailboxes`, `mosaic_node_mailbox_bytes`, `mosaic_node_no_mailbox_total` | Gateway mailboxes, queued bytes, deliveries for unregistered mailboxes | Bytes near the budget |
 | `mosaic_node_consensus_nodes` | Nodes in the node list in use | Drops sharply |
 | `mosaic_node_consensus_valid_after_seconds` | Start of the period in use | More than two periods behind now |
 | `mosaic_authority_registered_nodes`, `_published_services` | Authority state | Drops sharply |
@@ -213,7 +230,8 @@ mosaic check --target 127.0.0.1:8443 --site shop.example --well-known /var/lib/m
 - [ ] Clocks synchronized (NTP) everywhere.
 - [ ] Keys 0600, owned by `mosaic`; `serve.key` and `authority.key` backed up encrypted.
 - [ ] Metrics endpoints bound to loopback or an internal network.
-- [ ] `allow-private` off everywhere except test networks.
+- [ ] `allow-private` (exits) and `allow-private-hosts` (authorities) off everywhere except test networks.
+- [ ] Every node's `public-host` is its public IP address (or a name that resolves to it), reachable from the authorities.
 - [ ] No other services on node and service hosts that make outbound connections (especially for `.mosaic`).
 - [ ] Services and endpoints pass `mosaic check` (MHS-1).
 - [ ] Release binaries verified against `SHA256SUMS`; kept up to date.

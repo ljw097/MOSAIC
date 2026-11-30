@@ -125,19 +125,23 @@ class Descriptor:
             b["sphinx_epochs"] = {str(e): pk.hex() for e, pk in sorted(self.sphinx_epochs.items())}
         return b
 
-    def independence_group(self) -> str:
-        """한 메시지의 조각들이 '서로 독립'으로 칠 수 있는 단위. 같은 패밀리(운영자 신고)거나, 같은 공인 IPv4 /16 ·
-        IPv6 /32 대역이면 한 그룹이다 (Tor의 패밀리·/16 규칙). 사설·루프백 주소(테스트망)는 노드마다 따로 본다."""
-        if self.family:
-            return "fam:" + self.family
+    def host_ip(self):
+        """기술자 주소. IP 리터럴만 유효하다: 호스트 이름은 /24 제한과 /16 독립 그룹을 우회하는 데 쓰일 수 있다."""
         try:
-            ip = ipaddress.ip_address(self.host)
-            if ip.is_global:
-                net = ipaddress.ip_network(f"{ip}/{16 if ip.version == 4 else 32}", strict=False)
-                return "net:" + str(net)
+            return ipaddress.ip_address(self.host)
         except ValueError:
-            pass
-        return "node:" + self.node_id.hex()
+            return None
+
+    def group_keys(self) -> list[str]:
+        """독립 그룹 열쇠: 서명된 운영자 패밀리(있으면)와 공인 IPv4 /16 · IPv6 /32. 열쇠 하나라도 같으면 한 그룹이다
+        (Consensus.group이 연결 성분으로 묶는다). 패밀리는 그룹을 합칠 뿐 나눌 수 없다."""
+        keys = []
+        if self.family:
+            keys.append("fam:" + self.family)
+        ip = self.host_ip()
+        if ip is not None and ip.is_global:
+            keys.append("net:" + str(ipaddress.ip_network(f"{ip}/{16 if ip.version == 4 else 32}", strict=False)))
+        return keys
 
     def sphinx_key(self, epoch: int | None = None) -> bytes:
         """패킷을 만들 시점의 epoch 키. 로테이션을 하지 않는 노드면 고정 키."""
@@ -172,6 +176,8 @@ class Descriptor:
     def verify(self) -> bool:
         if self.role not in ROLES:
             return False
+        if self.host_ip() is None:
+            return False            # 호스트 이름은 받지 않는다 (§9)
         if self.node_id != C.h(b"node-id", self.identity_pk, n=16):
             return False
         from .sphinx import BUNDLE_LEN
@@ -269,7 +275,7 @@ class ServiceDescriptor:
 
 # ---------------------------------------------------------------- 권한 서버
 def _subnet(host: str) -> str | None:
-    """권한 서버 등록 제한용 대역: 공인 IPv4 /24, IPv6 /48. 사설·루프백(테스트망)은 제한하지 않는다."""
+    """권한 서버 등록 제한용 대역: 공인 IPv4 /24, IPv6 /48. 사설·루프백(테스트망)은 None."""
     try:
         ip = ipaddress.ip_address(host)
     except ValueError:
@@ -285,7 +291,8 @@ class Authority:
     대역폭 측정이 더 필요하다."""
 
     def __init__(self, sk: bytes, host: str, port: int, max_per_subnet: int = 2,
-                 allowlist: set[bytes] | None = None):
+                 allowlist: set[bytes] | None = None, allow_private_hosts: bool = False,
+                 verify_reachability: bool = True):
         self.sk, self.pk = sk, C.ed25519.Ed25519PrivateKey.from_private_bytes(sk).public_key().public_bytes_raw()
         self.host, self.port = host, port
         self.descs: dict[bytes, Descriptor] = {}           # 노드별 최신 기술자 (등록 상한 판정용)
@@ -295,15 +302,40 @@ class Authority:
         self.services: dict[str, ServiceDescriptor] = {}
         self.server: asyncio.base_events.Server | None = None
         self.max_per_subnet, self.allowlist = max_per_subnet, allowlist
+        self.allow_private_hosts, self.verify_reachability = allow_private_hosts, verify_reachability
+        self._reached: dict[tuple[bytes, str, int], float] = {}     # (node, 주소, 포트) → 확인 시각
 
     def admit(self, d: "Descriptor") -> bool:
         if self.allowlist is not None and d.identity_pk not in self.allowlist:
             return False
+        ip = d.host_ip()
+        if ip is None or ip.is_unspecified or not d.port:
+            return False
         net = _subnet(d.host)
-        if net is None or self.max_per_subnet <= 0:
+        if net is None:
+            return self.allow_private_hosts
+        if self.max_per_subnet <= 0:
             return True
         others = sum(1 for x in self.descs.values() if x.node_id != d.node_id and _subnet(x.host) == net)
         return others < self.max_per_subnet
+
+    async def reachable(self, d: "Descriptor") -> bool:
+        """기술자의 주소에서 그 링크 키를 가진 노드가 응답하는가 (주소를 사칭한 기술자를 거른다)."""
+        if not self.verify_reachability:
+            return True
+        key, now = (d.node_id, d.host, d.port), time.time()
+        if now - self._reached.get(key, 0) < 1800:
+            return True
+        from . import wire as W
+        try:
+            link = await W.connect(d.host, d.port, d.link_pk, d.mlkem_pk, timeout=5)
+            link.close()
+        except Exception:      # noqa: BLE001
+            log.info("authority: %s:%d did not answer with the descriptor's link key", d.host, d.port)
+            return False
+        self._reached = {k: t for k, t in self._reached.items() if now - t < 1800}
+        self._reached[key] = now
+        return True
 
     async def start(self):
         self.server = await asyncio.start_server(self._handle, self.host, self.port)
@@ -318,6 +350,7 @@ class Authority:
             if req.get("op") == "register":
                 d = Descriptor.from_json(req["descriptor"])
                 ok = d.verify() and abs(time.time() - d.published) < 600 and self.admit(d)
+                ok = ok and await self.reachable(d) and self.admit(d)
                 if ok:
                     old = self.descs.get(d.node_id)
                     if old is None or old.published <= d.published:
@@ -412,12 +445,39 @@ async def register(authorities: list[tuple[str, int, bytes]], desc: Descriptor) 
 
 
 # ---------------------------------------------------------------- 합의
+def independence_groups(nodes: dict[bytes, "Descriptor"]) -> dict[bytes, str]:
+    """독립 그룹 = 같은 패밀리 또는 같은 공인 /16(/32)을 공유하는 노드들의 연결 성분. 이름은 가장 작은 node_id.
+    Rust `independence_groups`와 같은 결과."""
+    ids = sorted(nodes)
+    parent = list(range(len(ids)))
+
+    def find(x):
+        while parent[x] != x:
+            parent[x] = parent[parent[x]]
+            x = parent[x]
+        return x
+
+    first: dict[str, int] = {}
+    for i, nid in enumerate(ids):
+        for k in nodes[nid].group_keys():
+            if k in first:
+                a, b = find(i), find(first[k])
+                parent[max(a, b)] = min(a, b)
+            else:
+                first[k] = i
+    return {nid: "grp:" + ids[find(i)].hex() for i, nid in enumerate(ids)}
+
+
 @dataclass
 class Consensus:
     epoch: int
     nodes: dict[bytes, Descriptor]
     services: dict[str, ServiceDescriptor] = field(default_factory=dict)
     valid_after: int = 0            # 이 노드 목록이 유효해지는 주기 시작 시각
+    groups: dict[bytes, str] = field(default_factory=dict)     # node_id → 독립 그룹 (assign_layers가 채운다)
+
+    def group(self, node_id: bytes) -> str:
+        return self.groups.get(node_id) or "grp:" + node_id.hex()
 
     def stale(self, now: float | None = None) -> bool:
         """새 주기가 시작되어 더 새 노드 목록이 있을 수 있는가"""
@@ -430,6 +490,7 @@ class Consensus:
         return [d for d in self.nodes.values() if d.role == "mix" and d.layer == i]
 
     def assign_layers(self) -> None:
+        self.groups = independence_groups(self.nodes)
         mixes = sorted(self.by_role("mix"), key=lambda d: C.h(b"layer", self.epoch.to_bytes(8, "big"), d.node_id))
         for i, d in enumerate(mixes):
             d.layer = i % NUM_LAYERS

@@ -245,7 +245,7 @@ def test_descriptors_and_consensus_cross(rs):
              for i, r in enumerate(["gateway"] + ["mix"] * 7 + ["exit"] * 2)]
     docs, pks = [], []
     for _ in range(3):
-        a = Authority(C.ed_keygen()[0], "127.0.0.1", 0)
+        a = Authority(C.ed_keygen()[0], "127.0.0.1", 0, allow_private_hosts=True)
         for x in descs:
             a.add_descriptor(x, at=0)
         docs.append(a.signed_document())

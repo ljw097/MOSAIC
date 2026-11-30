@@ -7,8 +7,8 @@ use mosaic_core::crypto as C;
 use tokio::net::TcpListener;
 use tokio::time::sleep;
 
-use crate::directory_net::{Authority, AuthoritySpec, NodeKeys};
-use crate::node::{Node, NodeConfig};
+use crate::directory_net::{AdmissionPolicy, Authority, AuthoritySpec, NodeKeys};
+use crate::node::{Node, NodeConfig, NodeLimits};
 use crate::NetError;
 
 pub struct Testnet {
@@ -52,7 +52,11 @@ pub async fn start(cfg: TestnetConfig) -> Result<Testnet, NetError> {
     let mut port = cfg.base_port;
     let mut auths = vec![];
     for _ in 0..cfg.n_authorities {
-        let a = Authority::new(*C::ed_keygen().0, 2, None);
+        // 시험망은 루프백 주소이므로 사설 주소를 받는다. 도달성 확인은 실제 망처럼 한다.
+        let a = Authority::new(
+            *C::ed_keygen().0,
+            AdmissionPolicy { allow_private_hosts: true, ..AdmissionPolicy::default() },
+        );
         let l = TcpListener::bind((host, port)).await?;
         auths.push(AuthoritySpec { host: host.into(), port, pk: a.pk.to_vec() });
         tokio::spawn(a.serve(l));
@@ -77,6 +81,8 @@ pub async fn start(cfg: TestnetConfig) -> Result<Testnet, NetError> {
             allow_private: cfg.allow_private,
             upstream_proxy: cfg.upstream_proxy.clone(),
             name: format!("{role}{i}"),
+            // 모든 노드와 클라이언트가 같은 루프백 IP를 쓴다
+            limits: NodeLimits { max_conns_per_ip: 4096, ..NodeLimits::default() },
         };
         let n = Node::new(nc, NodeKeys::generate())?;
         n.start().await?;
