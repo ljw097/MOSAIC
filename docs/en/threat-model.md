@@ -142,6 +142,21 @@ Three findings, all confirmed in the code. Regression tests: `crates/mosaic-net/
 | Medium | **Consensus replay and rollback.** Signed documents were accepted regardless of age; votes were counted across documents of different periods; `valid_after` and `epoch` were chosen independently; the start and service-lookup paths didn't check freshness | Votes counted only within one `valid_after`; the newest period that reaches the threshold wins. Every fetch path refuses documents more than three periods old (or in the future) and never goes back to an older period |
 | P3 | SOCKS5 password not verified | As documented: the username is an isolation key, not authentication; SOCKS binds to 127.0.0.1 |
 
+### Round 13 (internal review in two passes, 0.4.6)
+
+The second pass re-reviewed the first pass's fixes; EXIT-01's eviction and EXIT-02's total limit came from it.
+Regression tests: `crates/mosaic-net/tests/exit_sessions.rs`, `crates/mosaic-core/tests/is_global.rs`, the fetcher's
+unit tests and `reference/python/tests/test_round13.py`.
+
+| ID | Severity | Issue | Fix |
+|---|---|---|---|
+| BR-03 | High | A chunked response with a chunk size near `usize::MAX` after a first chunk overflowed `body.len() + size`; release builds keep overflow checks and abort on panic, so any site could stop the browser and its mixnet client | The size is compared with the remaining budget before adding |
+| EXIT-01 | Medium | The exit dialled multi-entry endpoints while holding one lock over all endpoint links, so a destination that never answered held up every endpoint's fragments; each fragment spawned a task without limit, and the link table had no size limit | A slot per destination; at most 256 fragments in flight (the rest dropped); at most 1024 links, freeing unused slots and then closing the least recently used open link (Rust and Python) |
+| EXIT-02 | Medium | Packets an endpoint sent back over its link entered the mixnet without a rate limit | 1600 packets/s per endpoint link, 20 000/s over all of them (Rust and Python) |
+| EXIT-03 | Medium | The private-address check missed IPv6 forms of IPv4 addresses: NAT64 `64:ff9b::/96` could reach private or metadata addresses through a NAT64 gateway; 6to4, IPv4-compatible, Teredo, site-local and multicast were treated as public | Embedded IPv4 decides for NAT64 and 6to4; the other ranges are not public. The Python reference shares the rule instead of `ipaddress.is_global` |
+| BR-04 | Low | An endpoint descriptor fetched through a redirect to another host was accepted (its domain field must still match) | Only from the page's own host |
+| LOG-01 | Low | The Python exit and browser logged endpoint destinations at info level | Debug level, as in Rust |
+
 ### Round 12 (external static review, 0.4.5)
 
 | ID | Severity | Issue | Fix |

@@ -40,7 +40,8 @@ fn int(v: &Value, k: &str) -> Result<i64, Error> {
     v.get(k).and_then(Value::as_i64).ok_or_else(|| Error::Directory(format!("missing int {k}")))
 }
 
-/// Python `ipaddress`의 is_global과 같은 판단 (IANA 특수 목적 대역 제외).
+/// 공인 주소인가 (IANA 특수 목적 대역 제외). IPv4를 품은 IPv6 주소는 안의 IPv4로 판단한다. `mosaic/directory.py`의
+/// `is_global`과 같다.
 pub fn is_global(ip: &IpAddr) -> bool {
     match ip {
         IpAddr::V4(v) => {
@@ -51,19 +52,35 @@ pub fn is_global(ip: &IpAddr) -> bool {
                 || v.is_broadcast()
                 || v.is_documentation()
                 || v.is_unspecified()
+                || v.is_multicast()
                 || o[0] == 0
                 || (o[0] == 100 && (o[1] & 0xC0) == 64)
                 || (o[0] == 192 && o[1] == 0 && o[2] == 0)
+                || (o[0] == 192 && o[1] == 88 && o[2] == 99)
                 || (o[0] == 198 && (o[1] & 0xFE) == 18)
                 || o[0] >= 240)
         }
         IpAddr::V6(v) => {
             let s = v.segments();
+            // IPv4를 품은 주소는 그 IPv4로 판단한다: NAT64(64:ff9b::/96)·6to4(2002::/16)·IPv4 호환(::/96)으로
+            // 사설·루프백 IPv4에 닿지 못하게
+            let embedded = |a: u16, b: u16| std::net::Ipv4Addr::new((a >> 8) as u8, a as u8, (b >> 8) as u8, b as u8);
+            if s[0] == 0x0064 && s[1] == 0xff9b && s[2..6] == [0, 0, 0, 0] {
+                return is_global(&IpAddr::V4(embedded(s[6], s[7])));
+            }
+            if s[0] == 0x2002 {
+                return is_global(&IpAddr::V4(embedded(s[1], s[2])));
+            }
             !(v.is_loopback()
                 || v.is_unspecified()
+                || v.is_multicast()
+                || s[0..6] == [0, 0, 0, 0, 0, 0] // IPv4 호환(사용 중단)
                 || (s[0] & 0xfe00) == 0xfc00
                 || (s[0] & 0xffc0) == 0xfe80
+                || (s[0] & 0xffc0) == 0xfec0 // 사이트 로컬(사용 중단)
+                || (s[0] == 0x0064 && s[1] == 0xff9b && s[2] == 1) // 지역용 NAT64 64:ff9b:1::/48
                 || (s[0] == 0x2001 && s[1] == 0x0db8)
+                || (s[0] == 0x2001 && s[1] == 0) // Teredo: 안쪽 IPv4가 가려져 있다
                 || (s[0] == 0x0100 && s[1] == 0 && s[2] == 0 && s[3] == 0)
                 || v.to_ipv4_mapped().is_some())
         }

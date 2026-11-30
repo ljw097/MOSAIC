@@ -149,7 +149,7 @@ class Descriptor:
         if self.family:
             keys.append("fam:" + self.family)
         ip = self.host_ip()
-        if ip is not None and ip.is_global:
+        if ip is not None and is_global(ip):
             keys.append("net:" + str(ipaddress.ip_network(f"{ip}/{16 if ip.version == 4 else 32}", strict=False)))
         return keys
 
@@ -284,6 +284,34 @@ class ServiceDescriptor:
         return C.ed_verify(self.identity_pk, self.sig, b"MOSAIC-svc" + canonical(self.body()))
 
 
+def is_global(ip) -> bool:
+    """공인 주소인가 (IANA 특수 목적 대역 제외). Rust `directory::is_global`과 같다: IPv4를 품은 IPv6 주소
+    (NAT64 64:ff9b::/96, 6to4 2002::/16)는 안의 IPv4로 판단하고, IPv4 호환·사상 주소, Teredo, 사이트 로컬,
+    지역용 NAT64, 멀티캐스트는 공인이 아니다."""
+    if isinstance(ip, str):
+        ip = ipaddress.ip_address(ip)
+    if ip.version == 4:
+        o = ip.packed
+        return not (ip.is_loopback or ip.is_link_local or ip.is_multicast or ip.is_unspecified
+                    or o[0] == 0 or o[0] >= 240 or o == b"\xff\xff\xff\xff"
+                    or (o[0] == 10) or (o[0] == 172 and 16 <= o[1] < 32) or (o[0] == 192 and o[1] == 168)
+                    or (o[0] == 100 and (o[1] & 0xC0) == 64)
+                    or (o[0] == 192 and o[1] == 0 and o[2] in (0, 2)) or (o[0] == 192 and o[1] == 88 and o[2] == 99)
+                    or (o[0] == 198 and (o[1] & 0xFE) == 18) or (o[0] == 198 and o[1] == 51 and o[2] == 100)
+                    or (o[0] == 203 and o[1] == 0 and o[2] == 113))
+    b = ip.packed
+    seg = [int.from_bytes(b[i:i + 2], "big") for i in range(0, 16, 2)]
+    if seg[0] == 0x64 and seg[1] == 0xff9b and seg[2:6] == [0, 0, 0, 0]:
+        return is_global(ipaddress.IPv4Address(b[12:16]))
+    if seg[0] == 0x2002:
+        return is_global(ipaddress.IPv4Address(b[2:6]))
+    return not (ip.is_loopback or ip.is_unspecified or ip.is_multicast
+                or seg[0:6] == [0, 0, 0, 0, 0, 0]
+                or (seg[0] & 0xfe00) == 0xfc00 or (seg[0] & 0xffc0) == 0xfe80 or (seg[0] & 0xffc0) == 0xfec0
+                or (seg[0] == 0x64 and seg[1] == 0xff9b and seg[2] == 1)
+                or (seg[0] == 0x2001 and seg[1] == 0x0db8) or (seg[0] == 0x2001 and seg[1] == 0)
+                or seg[0:4] == [0x0100, 0, 0, 0] or ip.ipv4_mapped is not None)
+
 # ---------------------------------------------------------------- 권한 서버
 def _subnet(host: str) -> str | None:
     """권한 서버 등록 제한용 대역: 공인 IPv4 /24, IPv6 /48. 사설·루프백(테스트망)은 None."""
@@ -291,7 +319,7 @@ def _subnet(host: str) -> str | None:
         ip = ipaddress.ip_address(host)
     except ValueError:
         return None
-    if not ip.is_global:
+    if not is_global(ip):
         return None
     return str(ipaddress.ip_network(f"{ip}/{24 if ip.version == 4 else 48}", strict=False))
 
