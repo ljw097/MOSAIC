@@ -2,6 +2,20 @@
 
 All notable changes. The release workflow uses the section of the tagged version as the release notes.
 
+## 0.4.7 — 2026-11-30
+
+Fixes from an external report (threat model, round 14).
+
+### Security
+- **Endpoint E2E sessions are collected (EP-01, Medium).** The Rust multi-entry endpoint never ran
+  `E2eReceiver::gc`, unlike `.mosaic` services: finished and idle E2E sessions stayed until the process restarted,
+  and once 20 000 had been opened every new connection was refused. The endpoint now collects them every 60 s
+  (sessions still open at the exit are kept). The Python endpoint already did.
+- **Endpoint entry connections are bounded (EP-02, Medium).** The entry ports accepted any number of connections
+  and a link that finished the handshake could stay silent forever, holding a task and a socket. Now at most 1024
+  connections in total and 32 per source (IPv4 address, IPv6 /64), counted from accept, and a link with no frame
+  for 300 s is closed (the exit reconnects with its next fragment). Rust and Python.
+
 ## 0.4.6 — 2026-11-30
 
 Fixes from an internal review in two passes (threat model, round 13).

@@ -142,6 +142,15 @@ Three findings, all confirmed in the code. Regression tests: `crates/mosaic-net/
 | Medium | **Consensus replay and rollback.** Signed documents were accepted regardless of age; votes were counted across documents of different periods; `valid_after` and `epoch` were chosen independently; the start and service-lookup paths didn't check freshness | Votes counted only within one `valid_after`; the newest period that reaches the threshold wins. Every fetch path refuses documents more than three periods old (or in the future) and never goes back to an older period |
 | P3 | SOCKS5 password not verified | As documented: the username is an isolation key, not authentication; SOCKS binds to 127.0.0.1 |
 
+### Round 14 (external report, 0.4.7)
+
+Regression tests: `crates/mosaic-net/tests/endpoint_limits.rs`, `reference/python/tests/test_round14.py`.
+
+| ID | Severity | Issue | Fix |
+|---|---|---|---|
+| EP-01 | Medium | The Rust multi-entry endpoint never collected E2E sessions (`.mosaic` services did), so after 20 000 sessions every new connection was refused until restart | Collected every 60 s; sessions still open at the exit are kept (the Python endpoint already collected them) |
+| EP-02 | Medium | Entry ports accepted connections without limit, and a link that finished the handshake could stay silent forever | 1024 connections in total and 32 per source (IPv4 address, IPv6 /64), counted from accept; links idle for 300 s are closed (Rust and Python) |
+
 ### Round 13 (internal review in two passes, 0.4.6)
 
 The second pass re-reviewed the first pass's fixes; EXIT-01's eviction and EXIT-02's total limit came from it.

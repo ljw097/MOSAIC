@@ -107,5 +107,5 @@ Or start it by hand under Actions → Release → Run workflow with the version 
 creates the tag at that commit. It refuses a version that doesn't match `Cargo.toml`.
 
 ```bash
-git tag -a v0.4.6 -m "MOSAIC 0.4.6" && git push origin v0.4.6
+git tag -a v0.4.7 -m "MOSAIC 0.4.7" && git push origin v0.4.7
 ```

@@ -23,6 +23,7 @@
 from __future__ import annotations
 
 import asyncio
+import ipaddress
 import json
 import logging
 from .rand import rng
@@ -172,6 +173,23 @@ def parse_well_known(domain: str, data: bytes) -> EndpointDescriptor:
     return d
 
 
+MAX_CONNS = 1024           # 입구 포트들이 함께 받는 연결 수 (Rust와 같다)
+MAX_CONNS_PER_IP = 32      # 출발지 묶음(IPv4 주소, IPv6 /64)마다
+IDLE_TIMEOUT = 300         # 이 시간(초) 동안 프레임이 없는 링크는 닫는다
+
+
+def _source_key(peer: str) -> str:
+    try:
+        ip = ipaddress.ip_address(peer)
+    except ValueError:
+        return peer
+    if ip.version == 6:
+        if ip.ipv4_mapped is not None:
+            return str(ip.ipv4_mapped)
+        return str(ipaddress.ip_network(f"{ip}/64", strict=False))
+    return str(ip)
+
+
 class EndpointHost(E2EReceiver):
     """공개 서버 측. 입구 포트마다 출구의 연결을 받는다."""
 
@@ -187,6 +205,8 @@ class EndpointHost(E2EReceiver):
         self.entry_stats = {p: 0 for p in self.ports}
         self._rr = 0
         self.tasks: list[asyncio.Task] = []
+        self._conns: dict[str, int] = {}
+        self.conns_refused = 0
 
     def descriptor(self) -> EndpointDescriptor:
         return EndpointDescriptor.create(self.keys, self.domain, self.public_host, self.ports)
@@ -218,6 +238,21 @@ class EndpointHost(E2EReceiver):
             self.gc()
 
     async def _on_conn(self, r, w, idx: int):
+        # 연결 상한: 핸드셰이크만 마치고 조용히 붙들고 있는 연결로 자원을 묶지 못하게
+        src = _source_key((w.get_extra_info("peername") or ("?",))[0])
+        if sum(self._conns.values()) >= MAX_CONNS or self._conns.get(src, 0) >= MAX_CONNS_PER_IP:
+            self.conns_refused += 1
+            w.close()
+            return
+        self._conns[src] = self._conns.get(src, 0) + 1
+        try:
+            await self._serve_conn(r, w, idx)
+        finally:
+            self._conns[src] -= 1
+            if self._conns[src] <= 0:
+                del self._conns[src]
+
+    async def _serve_conn(self, r, w, idx: int):
         port = self.ports[idx]
         k = self.keys
         try:
@@ -228,7 +263,7 @@ class EndpointHost(E2EReceiver):
         self.links.append(link)
         try:
             while True:
-                ftype, body = await link.recv()
+                ftype, body = await asyncio.wait_for(link.recv(), IDLE_TIMEOUT)
                 if ftype == W.F_ENDPOINT_FRAG:
                     self.entry_stats[port] = self.entry_stats.get(port, 0) + 1
                     self.on_fragment_body(body)

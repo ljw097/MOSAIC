@@ -4,6 +4,7 @@ use std::collections::HashMap;
 use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use mosaic_core::cells::Cell;
 use mosaic_core::crypto as C;
@@ -12,13 +13,24 @@ use mosaic_core::wire as W;
 use serde_json::{json, Value};
 use tokio::net::TcpListener;
 use tokio::sync::mpsc;
+use tokio::time::{sleep, timeout};
 use zeroize::Zeroizing;
 
 use crate::directory_net::write_private;
 use crate::e2e_rx::E2eReceiver;
 use crate::exit::{ExitService, Mode};
 use crate::link::{self, LinkTx};
+use crate::node::ConnTracker;
 use crate::NetError;
+
+/// 입구 포트들이 함께 받는 연결 수 (핸드셰이크 중인 것 포함)
+pub const MAX_CONNS: usize = 1024;
+/// 출발지 묶음(IPv4 주소, IPv6 /64)마다 받는 연결 수. 정상 출구는 입구 포트마다 링크 하나를 연다.
+pub const MAX_CONNS_PER_IP: usize = 32;
+/// 이 시간 동안 프레임이 없는 링크는 닫는다. 출구는 다음 조각을 보낼 때 다시 연결한다.
+pub const IDLE_TIMEOUT: Duration = Duration::from_secs(300);
+/// 끝났거나 오래 쉰 E2E 세션을 정리하는 주기
+pub const GC_INTERVAL: Duration = Duration::from_secs(60);
 
 /// 파일 형식은 Python `EndpointKeys`와 같다.
 pub struct EndpointKeys {
@@ -104,6 +116,8 @@ pub struct EndpointHost {
     links: Mutex<Vec<Arc<LinkTx>>>,
     rr: AtomicUsize,
     pub entry_stats: Mutex<HashMap<u16, u64>>,
+    conns: Arc<ConnTracker>,
+    pub conns_refused: AtomicUsize,
 }
 
 impl EndpointHost {
@@ -137,15 +151,29 @@ impl EndpointHost {
             links: Mutex::new(vec![]),
             rr: AtomicUsize::new(0),
             entry_stats: Mutex::new(bound.iter().map(|p| (*p, 0)).collect()),
+            conns: Arc::default(),
+            conns_refused: AtomicUsize::new(0),
         });
         let link_kem = Arc::new(link_kem);
         for (l, port) in listeners.into_iter().zip(bound) {
             let (h, kem) = (host.clone(), link_kem.clone());
             tokio::spawn(async move {
                 loop {
-                    let Ok((stream, _)) = l.accept().await else { continue };
+                    let (stream, addr) = match l.accept().await {
+                        Ok(x) => x,
+                        Err(_) => {
+                            sleep(Duration::from_millis(50)).await; // 파일 기술자 고갈 등: 바쁜 반복을 피한다
+                            continue;
+                        }
+                    };
+                    // 연결 상한: 핸드셰이크만 마치고 조용히 붙들고 있는 연결로 자원을 묶지 못하게
+                    let Some(guard) = h.conns.acquire(addr.ip(), MAX_CONNS, MAX_CONNS_PER_IP) else {
+                        h.conns_refused.fetch_add(1, Ordering::Relaxed);
+                        continue;
+                    };
                     let (h, kem) = (h.clone(), kem.clone());
                     tokio::spawn(async move {
+                        let _guard = guard;
                         let Ok((tx, mut rxl)) =
                             link::accept_pinned(stream, &h.keys.link_sk, &kem, &h.keys.link_mlkem_pk).await
                         else {
@@ -154,7 +182,7 @@ impl EndpointHost {
                         if let Ok(mut ls) = h.links.lock() {
                             ls.push(tx.clone());
                         }
-                        while let Ok((t, body)) = rxl.recv().await {
+                        while let Ok(Ok((t, body))) = timeout(IDLE_TIMEOUT, rxl.recv()).await {
                             if t != W::F_ENDPOINT_FRAG {
                                 continue;
                             }
@@ -181,6 +209,15 @@ impl EndpointHost {
                 }
             });
         }
+        // 끝났거나 오래 쉰 E2E 세션을 정리한다 (그렇지 않으면 MAX_SESSIONS에 닿은 뒤 새 연결을 모두 거부한다)
+        let weak = Arc::downgrade(&host);
+        tokio::spawn(async move {
+            loop {
+                sleep(GC_INTERVAL).await;
+                let Some(h) = weak.upgrade() else { break };
+                h.gc();
+            }
+        });
         // 응답 조각마다 다른 출구 링크로 (라운드로빈)
         let h = host.clone();
         tokio::spawn(async move {
@@ -202,6 +239,18 @@ impl EndpointHost {
             }
         });
         Ok(host)
+    }
+
+    /// 끝났거나 오래 쉰 E2E 세션 정리. 출구 쪽 세션이 살아 있으면 남긴다.
+    pub fn gc(&self) {
+        let ex = self.exit.clone();
+        if let Ok(mut r) = self.rx.lock() {
+            r.gc(&|c| ex.has_session(c));
+        }
+    }
+
+    pub fn conn_count(&self) -> usize {
+        self.conns.total()
     }
 
     pub fn descriptor(&self) -> EndpointDescriptor {
