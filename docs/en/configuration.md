@@ -147,6 +147,8 @@ Prints `authority spec: host:port:pubkey` on start.
 | `--client-rate` | 200 | Gateway: FORWARD frames per second per client link (bursts of twice this) |
 | `--client-rate-per-ip` | 1600 | Gateway: the same, shared by all client links from one IPv4 address or IPv6 /64 |
 | `--unauthenticated-rate` | 20000 | Frames per second from all links that haven't proven a node identity, together |
+| `--node-rate` | 5000 | PACKET frames per second one authenticated node may send, all its links together |
+| `--replay-share` | 0.25 | Share of an epoch's replay cache one source (node or unauthenticated address) may fill |
 | `--mailbox-budget-mb` | 256 | Gateway: memory for queued mailbox messages |
 | `--family` | — | Operator family (same on all your nodes) |
 | `--loop-rate` | 1.0 | Node loop cover packets per second |

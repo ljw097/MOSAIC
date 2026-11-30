@@ -142,6 +142,12 @@ Three findings, all confirmed in the code. Regression tests: `crates/mosaic-net/
 | Medium | **Consensus replay and rollback.** Signed documents were accepted regardless of age; votes were counted across documents of different periods; `valid_after` and `epoch` were chosen independently; the start and service-lookup paths didn't check freshness | Votes counted only within one `valid_after`; the newest period that reaches the threshold wins. Every fetch path refuses documents more than three periods old (or in the future) and never goes back to an older period |
 | P3 | SOCKS5 password not verified | As documented: the username is an isolation key, not authentication; SOCKS binds to 127.0.0.1 |
 
+### Round 10 (external static review, 0.4.3)
+
+| ID | Severity | Issue | Fix |
+|---|---|---|---|
+| MOSAIC-01 | Medium | Authenticated node links skipped every rate limit, and the replay cache had one global quota: a malicious or captured node in the directory could fill a victim's cache with valid packets built from its public epoch key, and the victim then refused all new packets until the next epoch | Per-source shares of the replay cache (25 % per authenticated node or unauthenticated address); authenticated nodes rate limited too (5000 packets/s per node). One node can only exhaust its own share |
+
 ### Round 9 (external static review, 0.4.1)
 
 | Severity | Issue | Fix |
@@ -210,9 +216,11 @@ a directory can without knowing the operators.
     endpoints with `--endpoint-file`.
 14. **Small network.** Anonymity comes from the crowd. Until a public network with many users and independent
     operators exists, MOSAIC can't give the protection its design allows.
-15. **Denial of service.** The replay cache is fail-closed: an attacker who gets millions of valid packets per epoch
-    into one node (spread over many client links or addresses) makes it refuse traffic until the next epoch. Rate
-    limits only raise the cost. Clients route around nodes that drop packets (n−k), but a large botnet can degrade a
+15. **Denial of service.** The replay cache is fail-closed, but each source (an authenticated node, or an
+    unauthenticated address) may fill only 25 % of it, so exhausting it takes at least four colluding sources with
+    millions of valid packets per epoch. Traffic from clients is attributed to the gateway that forwards it, so a
+    flood through one gateway can exhaust that gateway's share at a mix and hurt its clients there. Rate limits only
+    raise the cost. Clients route around nodes that drop packets (n−k), but a large botnet can degrade a
     small network. Per-source admission (proof of work, paid tokens) is a roadmap item.
 
 ## Roadmap

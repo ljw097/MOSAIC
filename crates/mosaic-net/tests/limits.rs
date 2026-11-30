@@ -346,3 +346,78 @@ fn key_files_open_to_others_are_refused() {
     assert!(err.to_string().contains("chmod 600"), "{err}");
     std::fs::remove_file(&p).unwrap();
 }
+
+fn peer_node(name: &str) -> (Arc<Node>, [u8; 32]) {
+    let keys = NodeKeys::generate();
+    let sk = *keys.identity_sk;
+    let n = Node::new(
+        NodeConfig {
+            role: "mix".into(),
+            listen_host: "127.0.0.1".into(),
+            port: 9,
+            public_host: "127.0.0.1".into(),
+            authorities: vec![],
+            threshold: 1,
+            loop_rate: 0.0,
+            downstream_rate: 0.0,
+            family: String::new(),
+            allow_private: false,
+            upstream_proxy: None,
+            name: name.into(),
+            limits: Default::default(),
+        },
+        keys,
+    )
+    .unwrap();
+    (n, sk)
+}
+
+/// Review round 10: an authenticated (possibly malicious) node can fill only its own share of the victim's replay
+/// cache; packets from other nodes keep being processed. Authenticated links are rate limited too (high).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn one_node_cannot_exhaust_the_replay_cache() {
+    let mix = start(
+        "mix",
+        0.0,
+        NodeLimits { replay_limit: 40, replay_share: 0.25, node_packets_per_sec: 1000.0, ..NodeLimits::default() },
+    )
+    .await;
+    let (evil, evil_sk) = peer_node("evil");
+    let (good, good_sk) = peer_node("good");
+    *mix.node.consensus.write().unwrap() =
+        Some(Arc::new(consensus_of(vec![evil.descriptor(), good.descriptor(), mix.node.descriptor()])));
+    let link = |id: [u8; 16], sk: [u8; 32]| {
+        let m = &mix;
+        async move {
+            let (tx, rx) = m.link().await.unwrap();
+            let mut auth = id.to_vec();
+            auth.extend_from_slice(&C::ed_sign(&sk, &W::auth_message(&tx.binding)));
+            tx.send(W::F_AUTH, &auth).await.unwrap();
+            (tx, rx)
+        }
+    };
+    let e = current_epoch();
+    let key = mix.node.test_epoch_keys().into_iter().find(|(x, _)| *x == e).unwrap().1;
+    let hops = [Hop { node_id: mix.node.node_id(), bundle: key.public.clone() }];
+    let pkt = || S::create_packet(&hops, &[Routing::new(S::FINAL_DROP, 0, b"", b"")], b"x").unwrap().0;
+
+    let (etx, _erx) = link(evil.node_id(), evil_sk).await;
+    for _ in 0..30 {
+        etx.send(W::F_PACKET, &pkt()).await.unwrap(); // 30 valid, distinct packets; its share is 10
+    }
+    let (gtx, _grx) = link(good.node_id(), good_sk).await;
+    for _ in 0..5 {
+        gtx.send(W::F_PACKET, &pkt()).await.unwrap();
+    }
+    let s = &mix.node.stats;
+    timeout(Duration::from_secs(10), async {
+        while s.loops_absorbed.load(Ordering::Relaxed) + s.replay_quota_refused.load(Ordering::Relaxed) < 35 {
+            sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(s.replay_quota_refused.load(Ordering::Relaxed), 20, "the flooding node is held to its share");
+    assert_eq!(s.loops_absorbed.load(Ordering::Relaxed), 15, "10 of its packets and all 5 honest ones were processed");
+    assert_eq!(s.replay_cache_full.load(Ordering::Relaxed), 0, "the cache never filled");
+}
