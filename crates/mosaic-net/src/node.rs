@@ -220,30 +220,35 @@ impl Mailboxes {
 
 /// 연결 수 세기 (전체, IP별). 가드가 drop되면 줄어든다.
 #[derive(Default)]
-struct ConnTracker {
+pub(crate) struct ConnTracker {
     total: AtomicUsize,
     per_ip: Mutex<HashMap<IpAddr, usize>>,
 }
 
-struct ConnGuard {
+pub(crate) struct ConnGuard {
     t: Arc<ConnTracker>,
     ip: IpAddr,
 }
 
 impl ConnTracker {
-    fn acquire(self: &Arc<Self>, ip: IpAddr, l: &NodeLimits) -> Option<ConnGuard> {
+    /// 전체 max개, 출발지 묶음(IPv4 주소, IPv6 /64)마다 per_ip개까지
+    pub(crate) fn acquire(self: &Arc<Self>, ip: IpAddr, max: usize, per_ip: usize) -> Option<ConnGuard> {
         let ip = source_key(ip);
         let mut m = self.per_ip.lock().ok()?;
-        if self.total.load(Ordering::Relaxed) >= l.max_conns {
+        if self.total.load(Ordering::Relaxed) >= max {
             return None;
         }
         let c = m.entry(ip).or_default();
-        if *c >= l.max_conns_per_ip {
+        if *c >= per_ip {
             return None;
         }
         *c += 1;
         self.total.fetch_add(1, Ordering::Relaxed);
         Some(ConnGuard { t: self.clone(), ip })
+    }
+
+    pub(crate) fn total(&self) -> usize {
+        self.total.load(Ordering::Relaxed)
     }
 }
 
@@ -545,7 +550,8 @@ impl Node {
                         continue;
                     }
                 };
-                let Some(guard) = me.conns.acquire(addr.ip(), &me.cfg.limits) else {
+                let Some(guard) = me.conns.acquire(addr.ip(), me.cfg.limits.max_conns, me.cfg.limits.max_conns_per_ip)
+                else {
                     me.stats.conns_refused.fetch_add(1, Ordering::Relaxed);
                     continue;
                 };
