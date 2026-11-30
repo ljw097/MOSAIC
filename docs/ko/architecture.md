@@ -82,6 +82,7 @@ Dockerfile, .github/workflows/   컨테이너 이미지, CI, 태그 기반 릴�
 | 키 로테이션 | `crates/mosaic-net/tests/rotation.rs` | 4초 epoch에서 스트림이 경계를 넘어 이어지고, 녹화한 패킷은 키가 지워지면 열 수 없으며, 재전송은 거부되고, epoch 키는 서명된다 |
 | 디렉터리 보안 | `crates/mosaic-net/tests/directory.rs` | 악성·이중 투표 권한 서버는 노드를 넣지 못하고, 깨진 기록은 격리되며, IP 전용 호스트, /24 제한·도달성 확인·허가 목록, 서명된 패밀리, 패밀리로 나눌 수 없는 독립 그룹과 그룹을 다시 쓰지 않는 경로, 큰 문서, 비암호 난수 미사용 |
 | 자원 상한 | `crates/mosaic-net/tests/limits.rs` | 우편함은 REGISTER 뒤에만 생기고, 바이트 예산을 나눠 쓰며, 쓰지 않으면 지워진다. 링크는 전체·IP별로 상한이 있고 유휴 시 닫힌다. 클라이언트와 신뢰하지 않는 링크는 속도가 제한된다 |
+| Sybil 저항 | `crates/mosaic-net/tests/sybil.rs` | 악성 권한 서버에 대해 보수적으로 합치는 노드 정보, ASN 하나 = 그룹 하나, 성숙한 노드 우선과 새 노드의 낮은 가중치, 새 신원·ASN별 제한, 응답 없는 노드 제외, 다시 시작해도 남는 기록 |
 | 브라우저 | `crates/mosaic-browser/tests/browser.rs` | 실제 망 위에서 HTTPS 전용 차단, 정화, CSP, 재작성, 사이트별 쿠키, `.mosaic` 페이지 |
 | 참조 테스트 | `reference/python/tests` | 같은 동작을 Python 참조 구현에 대해 |
 | 상호운용 | `reference/python/tests/test_rust_interop.py` | 모든 형식에서 Rust와 Python이 서로의 바이트를 만들고 받아들임 |
@@ -103,5 +104,5 @@ CI(`.github/workflows/ci.yml`)는 포맷 검사, 경고를 오류로 보는 clip
 GitHub 릴리스에 올립니다. 컨테이너 이미지는 `ghcr.io`에 올립니다.
 
 ```bash
-git tag -a v0.3.3 -m "MOSAIC 0.3.3" && git push origin v0.3.3
+git tag -a v0.4.0 -m "MOSAIC 0.4.0" && git push origin v0.4.0
 ```

@@ -55,7 +55,12 @@ pub async fn start(cfg: TestnetConfig) -> Result<Testnet, NetError> {
         // 시험망은 루프백 주소이므로 사설 주소를 받는다. 도달성 확인은 실제 망처럼 한다.
         let a = Authority::new(
             *C::ed_keygen().0,
-            AdmissionPolicy { allow_private_hosts: true, ..AdmissionPolicy::default() },
+            AdmissionPolicy {
+                allow_private_hosts: true,
+                max_new_per_hour: 0,
+                probe_interval: Duration::ZERO,
+                ..AdmissionPolicy::default()
+            },
         );
         let l = TcpListener::bind((host, port)).await?;
         auths.push(AuthoritySpec { host: host.into(), port, pk: a.pk.to_vec() });

@@ -2,6 +2,32 @@
 
 All notable changes. The release workflow uses the section of the tagged version as the release notes.
 
+## 0.4.0 — 2026-11-30
+
+Sybil resistance, and fixes from an external review (F-01, F-02).
+
+### Added — Sybil resistance ([protocol §9a](docs/en/protocol.md#9a-sybil-resistance))
+- **Authorities observe nodes**: when they first saw each identity, uptime from reachability probes every
+  `--probe-interval` (600 s), and the ASN from an optional IP-to-ASN table (`--asn-db`, iptoasn.com format). The
+  history is kept in a state file (`--state`, default `<key>.state.json`). Nodes that fail three probes in a row
+  are left out of the next period's list.
+- **Signed node info in the consensus** (`nodeinfo`), combined by clients per node with conservative medians, so a
+  minority of authorities can't make a node look older or more reliable.
+- **Clients prefer mature nodes** (seen for at least half of a 14-day ramp, ≥ 90 % uptime) whenever they can carry
+  a message, and otherwise weight nodes by age × uptime. Nodes in one ASN form one independence group.
+- **Admission limits**: `--max-new-per-hour` (30 new identities per hour) and `--max-per-asn`.
+- Metrics `mosaic_authority_known_nodes`, `mosaic_authority_mature_nodes`.
+
+### Security
+- **F-01: plain-HTTP approval no longer follows redirects to other sites.** Approval is kept per site and checked
+  for every hop; a redirect to an unapproved plain-HTTP site shows the HTTPS-only prompt for that site. Rust and
+  Python.
+- **F-02: SOCKS5 limits.** At most 1024 concurrent connections and a 10 s handshake deadline. Rust and Python.
+
+### Notes
+- New nodes carry little traffic for their first two weeks; bootstrap a new network with `--max-new-per-hour 0`.
+- Older authorities (no `nodeinfo`) keep working; clients then select uniformly as before.
+
 ## 0.3.3 — 2026-11-30
 
 Fixes from an external static review (threat model, round 7).

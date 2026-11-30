@@ -141,6 +141,14 @@ fn render(src: &MetricsSource) -> String {
                 ".mosaic services with a published descriptor.",
                 services as u64,
             );
+            let (mature, known) = a.record_counts();
+            put("mosaic_authority_known_nodes", "gauge", "Node identities in the authority's history.", known as u64);
+            put(
+                "mosaic_authority_mature_nodes",
+                "gauge",
+                "Nodes known long enough with enough uptime to be preferred by clients.",
+                mature as u64,
+            );
         }
     }
     out

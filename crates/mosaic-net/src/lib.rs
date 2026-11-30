@@ -17,6 +17,7 @@ pub mod link;
 pub mod node;
 pub mod service;
 pub mod socks;
+pub mod sybil;
 pub mod testnet;
 
 static EPOCH_LEN: AtomicU64 = AtomicU64::new(mosaic_core::directory::DEFAULT_EPOCH_LEN);

@@ -15,53 +15,69 @@ import struct
 from .client import MosaicClient
 
 log = logging.getLogger("mosaic.socks")
+MAX_CONNS = 1024
+HANDSHAKE_TIMEOUT = 10
 
 
 class SocksServer:
     def __init__(self, client: MosaicClient, host: str = "127.0.0.1", port: int = 9050):
         self.client, self.host, self.port = client, host, port
         self.server = None
+        self.active = 0
 
     async def start(self):
         self.server = await asyncio.start_server(self._handle, self.host, self.port)
         log.info("SOCKS5 proxy on %s:%d", self.host, self.port)
 
+    async def _handshake(self, r: asyncio.StreamReader, w: asyncio.StreamWriter):
+        """인사·인증·CONNECT 요청. 끝까지 읽으면 (host, port, 격리 키), 아니면 None."""
+        ver, n = await r.readexactly(2)
+        methods = await r.readexactly(n)
+        if ver != 5:
+            return None
+        isolation = ""
+        if 2 in methods:
+            w.write(b"\x05\x02")
+            await w.drain()
+            _v, ul = await r.readexactly(2)
+            user = await r.readexactly(ul)
+            pl = (await r.readexactly(1))[0]
+            await r.readexactly(pl)
+            isolation = "user:" + user.decode(errors="replace")
+            w.write(b"\x01\x00")
+        elif 0 in methods:
+            w.write(b"\x05\x00")
+        else:
+            w.write(b"\x05\xff")
+            return None
+        await w.drain()
+        ver, cmd, _rsv, atyp = await r.readexactly(4)
+        if atyp == 1:
+            host = str(ipaddress.IPv4Address(await r.readexactly(4)))
+        elif atyp == 3:
+            host = (await r.readexactly((await r.readexactly(1))[0])).decode()
+        elif atyp == 4:
+            host = str(ipaddress.IPv6Address(await r.readexactly(16)))
+        else:
+            return None
+        port = struct.unpack(">H", await r.readexactly(2))[0]
+        if cmd != 1:
+            w.write(b"\x05\x07\x00\x01" + b"\0" * 6)
+            return None
+        return host, port, isolation
+
     async def _handle(self, r: asyncio.StreamReader, w: asyncio.StreamWriter):
+        # 연결 수 상한과 핸드셰이크 제한 시간 (외부 감사 F-02). Rust와 같다.
+        if self.active >= MAX_CONNS:
+            w.close()
+            return
+        self.active += 1
         stream = None
         try:
-            ver, n = await r.readexactly(2)
-            methods = await r.readexactly(n)
-            if ver != 5:
+            got = await asyncio.wait_for(self._handshake(r, w), HANDSHAKE_TIMEOUT)
+            if got is None:
                 return
-            isolation = ""
-            if 2 in methods:
-                w.write(b"\x05\x02")
-                await w.drain()
-                _v, ul = await r.readexactly(2)
-                user = await r.readexactly(ul)
-                pl = (await r.readexactly(1))[0]
-                await r.readexactly(pl)
-                isolation = "user:" + user.decode(errors="replace")
-                w.write(b"\x01\x00")
-            elif 0 in methods:
-                w.write(b"\x05\x00")
-            else:
-                w.write(b"\x05\xff")
-                return
-            await w.drain()
-            ver, cmd, _rsv, atyp = await r.readexactly(4)
-            if atyp == 1:
-                host = str(ipaddress.IPv4Address(await r.readexactly(4)))
-            elif atyp == 3:
-                host = (await r.readexactly((await r.readexactly(1))[0])).decode()
-            elif atyp == 4:
-                host = str(ipaddress.IPv6Address(await r.readexactly(16)))
-            else:
-                return
-            port = struct.unpack(">H", await r.readexactly(2))[0]
-            if cmd != 1:
-                w.write(b"\x05\x07\x00\x01" + b"\0" * 6)
-                return
+            host, port, isolation = got
             try:
                 stream = await self.client.open_stream(host, port, isolation or host)
             except Exception as e:      # noqa: BLE001
@@ -71,11 +87,12 @@ class SocksServer:
             w.write(b"\x05\x00\x00\x01" + b"\0" * 6)
             await w.drain()
             await asyncio.gather(self._up(r, stream), self._down(w, stream))
-        except (asyncio.IncompleteReadError, ConnectionError):
+        except (asyncio.IncompleteReadError, ConnectionError, asyncio.TimeoutError):
             pass
         except Exception as e:      # noqa: BLE001
             log.debug("socks error: %s", e)
         finally:
+            self.active -= 1
             if stream:
                 stream.close()
             try:

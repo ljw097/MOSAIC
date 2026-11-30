@@ -124,6 +124,11 @@ to do next. Refuses to overwrite existing files without `--force`.
 | `--allowlist` | — | File of allowed node identity keys (hex, one per line, `#` comments) |
 | `--allow-private-hosts` | off | Accept nodes on private and loopback addresses (**test networks only**) |
 | `--no-verify-reachability` | off | Skip the check that a registering node answers at its address with its link key |
+| `--max-new-per-hour` | 30 | New node identities admitted per hour; 0 = unlimited |
+| `--probe-interval` | 600 | Seconds between reachability probes of every registered node (uptime, liveness); 0 = off |
+| `--state` | `<key>.state.json` | Node history (first seen, uptime, ASN), kept across restarts |
+| `--asn-db` | — | IP-to-ASN table in iptoasn.com `ip2asn-combined.tsv` format; clients then group nodes by ASN |
+| `--max-per-asn` | 0 | Nodes per ASN (needs `--asn-db`); 0 = unlimited |
 | `--metrics` | — | Prometheus endpoint, e.g. `127.0.0.1:9100` |
 
 Prints `authority spec: host:port:pubkey` on start.

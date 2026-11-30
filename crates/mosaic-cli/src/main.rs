@@ -152,6 +152,22 @@ enum Cmd {
         /// Don't check that a registering node answers at its address with its link key
         #[arg(long)]
         no_verify_reachability: bool,
+        /// IP-to-ASN table (iptoasn.com ip2asn-combined.tsv format). Clients then treat one network operator (ASN) as
+        /// one independence group, and --max-per-asn applies
+        #[arg(long)]
+        asn_db: Option<PathBuf>,
+        /// Maximum nodes per ASN (needs --asn-db); 0 = unlimited
+        #[arg(long, default_value_t = 0)]
+        max_per_asn: usize,
+        /// New node identities admitted per hour; 0 = unlimited
+        #[arg(long, default_value_t = 30)]
+        max_new_per_hour: usize,
+        /// Seconds between reachability probes of every registered node; 0 = off
+        #[arg(long, default_value_t = 600)]
+        probe_interval: u64,
+        /// Node history file (first seen, uptime, ASN), so ages survive restarts [default: <key>.state.json]
+        #[arg(long)]
+        state: Option<PathBuf>,
         /// Serve Prometheus metrics on this address (e.g. 127.0.0.1:9100)
         #[arg(long)]
         metrics: Option<String>,
@@ -600,6 +616,11 @@ async fn run(cli: Cli) -> Result<(), NetError> {
             allowlist,
             allow_private_hosts,
             no_verify_reachability,
+            asn_db,
+            max_per_asn,
+            max_new_per_hour,
+            probe_interval,
+            state,
             metrics,
         } => {
             let sk: [u8; 32] = if key.exists() {
@@ -635,6 +656,18 @@ async fn run(cli: Cli) -> Result<(), NetError> {
                     allowlist: allow,
                     allow_private_hosts,
                     verify_reachability: !no_verify_reachability,
+                    asn_db: match &asn_db {
+                        Some(p) => {
+                            let db = mosaic_net::sybil::AsnDb::load(p)?;
+                            tracing::info!("ASN table {}: {} ranges", p.display(), db.len());
+                            Some(Arc::new(db))
+                        }
+                        None => None,
+                    },
+                    max_per_asn,
+                    max_new_per_hour,
+                    probe_interval: Duration::from_secs(probe_interval),
+                    state_path: Some(state.unwrap_or_else(|| key.with_extension("state.json"))),
                 },
             );
             let l = TcpListener::bind((h.as_str(), p)).await?;

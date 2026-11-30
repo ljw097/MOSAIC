@@ -122,6 +122,7 @@ fn assign<'a>(
     exclude: &HashSet<String>,
     random: bool,
 ) -> Option<Vec<Vec<&'a Descriptor>>> {
+    let now = mosaic_core::directory::unix_now();
     if n == 0 {
         return Some(vec![vec![]; layers.len()]);
     }
@@ -143,12 +144,22 @@ fn assign<'a>(
         }
     }
     let slots = layers.len() * n;
+    // 매칭이 그룹을 시도하는 순서: 가중치(나이·가동률)에 비례한 무작위 순서 (지수 경주: 키 = Exp(1)/w, 작은 것부터).
+    // 배정이 있으면 매칭은 반드시 찾으므로 순서는 "누가 뽑히기 쉬운가"만 바꾼다.
     let adj: Vec<Vec<usize>> = (0..slots)
         .map(|s| {
             let mut v: Vec<usize> = members[s / n].keys().copied().collect();
             v.sort_unstable();
             if random {
-                C::shuffle(&mut v);
+                let mut keyed: Vec<(f64, usize)> = v
+                    .iter()
+                    .map(|g| {
+                        let w = members[s / n][g].iter().map(|d| c.weight(&d.node_id, now)).fold(0.0, f64::max);
+                        (C::expovariate(1.0) / w.max(1e-9), *g)
+                    })
+                    .collect();
+                keyed.sort_by(|a, b| a.0.total_cmp(&b.0));
+                v = keyed.into_iter().map(|(_, g)| g).collect();
             }
             v
         })
@@ -188,7 +199,7 @@ fn assign<'a>(
                 (0..n)
                     .map(|j| {
                         let m = &members[li][&slot_group[li * n + j]];
-                        m[C::uniform(m.len())]
+                        weighted_pick(m, |d| c.weight(&d.node_id, now))
                     })
                     .collect()
             })
@@ -196,10 +207,22 @@ fn assign<'a>(
     )
 }
 
-fn plan_layers<'a>(c: &'a Consensus, finals: Option<&[&'a Descriptor]>) -> Vec<Vec<&'a Descriptor>> {
-    let mut layers: Vec<Vec<&Descriptor>> = (0..3).map(|l| c.layer(l)).collect();
+/// 가중치에 비례해 하나를 고른다
+fn weighted_pick<'a>(m: &[&'a Descriptor], w: impl Fn(&Descriptor) -> f64) -> &'a Descriptor {
+    // 지수 경주: 키 = Exp(1)/w가 가장 작은 것 (가중치 비례 표집)
+    m.iter()
+        .map(|d| (C::expovariate(1.0) / w(d).max(1e-9), *d))
+        .min_by(|a, b| a.0.total_cmp(&b.0))
+        .map_or(m[0], |x| x.1)
+}
+
+/// 경로 후보. mature_only면 성숙한 노드(오래 알려지고 꾸준히 응답한 노드)만.
+fn plan_layers<'a>(c: &'a Consensus, finals: Option<&[&'a Descriptor]>, mature_only: bool) -> Vec<Vec<&'a Descriptor>> {
+    let now = mosaic_core::directory::unix_now();
+    let keep = |d: &&Descriptor| !mature_only || c.mature(&d.node_id, now);
+    let mut layers: Vec<Vec<&Descriptor>> = (0..3).map(|l| c.layer(l).into_iter().filter(keep).collect()).collect();
     if let Some(f) = finals {
-        layers.push(f.to_vec());
+        layers.push(f.iter().copied().filter(keep).collect());
     }
     layers
 }
@@ -207,7 +230,17 @@ fn plan_layers<'a>(c: &'a Consensus, finals: Option<&[&'a Descriptor]>) -> Vec<V
 /// 그룹을 다시 쓰지 않고 만들 수 있는 경로 수의 최댓값 (0일 수 있다). `finals`는 경로마다 다른 마지막 노드가 필요할
 /// 때(엔드포인트 출구)의 후보, `exclude`는 경로에 넣지 않을 그룹(내 게이트웨이와 목적지의 그룹).
 pub fn independent_capacity(c: &Consensus, finals: Option<&[&Descriptor]>, exclude: &HashSet<String>) -> usize {
-    let layers = plan_layers(c, finals);
+    independent_capacity_in(c, finals, exclude, false)
+}
+
+/// [`independent_capacity`]를 성숙한 노드로만 (mature_only) 또는 모든 노드로 센다
+pub fn independent_capacity_in(
+    c: &Consensus,
+    finals: Option<&[&Descriptor]>,
+    exclude: &HashSet<String>,
+    mature_only: bool,
+) -> usize {
+    let layers = plan_layers(c, finals, mature_only);
     let mut n = 0;
     while n < P::MAX_N && assign(c, &layers, n + 1, exclude, false).is_some() {
         n += 1;
@@ -223,7 +256,34 @@ pub fn plan_paths(
     finals: Option<&[&Descriptor]>,
     exclude: &HashSet<String>,
 ) -> Option<PathPlan> {
-    let layers = plan_layers(c, finals);
+    plan_paths_in(c, n, finals, exclude, false)
+}
+
+/// 성숙한 노드를 우선한다: 성숙한 노드만으로 `need`개의 독립 경로를 만들 수 있으면 그것으로만, 아니면 모든 노드로.
+/// 돌려주는 값은 (성숙한 노드만 쓰는가, 그 풀의 용량).
+pub fn choose_pool(
+    c: &Consensus,
+    finals: Option<&[&Descriptor]>,
+    exclude: &HashSet<String>,
+    need: usize,
+) -> (bool, usize) {
+    if !c.info.is_empty() {
+        let m = independent_capacity_in(c, finals, exclude, true);
+        if m >= need.max(1) {
+            return (true, m);
+        }
+    }
+    (false, independent_capacity_in(c, finals, exclude, false))
+}
+
+pub fn plan_paths_in(
+    c: &Consensus,
+    n: usize,
+    finals: Option<&[&Descriptor]>,
+    exclude: &HashSet<String>,
+    mature_only: bool,
+) -> Option<PathPlan> {
+    let layers = plan_layers(c, finals, mature_only);
     let a = assign(c, &layers, n, exclude, true)?;
     let mixes = (0..n).map(|j| (0..3).map(|l| a[l][j].clone()).collect()).collect();
     let finals = if finals.is_some() { a[3].iter().map(|d| (*d).clone()).collect() } else { vec![] };
@@ -692,7 +752,8 @@ impl Client {
     fn cover_path(&self, c: &Consensus, last: &Descriptor) -> Option<Vec<Descriptor>> {
         let mut x: HashSet<String> = self.lanes.iter().map(|l| c.group(&l.gateway.node_id)).collect();
         x.insert(c.group(&last.node_id));
-        plan_paths(c, 1, None, &x)
+        let (mature, _) = choose_pool(c, None, &x, 1);
+        plan_paths_in(c, 1, None, &x, mature)
             .or_else(|| plan_paths(c, 1, None, &HashSet::new()))
             .and_then(|p| p.mixes.into_iter().next())
     }
@@ -709,7 +770,7 @@ impl Client {
         let exits: Vec<&Descriptor> = c.by_role("exit");
         let finals = matches!(dest, Dest::Endpoint(_)).then_some(exits.as_slice());
         let exclude = self.exclusions(&c, dest);
-        let avail = independent_capacity(&c, finals, &exclude);
+        let (mature, avail) = choose_pool(&c, finals, &exclude, need);
         if need > avail {
             let r = self.stats.messages_refused.fetch_add(1, Ordering::Relaxed);
             if r < 5 || r.is_power_of_two() {
@@ -726,7 +787,7 @@ impl Client {
             k = need.max(k.min(n - 1));
         }
         let Ok(frags) = P::split(msg, k, n, cap) else { return };
-        let Some(plan) = plan_paths(&c, n, finals, &exclude) else {
+        let Some(plan) = plan_paths_in(&c, n, finals, &exclude, mature) else {
             self.stats.messages_refused.fetch_add(1, Ordering::Relaxed);
             return;
         };
@@ -786,8 +847,9 @@ impl Client {
         let p = self.prof();
         let c = self.consensus();
         let exclude = self.exclusions(&c, dest);
-        let n = p.reply_n.min(independent_capacity(&c, None, &exclude));
-        let Some(plan) = plan_paths(&c, n, None, &exclude) else { return vec![] };
+        let (mature, cap) = choose_pool(&c, None, &exclude, p.reply_n.min(p.reply_k.max(1)));
+        let n = p.reply_n.min(cap);
+        let Some(plan) = plan_paths_in(&c, n, None, &exclude, mature) else { return vec![] };
         let mut out = vec![];
         for (mixes, lane) in plan.mixes.into_iter().zip(self.lanes_for(n)) {
             let mut path: Vec<Descriptor> = mixes.iter().map(|d| self.fresh(d)).collect();

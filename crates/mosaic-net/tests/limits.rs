@@ -235,6 +235,7 @@ fn consensus_of(descs: Vec<mosaic_core::directory::Descriptor>) -> mosaic_core::
         services: Default::default(),
         valid_after: 1,
         groups: Default::default(),
+        info: Default::default(),
     };
     c.assign_layers();
     c

@@ -68,6 +68,23 @@ Give clients and nodes this authority spec:  dir1.example.org:7000:6f1d…
 
 시작합니다(systemd는 §6): `mosaic authority --config /var/lib/mosaic/authority.toml`
 
+### Sybil 저항 설정
+
+권한 서버는 노드마다 기록(처음 본 시각, 10분마다 하는 확인에서 얻은 가동률, ASN)을 키 옆의 `authority.state.json`에 둡니다.
+키와 함께 백업하십시오. 그렇지 않으면 다시 설치한 뒤 새 노드와 옛 노드가 똑같아 보입니다. 새 신원은 한 시간에 30개까지
+받습니다(`max-new-per-hour`). 큰 망을 처음 세울 때는 올리십시오. 클라이언트는 일주일 이상 살아 있는 것을 본 노드를 우선하므로
+**새 노드는 처음 2주 동안 트래픽을 조금만 받습니다.** 의도된 동작입니다.
+
+ASN으로 묶으려면 iptoasn.com의 퍼블릭 도메인 표를 받아 매달 새로 받고, `asn-db`로 가리키십시오.
+
+```bash
+curl -sO https://iptoasn.com/data/ip2asn-combined.tsv.gz && gunzip -f ip2asn-combined.tsv.gz
+sudo install -o mosaic -m 0644 ip2asn-combined.tsv /var/lib/mosaic/
+# authority.toml:  asn-db = "/var/lib/mosaic/ip2asn-combined.tsv"   max-per-asn = 20
+```
+
+한 망의 모든 권한 서버가 같은 표를 써야 보고가 일치합니다. 지표: `mosaic_authority_known_nodes`, `mosaic_authority_mature_nodes`.
+
 ## 5. 노드 실행
 
 ```bash

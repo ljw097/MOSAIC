@@ -21,3 +21,4 @@ test-hooks = []
 
 [dev-dependencies]
 mosaic-net = { path = ".", features = ["test-hooks"] }
+tokio = { version = "1", features = ["test-util"] }

@@ -346,9 +346,14 @@ pub struct Request<'a> {
     pub top: &'a str,
     pub body: Option<Vec<u8>>,
     pub extra: Vec<(String, String)>,
-    pub allow_insecure: bool,
+    /// 사용자가 평문 HTTP를 허락한 사이트(eTLD+1). 리다이렉트를 포함해 **요청마다** 그 목적지 사이트로 검사한다.
+    /// 한 사이트의 허락이 리다이렉트로 다른 사이트에 번지지 않게 (외부 감사 F-01).
+    pub insecure_sites: Vec<String>,
     pub secure_hosts: &'a [String],
 }
+
+/// HTTPS 전용 모드가 평문 HTTP 목적지를 막았을 때 오류 문자열의 머리. 뒤에 막힌 URL이 온다.
+pub const HTTPS_ONLY_BLOCK: &str = "HTTPS-only mode: blocked a plain-HTTP request/redirect: ";
 
 /// 출구가 내용을 볼 수 없는 연결인가: TLS, .mosaic(E2E), 다중 입구 엔드포인트(E2E).
 pub fn secure_transport(u: &Url, secure_hosts: &[String]) -> bool {
@@ -501,10 +506,10 @@ impl Fetcher {
             }
             if u.scheme() == "http"
                 && !host.ends_with(".mosaic")
-                && !rq.allow_insecure
+                && !rq.insecure_sites.contains(&crate::psl::site_of(&host))
                 && !rq.secure_hosts.contains(&host)
             {
-                return err(format!("HTTPS-only mode: blocked a plain-HTTP request/redirect ({u})"));
+                return err(format!("{HTTPS_ONLY_BLOCK}{u}"));
             }
             let port = u.port_or_known_default().unwrap_or(443);
             let key: PoolKey = (u.scheme().into(), host.clone(), port, rq.isolation.into());
@@ -652,5 +657,74 @@ mod tests {
             .unwrap(),
             b"hello"
         );
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod redirect_tests {
+    use super::*;
+    use tokio::net::TcpListener;
+
+    /// A fake SOCKS5 proxy whose every destination answers like the origin of `http://a.example/` (a redirect to
+    /// plain-HTTP `b.example`) or `b.example` itself.
+    async fn fake_proxy() -> u16 {
+        let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = l.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            while let Ok((mut s, _)) = l.accept().await {
+                tokio::spawn(async move {
+                    let mut b = [0u8; 3];
+                    s.read_exact(&mut b).await.unwrap();
+                    s.write_all(&[5, 2]).await.unwrap();
+                    let mut h = [0u8; 2];
+                    s.read_exact(&mut h).await.unwrap();
+                    let mut u = vec![0u8; h[1] as usize + 1];
+                    s.read_exact(&mut u).await.unwrap();
+                    let mut p = vec![0u8; u[u.len() - 1] as usize];
+                    s.read_exact(&mut p).await.unwrap();
+                    s.write_all(&[1, 0]).await.unwrap();
+                    let mut r = [0u8; 5];
+                    s.read_exact(&mut r).await.unwrap();
+                    let mut host = vec![0u8; r[4] as usize + 2];
+                    s.read_exact(&mut host).await.unwrap();
+                    let host = String::from_utf8_lossy(&host[..host.len() - 2]).into_owned();
+                    s.write_all(&[5, 0, 0, 1, 0, 0, 0, 0, 0, 0]).await.unwrap();
+                    let mut req = vec![0u8; 4096];
+                    let _ = s.read(&mut req).await;
+                    let resp = if host == "a.example" {
+                        "HTTP/1.1 302 Found\r\nLocation: http://b.example/\r\nContent-Length: 0\r\n\r\n".to_string()
+                    } else {
+                        "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok".to_string()
+                    };
+                    let _ = s.write_all(resp.as_bytes()).await;
+                });
+            }
+        });
+        port
+    }
+
+    fn rq(sites: &[&str]) -> Request<'static> {
+        Request {
+            method: "GET",
+            url: Url::parse("http://a.example/").unwrap(),
+            isolation: "site:a.example",
+            top: "a.example",
+            body: None,
+            extra: vec![],
+            insecure_sites: sites.iter().map(|s| s.to_string()).collect(),
+            secure_hosts: &[],
+        }
+    }
+
+    /// F-01: approving plain HTTP for one site doesn't carry over a redirect to another site.
+    #[tokio::test]
+    async fn http_approval_does_not_follow_redirects_to_other_sites() {
+        let f = Fetcher::new(("127.0.0.1".into(), fake_proxy().await));
+        let e = f.fetch(rq(&["a.example"]), false).await.err().unwrap();
+        assert_eq!(e.0, format!("{HTTPS_ONLY_BLOCK}http://b.example/"), "b.example was never approved");
+        let r = f.fetch(rq(&["a.example", "b.example"]), false).await.unwrap();
+        assert_eq!(r.body, b"ok");
+        assert!(f.fetch(rq(&[]), false).await.is_err(), "nothing approved: a.example itself is blocked");
     }
 }

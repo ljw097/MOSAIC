@@ -142,6 +142,16 @@ Three findings, all confirmed in the code. Regression tests: `crates/mosaic-net/
 | Medium | **Consensus replay and rollback.** Signed documents were accepted regardless of age; votes were counted across documents of different periods; `valid_after` and `epoch` were chosen independently; the start and service-lookup paths didn't check freshness | Votes counted only within one `valid_after`; the newest period that reaches the threshold wins. Every fetch path refuses documents more than three periods old (or in the future) and never goes back to an older period |
 | P3 | SOCKS5 password not verified | As documented: the username is an isolation key, not authentication; SOCKS binds to 127.0.0.1 |
 
+### Round 8 (external review, 0.4.0)
+
+| ID | Severity | Issue | Fix |
+|---|---|---|---|
+| F-01 | Medium | Approving plain HTTP for one site set a request-wide flag, so a redirect from that site to another plain-HTTP site was followed without asking (Rust and Python) | Approved sites are checked for every hop of a redirect chain; an unapproved target shows the HTTPS-only prompt for that site |
+| F-02 | Low (local) | The SOCKS5 proxy spawned a task per connection with no cap and waited forever for the handshake | 1024 concurrent connections; the handshake must finish within 10 s (Rust and Python) |
+
+Also in 0.4.0: Sybil resistance ([protocol §9a](protocol.md#9a-sybil-resistance)), which addresses limit 6 as far as
+a directory can without knowing the operators.
+
 ## Known limits, stated honestly
 
 1. **Not audited.** The Rust implementation forbids `unsafe` code, erases key material from memory when it is
@@ -162,11 +172,13 @@ Three findings, all confirmed in the code. Regression tests: `crates/mosaic-net/
 5. **Reliability.** Links are TCP, so packets don't vanish in normal operation. When a node fails or drops packets,
    the diamond absorbs up to n−k losses per message; beyond that the stream stalls and times out (120 s). There is no
    cell-level retransmission yet (roadmap).
-6. **Sybil attacks.** Descriptors carry verified IP addresses, authorities limit nodes per /24 and check
-   reachability, and clients group nodes by /16 and family. An attacker who rents addresses in many networks and
-   providers still gets many independent-looking nodes. Grouping by provider (ASN) needs routing data the network
-   doesn't have yet. A public network needs operator verification, bandwidth measurement and uptime-weighted
-   selection.
+6. **Sybil attacks.** Addresses are verified, nodes are limited per /24, per ASN and per hour, and clients group
+   by family, /16 and ASN, prefer nodes that authorities have seen online for weeks and weight the rest by age and
+   uptime ([protocol §9a](protocol.md#9a-sybil-resistance)). This raises the cost of a Sybil attack to many real
+   addresses in many networks and providers, kept online for weeks. It does not stop a patient, well-funded
+   attacker; that needs knowing the operators. Not measured yet: bandwidth (a node that answers probes but drops
+   traffic is only caught by the n−k redundancy). The ASN table is operator-supplied and only as good as its
+   source.
 7. **Key rotation.** Sphinx keys are fresh every epoch (1 h by default) and erased one epoch later (forward secrecy,
    with replay caches). Nodes whose clocks are far off drop packets (±1 epoch tolerated).
 8. **Browser compatibility.** The default mode runs no JavaScript, so single-page apps and some logins don't work.

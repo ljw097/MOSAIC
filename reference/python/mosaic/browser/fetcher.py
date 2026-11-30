@@ -266,17 +266,23 @@ class _Conn(http.client.HTTPConnection):
         self.sock = s
 
 
+HTTPS_ONLY_BLOCK = "HTTPS-only mode: blocked a plain-HTTP request/redirect: "
+
+
 def fetch(proxy: tuple[str, int], url: str, isolation: str, jar: CookieJar | None = None, top: str = "",
           method: str = "GET", body: bytes | None = None, extra: dict | None = None,
-          timeout: float = 120, max_redirects: int = 8, allow_insecure: bool = False,
+          timeout: float = 120, max_redirects: int = 8, insecure_sites=frozenset(),
           secure_hosts: frozenset = frozenset()) -> Response:
+    """insecure_sites: 사용자가 평문 HTTP를 허락한 사이트(eTLD+1). 리다이렉트마다 목적지 사이트로 다시 검사한다
+    (한 사이트의 허락이 다른 사이트로 번지지 않게, 외부 감사 F-01). Rust와 같다."""
+    from .psl import site_of
     for _ in range(max_redirects + 1):
         sp = urlsplit(url)
         if sp.scheme not in ("http", "https") or not sp.hostname:
             raise FetchError("unsupported URL")
-        if (sp.scheme == "http" and not sp.hostname.endswith(".mosaic") and not allow_insecure
+        if (sp.scheme == "http" and not sp.hostname.endswith(".mosaic") and site_of(sp.hostname) not in insecure_sites
                 and sp.hostname not in secure_hosts):
-            raise FetchError(f"HTTPS 전용 모드: 평문 HTTP로 가는 요청/리다이렉트를 막았습니다 ({url})")
+            raise FetchError(HTTPS_ONLY_BLOCK + url)
         port = sp.port or (443 if sp.scheme == "https" else 80)
         key = (sp.scheme, sp.hostname, port, isolation, proxy)
 

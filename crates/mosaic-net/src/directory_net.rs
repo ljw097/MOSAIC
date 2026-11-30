@@ -2,7 +2,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::net::IpAddr;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -17,6 +17,7 @@ use tokio::net::{TcpListener, TcpStream};
 use tokio::time::timeout;
 use zeroize::Zeroizing;
 
+use crate::sybil::{AsnDb, JoinLimiter, NodeRecord, StateFile};
 use crate::{epoch_len, NetError};
 
 pub const MAX_DOC: usize = 64 * 1024 * 1024;
@@ -240,9 +241,12 @@ struct AuthState {
     descs: HashMap<[u8; 16], Descriptor>,
     /// 노드별 등록 이력 (등록 시각, 기술자). 주기 문서는 "주기 시작 전 마지막 등록"으로 만든다.
     history: HashMap<[u8; 16], Vec<(u64, Descriptor)>>,
-    /// 주기별 노드 목록 캐시 (주기 시작, JSON 목록)
-    snap: Option<(u64, Vec<Value>)>,
+    /// 주기별 노드 목록 캐시 (주기 시작, JSON 목록, 노드 정보). 주기 안에서는 바뀌지 않는다.
+    snap: Option<(u64, Vec<Value>, Value)>,
     services: HashMap<String, ServiceDescriptor>,
+    /// 노드 신원별 관찰 기록 (Sybil 저항)
+    records: HashMap<[u8; 16], NodeRecord>,
+    joins: JoinLimiter,
 }
 
 impl AuthState {
@@ -257,23 +261,28 @@ impl AuthState {
         self.snap = None;
     }
 
-    /// 주기 start의 노드 목록: 노드마다 start 전에 등록된 마지막 기술자. 언제 계산해도 같은 결과다.
-    fn snapshot(&mut self, start: u64) -> Vec<Value> {
-        if let Some((s, v)) = &self.snap {
+    /// 주기 start의 노드 목록과 노드 정보: 노드마다 start 전에 등록된 마지막 기술자. 도달성 확인에 연달아 실패한
+    /// 노드는 뺀다. 주기의 첫 요청 때 한 번 계산해 그 주기 동안 그대로 쓴다 (주기 안에서 목록이 바뀌지 않게).
+    fn snapshot(&mut self, start: u64) -> (Vec<Value>, Value) {
+        if let Some((s, v, i)) = &self.snap {
             if *s == start {
-                return v.clone();
+                return (v.clone(), i.clone());
             }
         }
         let mut ids: Vec<&[u8; 16]> = self.history.keys().collect();
         ids.sort();
-        let out: Vec<Value> = ids
+        let chosen: Vec<&Descriptor> = ids
             .into_iter()
+            .filter(|id| self.records.get(*id).is_none_or(NodeRecord::alive))
             .filter_map(|id| self.history[id].iter().rev().find(|(t, _)| *t < start).map(|(_, d)| d))
             .filter(|d| start.saturating_sub(d.published) < D::DESCRIPTOR_TTL)
-            .map(Descriptor::to_json)
             .collect();
-        self.snap = Some((start, out.clone()));
-        out
+        let info: HashMap<[u8; 16], D::NodeInfo> =
+            chosen.iter().filter_map(|d| self.records.get(&d.node_id).map(|r| (d.node_id, r.info()))).collect();
+        let out: Vec<Value> = chosen.into_iter().map(Descriptor::to_json).collect();
+        let info = D::nodeinfo_json(&info);
+        self.snap = Some((start, out.clone(), info.clone()));
+        (out, info)
     }
 }
 
@@ -289,11 +298,31 @@ pub struct AdmissionPolicy {
     /// 처음 보는 (노드, 주소, 포트)마다 그 주소로 링크 핸드셰이크를 해서, 기술자의 링크 키를 가진 노드가 정말 그
     /// 주소에서 응답하는지 확인한다. 주소가 바뀌면 다시 확인한다.
     pub verify_reachability: bool,
+    /// 주소 → ASN 데이터. 있으면 노드 정보에 ASN을 싣고 (클라이언트가 같은 ASN을 한 그룹으로 본다) max_per_asn을 적용한다.
+    pub asn_db: Option<Arc<AsnDb>>,
+    /// ASN마다 받는 노드 수. 0 = 무제한.
+    pub max_per_asn: usize,
+    /// 한 시간에 받는 새 노드 신원 수. 0 = 무제한. 대량 등록을 늦춰, 나이 가중치와 함께 Sybil 비용을 올린다.
+    pub max_new_per_hour: usize,
+    /// 등록된 노드에 도달성 확인을 하는 간격. 0 = 하지 않는다 (가동률은 1로 둔다).
+    pub probe_interval: Duration,
+    /// 노드 기록을 저장할 파일 (다시 시작해도 나이·가동률 유지)
+    pub state_path: Option<PathBuf>,
 }
 
 impl Default for AdmissionPolicy {
     fn default() -> Self {
-        Self { max_per_subnet: 2, allowlist: None, allow_private_hosts: false, verify_reachability: true }
+        Self {
+            max_per_subnet: 2,
+            allowlist: None,
+            allow_private_hosts: false,
+            verify_reachability: true,
+            asn_db: None,
+            max_per_asn: 0,
+            max_new_per_hour: 30,
+            probe_interval: Duration::from_secs(600),
+            state_path: None,
+        }
     }
 }
 
@@ -318,11 +347,16 @@ pub struct Authority {
 impl Authority {
     pub fn new(sk: [u8; 32], policy: AdmissionPolicy) -> Arc<Self> {
         let pk = C::ed_public(&sk);
+        let mut st = AuthState::default();
+        if let Some(p) = &policy.state_path {
+            st.records = StateFile { path: p.clone() }.load();
+            tracing::info!("authority: {} node records loaded from {}", st.records.len(), p.display());
+        }
         Arc::new(Self {
             sk: Zeroizing::new(sk),
             pk,
             policy,
-            state: Mutex::new(AuthState::default()),
+            state: Mutex::new(st),
             reached: Mutex::new(HashMap::new()),
             probing: tokio::sync::Semaphore::new(32),
         })
@@ -339,6 +373,15 @@ impl Authority {
         if ip.is_unspecified() || d.port == 0 {
             return false;
         }
+        if let Some(asn) = self.asn_of(&ip).filter(|a| *a != 0 && self.policy.max_per_asn != 0) {
+            let same = st
+                .descs
+                .values()
+                .filter(|x| x.node_id != d.node_id && x.host_ip().and_then(|i| self.asn_of(&i)) == Some(asn));
+            if same.count() >= self.policy.max_per_asn {
+                return false;
+            }
+        }
         let Some(net) = subnet(&ip) else { return self.policy.allow_private_hosts };
         if self.policy.max_per_subnet == 0 {
             return true;
@@ -348,6 +391,68 @@ impl Authority {
             .filter(|x| x.node_id != d.node_id && x.host_ip().and_then(|i| subnet(&i)).as_deref() == Some(net.as_str()))
             .count()
             < self.policy.max_per_subnet
+    }
+
+    fn asn_of(&self, ip: &IpAddr) -> Option<u32> {
+        self.policy.asn_db.as_ref().map(|db| db.lookup(*ip))
+    }
+
+    /// 노드 기록 저장 (상태 파일이 있으면)
+    fn save_state(&self) {
+        let (Some(p), Ok(st)) = (&self.policy.state_path, self.state.lock()) else { return };
+        let records = st.records.clone();
+        drop(st);
+        if let Err(e) = (StateFile { path: p.clone() }).save(&records) {
+            tracing::warn!("authority: could not save state to {}: {e}", p.display());
+        }
+    }
+
+    /// 등록된 노드마다 도달성 확인을 한 번 한다 (가동률·연속 실패 갱신). 결과는 다음 주기 문서부터 반영된다.
+    pub async fn probe_all(&self) {
+        let targets: Vec<Descriptor> =
+            self.state.lock().map(|st| st.descs.values().cloned().collect()).unwrap_or_default();
+        let sem = Arc::new(tokio::sync::Semaphore::new(32));
+        let mut tasks = vec![];
+        for d in targets {
+            let sem = sem.clone();
+            tasks.push(tokio::spawn(async move {
+                let _p = sem.acquire().await;
+                let x: Option<[u8; 32]> = d.link_pk.as_slice().try_into().ok();
+                let ok = match x {
+                    Some(x) => matches!(
+                        timeout(Duration::from_secs(5), crate::link::connect(&d.host, d.port, &x, &d.mlkem_pk)).await,
+                        Ok(Ok(_))
+                    ),
+                    None => false,
+                };
+                (d.node_id, ok)
+            }));
+        }
+        let mut results = vec![];
+        for t in tasks {
+            if let Ok(r) = t.await {
+                results.push(r);
+            }
+        }
+        if let Ok(mut st) = self.state.lock() {
+            let now = unix_now();
+            for (id, ok) in results {
+                st.records.entry(id).or_insert_with(|| NodeRecord::new(now, 0)).probe(ok);
+            }
+            // 오래 등록하지 않은 신원은 잊는다 (기술자 TTL의 30배 ≈ 30일)
+            let keep: HashSet<[u8; 16]> = st.descs.keys().copied().collect();
+            st.records.retain(|id, r| keep.contains(id) || now.saturating_sub(r.first_seen) < 30 * D::DESCRIPTOR_TTL);
+        }
+        self.save_state();
+    }
+
+    /// (성숙한 노드 수, 기록된 노드 수) — 지표용
+    pub fn record_counts(&self) -> (usize, usize) {
+        let now = unix_now();
+        self.state
+            .lock()
+            .map(|st| (st.records.values().filter(|r| r.info().mature(now)).count(), st.records.len()))
+            .unwrap_or((0, 0))
     }
 
     /// 기술자의 주소에서 그 링크 키를 가진 노드가 응답하는가.
@@ -387,12 +492,27 @@ impl Authority {
         if !pre || !self.reachable(&d).await {
             return json!({"ok": false});
         }
-        let Ok(mut st) = self.state.lock() else { return json!({"ok": false}) };
-        if !self.admit(&st, &d) {
-            return json!({"ok": false}); // 확인하는 동안 같은 대역이 찼다
-        }
-        if st.descs.get(&d.node_id).is_none_or(|o| o.published <= d.published) {
-            st.add(d, now);
+        let new_identity = {
+            let Ok(mut st) = self.state.lock() else { return json!({"ok": false}) };
+            if !self.admit(&st, &d) {
+                return json!({"ok": false}); // 확인하는 동안 같은 대역이 찼다
+            }
+            let new_identity = !st.records.contains_key(&d.node_id);
+            if new_identity && !st.joins.admit(now, self.policy.max_new_per_hour) {
+                tracing::info!("authority: new-identity rate limit reached; registration deferred");
+                return json!({"ok": false});
+            }
+            let asn = d.host_ip().and_then(|i| self.asn_of(&i)).unwrap_or(0);
+            let r = st.records.entry(d.node_id).or_insert_with(|| NodeRecord::new(now, asn));
+            r.asn = asn; // 주소가 바뀌었을 수 있다
+            r.fails = 0; // 방금 도달성을 확인했다
+            if st.descs.get(&d.node_id).is_none_or(|o| o.published <= d.published) {
+                st.add(d, now);
+            }
+            new_identity
+        };
+        if new_identity {
+            self.save_state();
         }
         json!({"ok": true})
     }
@@ -431,7 +551,7 @@ impl Authority {
         let now = unix_now();
         let start = crate::period_start();
         let Ok(mut st) = self.state.lock() else { return json!({}) };
-        let descs = st.snapshot(start);
+        let (descs, nodeinfo) = st.snapshot(start);
         let mut svcs: Vec<&ServiceDescriptor> =
             st.services.values().filter(|d| now.saturating_sub(d.published) < 3600).collect();
         svcs.sort_by(|a, b| a.address.cmp(&b.address));
@@ -440,11 +560,21 @@ impl Authority {
             "valid_after": start,
             "descriptors": descs,
             "services": svcs.iter().map(|d| d.to_json()).collect::<Vec<_>>(),
+            "nodeinfo": nodeinfo,
         });
         sign_document(&self.sk, &doc)
     }
 
     pub async fn serve(self: Arc<Self>, listener: TcpListener) {
+        if !self.policy.probe_interval.is_zero() {
+            let me = self.clone();
+            tokio::spawn(async move {
+                loop {
+                    tokio::time::sleep(me.policy.probe_interval).await;
+                    me.probe_all().await;
+                }
+            });
+        }
         let conns = Arc::new(tokio::sync::Semaphore::new(AUTH_MAX_CONNS));
         loop {
             let Ok((stream, _)) = listener.accept().await else { continue };

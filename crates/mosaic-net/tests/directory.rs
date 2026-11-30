@@ -118,6 +118,7 @@ fn consensus(nodes: Vec<Descriptor>) -> Consensus {
         services: HashMap::new(),
         valid_after: 0,
         groups: HashMap::new(),
+        info: HashMap::new(),
     };
     c.assign_layers();
     c
@@ -143,10 +144,20 @@ fn family_and_subnet_grouping_limits_fanout() {
     for i in 0..3 {
         nodes.push(new("mix", &format!("10.0.1.{i}"), 1));
     }
-    let c = consensus(nodes);
+    let mut c = consensus(nodes);
+    // Layers are assigned by hash of random ids; fix them so each layer has two of A's mixes and one independent.
+    let (mut a, mut b) = (0, 0);
+    let mut ids: Vec<[u8; 16]> = c.nodes.values().filter(|d| d.role == "mix").map(|d| d.node_id).collect();
+    ids.sort();
+    for id in ids {
+        let d = c.nodes.get_mut(&id).unwrap();
+        let n = if d.family == "opA" { &mut a } else { &mut b };
+        d.layer = (*n % 3) as i32;
+        *n += 1;
+    }
     let none = HashSet::new();
     let cap = independent_capacity(&c, None, &none);
-    assert!(cap >= 1);
+    assert_eq!(cap, 1, "four groups (A + three) can't carry two paths of three distinct groups each");
     for _ in 0..50 {
         assert_disjoint(&c, &plan_paths(&c, cap, None, &none).unwrap(), &none);
     }
@@ -250,7 +261,15 @@ async fn serve(a: std::sync::Arc<Authority>) -> AuthoritySpec {
 }
 
 fn policy(max_per_subnet: usize, allowlist: Option<HashSet<Vec<u8>>>, private: bool) -> AdmissionPolicy {
-    AdmissionPolicy { max_per_subnet, allowlist, allow_private_hosts: private, verify_reachability: false }
+    AdmissionPolicy {
+        max_per_subnet,
+        allowlist,
+        allow_private_hosts: private,
+        verify_reachability: false,
+        max_new_per_hour: 0,
+        probe_interval: std::time::Duration::ZERO,
+        ..Default::default()
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]
