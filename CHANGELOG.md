@@ -2,6 +2,20 @@
 
 All notable changes. The release workflow uses the section of the tagged version as the release notes.
 
+## 0.4.5 — 2026-11-30
+
+Fixes from an external static review (threat model, round 12).
+
+### Security
+- **Browser connection pool bounded globally (BR-01):** at most 64 idle connections in total; expired connections
+  and empty keys are purged on every access; the oldest idle connection is closed first.
+- **Cookie jar bounded (BR-02):** 4 KB per cookie, 180 per site, 10 000 cookies and 16 MB in total; the least
+  recently used sites lose cookies first.
+- **`cargo audit` is a CI gate (CI-01):** failures block CI; exceptions only by advisory ID in `.cargo/audit.toml`
+  with a reason and review date; a weekly scheduled audit of `main`.
+- **CSPRNG failure handling documented (CRYPTO-01):** the process stops (fail-closed) after logging why; the comment
+  that said otherwise was wrong.
+
 ## 0.4.4 — 2026-11-30
 
 ### Security

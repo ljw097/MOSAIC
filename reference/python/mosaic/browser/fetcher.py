@@ -84,12 +84,21 @@ class _Cookie:
     expires: float | None          # None = 세션 쿠키 (메모리에만 있으므로 셸을 닫으면 어차피 사라진다)
 
 
+MAX_COOKIE_BYTES = 4096            # 쿠키 하나(이름+값) (Rust와 같다)
+MAX_COOKIES_PER_SITE = 180
+MAX_COOKIES_TOTAL = 10_000
+MAX_COOKIE_BYTES_TOTAL = 16 << 20
+MAX_IDLE_TOTAL = 64                # 모든 키를 합친 유휴 연결 수
+
+
 @dataclass
 class CookieJar:
     """최상위 사이트별로 분리된 메모리 쿠키 저장소 (first-party isolation). 디스크에 남지 않는다.
     RFC 6265bis의 Domain·Path·Expires·Max-Age·Secure 규칙을 따른다. 공개 접미사 판정은 PSL을 쓴다."""
     jars: dict[str, dict[tuple[str, str, str], _Cookie]] = field(default_factory=dict)   # top → (domain, path, name)
     lock: threading.Lock = field(default_factory=threading.Lock)
+    _used: dict[str, int] = field(default_factory=dict)       # 사이트 → 마지막 사용 (LRU)
+    _tick: object = field(default_factory=lambda: __import__("itertools").count())
 
     @staticmethod
     def _domain_match(host: str, domain: str, host_only: bool) -> bool:
@@ -120,7 +129,10 @@ class CookieJar:
         host, now = normalize(host), time.time()
         with self.lock:
             j = self.jars.setdefault(top, {})
+            self._used[top] = next(self._tick)
             for sc in set_cookies:
+                if len(sc) > 2 * MAX_COOKIE_BYTES:
+                    continue
                 parts = [p.strip() for p in sc.split(";")]
                 if "=" not in parts[0]:
                     continue
@@ -163,13 +175,39 @@ class CookieJar:
                 if expires is not None and expires <= now:
                     j.pop(key, None)               # 삭제 요청
                     continue
+                if len(name) + len(value) > MAX_COOKIE_BYTES:
+                    continue                       # 너무 큰 쿠키는 저장하지 않는다
+                j.pop(key, None)
                 j[key] = _Cookie(value, is_secure, host_only, expires)
-                if len(j) > 3000:                  # 사이트당 상한
+                while len(j) > MAX_COOKIES_PER_SITE:   # 사이트당 상한: 가장 오래된 것부터
                     j.pop(next(iter(j)))
+            self._enforce_totals(top)
+
+    def _enforce_totals(self, current: str):
+        """전체 상한: 만료와 빈 사이트를 지우고, 넘으면 가장 오래 쓰지 않은 사이트의 가장 오래된 쿠키부터 버린다."""
+        now = time.time()
+        for t in list(self.jars):
+            self.jars[t] = {k: c for k, c in self.jars[t].items() if c.expires is None or c.expires > now}
+            if not self.jars[t]:
+                del self.jars[t]
+                self._used.pop(t, None)
+        size = lambda k, c: len(k[0]) + len(k[1]) + len(k[2]) + len(c.value) + 32     # noqa: E731
+        count = sum(len(j) for j in self.jars.values())
+        total = sum(size(k, c) for j in self.jars.values() for k, c in j.items())
+        while count > MAX_COOKIES_TOTAL or total > MAX_COOKIE_BYTES_TOTAL:
+            site = min(self.jars, key=lambda t: (t == current, self._used.get(t, 0)))
+            j = self.jars[site]
+            k = next(iter(j))
+            total -= size(k, j.pop(k))
+            count -= 1
+            if not j:
+                del self.jars[site]
+                self._used.pop(site, None)
 
     def clear(self):
         with self.lock:
             self.jars.clear()
+            self._used.clear()
 
 
 def _inflate(data: bytes, wbits: int) -> bytes:
@@ -211,9 +249,24 @@ class ConnPool:
         self.lock = threading.Lock()
         self.stats = {"new": 0, "reused": 0, "retried": 0}
 
+    def _purge(self, now: float):
+        """만료된 연결을 닫고 빈 키를 지운다 (풀에 손댈 때마다)."""
+        for k in list(self.idle):
+            keep = []
+            for conn, t in self.idle[k]:
+                if now - t < self.ttl and conn.sock is not None:
+                    keep.append((conn, t))
+                else:
+                    conn.close()
+            if keep:
+                self.idle[k] = keep
+            else:
+                del self.idle[k]
+
     def get(self, key: tuple, factory) -> tuple["_Conn", bool]:
         now = time.monotonic()
         with self.lock:
+            self._purge(now)
             lst = self.idle.get(key, [])
             while lst:
                 conn, t = lst.pop()
@@ -225,12 +278,21 @@ class ConnPool:
         return factory(), False
 
     def put(self, key: tuple, conn: "_Conn"):
+        """키마다 max_idle개, 모두 합쳐 MAX_IDLE_TOTAL개까지. 넘치면 가장 오래 쉰 연결을 닫는다. Rust와 같다."""
+        now = time.monotonic()
         with self.lock:
+            self._purge(now)
             lst = self.idle.setdefault(key, [])
-            if len(lst) < self.max_idle:
-                lst.append((conn, time.monotonic()))
+            if len(lst) >= self.max_idle:
+                conn.close()
                 return
-        conn.close()
+            lst.append((conn, now))
+            while sum(len(v) for v in self.idle.values()) > MAX_IDLE_TOTAL:
+                k = min(self.idle, key=lambda x: min(t for _, t in self.idle[x]))
+                i = min(range(len(self.idle[k])), key=lambda n: self.idle[k][n][1])
+                self.idle[k].pop(i)[0].close()
+                if not self.idle[k]:
+                    del self.idle[k]
 
     def drop(self, isolation: str):
         """한 격리 키(사이트)의 유휴 연결만 닫는다."""

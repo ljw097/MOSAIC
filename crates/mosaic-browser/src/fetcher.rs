@@ -164,10 +164,24 @@ struct Cookie {
 /// 최상위 사이트 하나의 쿠키: (도메인, 경로, 이름) → 쿠키
 type SiteJar = HashMap<(String, String, String), Cookie>;
 
+/// 쿠키 하나(이름 + 값)의 최대 바이트. 넘는 쿠키는 저장하지 않는다 (RFC 6265bis 권고 크기).
+pub const MAX_COOKIE_BYTES: usize = 4096;
+/// 사이트 하나의 쿠키 수 (넘으면 가장 오래된 것부터 버린다)
+pub const MAX_COOKIES_PER_SITE: usize = 180;
+/// 모든 사이트를 합친 쿠키 수와 바이트 (넘으면 가장 오래 쓰지 않은 사이트의 쿠키부터 버린다)
+pub const MAX_COOKIES_TOTAL: usize = 10_000;
+pub const MAX_COOKIE_BYTES_TOTAL: usize = 16 << 20;
+
 #[derive(Default)]
 pub struct CookieJar {
     jars: Mutex<HashMap<String, SiteJar>>,
+    /// 사이트별 마지막 사용 순번 (LRU)
+    used: Mutex<HashMap<String, u64>>,
     seq: std::sync::atomic::AtomicU64,
+}
+
+fn cookie_size(k: &(String, String, String), c: &Cookie) -> usize {
+    k.0.len() + k.1.len() + k.2.len() + c.value.len() + 32
 }
 
 fn now_f() -> f64 {
@@ -195,6 +209,7 @@ impl CookieJar {
         let now = now_f();
         let Ok(mut jars) = self.jars.lock() else { return String::new() };
         let Some(j) = jars.get_mut(top) else { return String::new() };
+        self.touch(top);
         j.retain(|_, c| c.expires.is_none_or(|e| e > now));
         let path = if path.is_empty() { "/" } else { path };
         let mut hits: Vec<(&(String, String, String), &Cookie)> = j
@@ -214,7 +229,7 @@ impl CookieJar {
             let mut parts = sc.split(';').map(str::trim);
             let Some((name, value)) = parts.next().and_then(|p| p.split_once('=')) else { continue };
             let (name, value) = (name.trim(), value.trim());
-            if name.is_empty() {
+            if name.is_empty() || name.len() + value.len() > MAX_COOKIE_BYTES || sc.len() > 2 * MAX_COOKIE_BYTES {
                 continue;
             }
             let attrs: HashMap<String, String> = parts
@@ -264,22 +279,72 @@ impl CookieJar {
             }
             let seq = self.seq.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             j.insert(key, Cookie { value: value.to_string(), secure: is_secure, host_only, expires, seq });
-            if j.len() > 3000 {
-                if let Some(oldest) = j.iter().min_by_key(|(_, c)| c.seq).map(|(k, _)| k.clone()) {
-                    j.remove(&oldest);
-                }
+            while j.len() > MAX_COOKIES_PER_SITE {
+                let Some(oldest) = j.iter().min_by_key(|(_, c)| c.seq).map(|(k, _)| k.clone()) else { break };
+                j.remove(&oldest);
             }
         }
+        self.touch(top);
+        Self::enforce_totals(&mut jars, &self.used, top);
+    }
+
+    fn touch(&self, top: &str) {
+        let n = self.seq.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        if let Ok(mut u) = self.used.lock() {
+            u.insert(top.to_string(), n);
+        }
+    }
+
+    /// 전체 상한: 만료된 쿠키와 빈 사이트를 지우고, 그래도 넘으면 가장 오래 쓰지 않은 사이트(지금 사이트는 마지막)의
+    /// 가장 오래된 쿠키부터 버린다.
+    fn enforce_totals(jars: &mut HashMap<String, SiteJar>, used: &Mutex<HashMap<String, u64>>, current: &str) {
+        let now = now_f();
+        for j in jars.values_mut() {
+            j.retain(|_, c| c.expires.is_none_or(|e| e > now));
+        }
+        jars.retain(|_, j| !j.is_empty());
+        let Ok(mut used) = used.lock() else { return };
+        used.retain(|k, _| jars.contains_key(k));
+        let (mut count, mut bytes) = (0usize, 0usize);
+        for j in jars.values() {
+            count += j.len();
+            bytes += j.iter().map(|(k, c)| cookie_size(k, c)).sum::<usize>();
+        }
+        while count > MAX_COOKIES_TOTAL || bytes > MAX_COOKIE_BYTES_TOTAL {
+            let victim =
+                jars.keys().min_by_key(|k| (k.as_str() == current, used.get(*k).copied().unwrap_or(0))).cloned();
+            let Some(site) = victim else { break };
+            let Some(j) = jars.get_mut(&site) else { break };
+            let Some(old) = j.iter().min_by_key(|(_, c)| c.seq).map(|(k, _)| k.clone()) else { break };
+            if let Some(c) = j.remove(&old) {
+                count -= 1;
+                bytes -= cookie_size(&old, &c);
+            }
+            if j.is_empty() {
+                jars.remove(&site);
+                used.remove(&site);
+            }
+        }
+    }
+
+    /// (쿠키 수, 사이트 수) — 테스트·지표용
+    pub fn totals(&self) -> (usize, usize) {
+        self.jars.lock().map(|j| (j.values().map(HashMap::len).sum(), j.len())).unwrap_or((0, 0))
     }
 
     pub fn clear(&self) {
         if let Ok(mut j) = self.jars.lock() {
             j.clear();
         }
+        if let Ok(mut u) = self.used.lock() {
+            u.clear();
+        }
     }
 }
 
 // ---------------------------------------------------------------- 연결 풀
+/// 모든 키를 합친 유휴 연결 수 (키 수도 이것으로 묶인다)
+pub const MAX_IDLE_TOTAL: usize = 64;
 type PoolKey = (String, String, u16, String);
 
 pub struct ConnPool {
@@ -303,25 +368,60 @@ impl Default for ConnPool {
 }
 
 impl ConnPool {
-    fn take(&self, key: &PoolKey) -> Option<Conn> {
-        let mut idle = self.idle.lock().ok()?;
-        let lst = idle.get_mut(key)?;
-        while let Some((c, t)) = lst.pop() {
-            if t.elapsed() < self.ttl {
-                self.reused.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                return Some(c);
-            }
+    /// 만료된 연결을 닫고 빈 키를 지운다 (풀에 손댈 때마다)
+    fn purge(&self, idle: &mut HashMap<PoolKey, Vec<(Conn, Instant)>>) {
+        for lst in idle.values_mut() {
+            lst.retain(|(_, t)| t.elapsed() < self.ttl);
         }
-        None
+        idle.retain(|_, l| !l.is_empty());
     }
 
+    fn take(&self, key: &PoolKey) -> Option<Conn> {
+        let mut idle = self.idle.lock().ok()?;
+        self.purge(&mut idle);
+        let lst = idle.get_mut(key)?;
+        let c = lst.pop().map(|(c, _)| c);
+        if lst.is_empty() {
+            idle.remove(key);
+        }
+        if c.is_some() {
+            self.reused.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        }
+        c
+    }
+
+    /// 키마다 max_idle개, 모두 합쳐 MAX_IDLE_TOTAL개까지. 넘치면 가장 오래 쉰 연결을 닫는다.
     fn put(&self, key: PoolKey, c: Conn) {
         if let Ok(mut idle) = self.idle.lock() {
-            let lst = idle.entry(key).or_default();
-            if lst.len() < self.max_idle {
-                lst.push((c, Instant::now()));
+            self.purge(&mut idle);
+            if idle.get(&key).is_some_and(|l| l.len() >= self.max_idle) {
+                return;
+            }
+            idle.entry(key).or_default().push((c, Instant::now()));
+            while idle.values().map(Vec::len).sum::<usize>() > MAX_IDLE_TOTAL {
+                let Some(k) = idle
+                    .iter()
+                    .filter_map(|(k, l)| l.iter().map(|x| x.1).min().map(|t| (k.clone(), t)))
+                    .min_by_key(|x| x.1)
+                    .map(|x| x.0)
+                else {
+                    break;
+                };
+                if let Some(l) = idle.get_mut(&k) {
+                    if let Some(i) = l.iter().enumerate().min_by_key(|(_, x)| x.1).map(|(i, _)| i) {
+                        l.remove(i);
+                    }
+                    if l.is_empty() {
+                        idle.remove(&k);
+                    }
+                }
             }
         }
+    }
+
+    /// (유휴 연결 수, 키 수) — 테스트·지표용
+    pub fn idle_counts(&self) -> (usize, usize) {
+        self.idle.lock().map(|i| (i.values().map(Vec::len).sum(), i.len())).unwrap_or((0, 0))
     }
 
     /// 한 격리 키(사이트)의 유휴 연결만 닫는다.
@@ -726,5 +826,67 @@ mod redirect_tests {
         let r = f.fetch(rq(&["a.example", "b.example"]), false).await.unwrap();
         assert_eq!(r.body, b"ok");
         assert!(f.fetch(rq(&[]), false).await.is_err(), "nothing approved: a.example itself is blocked");
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod limit_tests {
+    use super::*;
+
+    fn conn() -> Conn {
+        let (a, _b) = tokio::io::duplex(64);
+        Conn { io: Box::pin(a), buf: vec![] }
+    }
+
+    /// BR-01: idle connections are capped in total (and so are pool keys), not only per key.
+    #[tokio::test]
+    async fn pool_is_bounded_globally() {
+        let p = ConnPool::default();
+        for i in 0..500 {
+            p.put(("https".into(), format!("h{i}.example"), 443, format!("site:s{}", i % 37)), conn());
+        }
+        let (n, keys) = p.idle_counts();
+        assert!(n <= MAX_IDLE_TOTAL && keys <= MAX_IDLE_TOTAL, "{n} idle, {keys} keys");
+        // the newest connections survive; the oldest were closed
+        assert!(p.take(&("https".into(), "h499.example".into(), 443, "site:s18".into())).is_some());
+        assert!(p.take(&("https".into(), "h0.example".into(), 443, "site:s0".into())).is_none());
+    }
+
+    #[tokio::test]
+    async fn expired_connections_and_empty_keys_are_purged() {
+        let p = ConnPool { ttl: Duration::from_millis(50), ..ConnPool::default() };
+        for i in 0..10 {
+            p.put(("http".into(), format!("h{i}"), 80, "x".into()), conn());
+        }
+        tokio::time::sleep(Duration::from_millis(80)).await;
+        p.put(("http".into(), "fresh".into(), 80, "x".into()), conn());
+        assert_eq!(p.idle_counts(), (1, 1), "expired ones closed and their keys removed on the next access");
+    }
+
+    /// BR-02: cookies are bounded per cookie, per site and in total; the least recently used sites lose cookies first.
+    #[test]
+    fn cookie_jar_is_bounded() {
+        let j = CookieJar::default();
+        j.store("big.example", "big.example", &[format!("a={}", "x".repeat(MAX_COOKIE_BYTES))], true, "/");
+        assert_eq!(j.totals().0, 0, "an oversized cookie is not stored");
+        let many: Vec<String> = (0..500).map(|i| format!("c{i}=v")).collect();
+        j.store("one.example", "one.example", &many, true, "/");
+        assert_eq!(j.totals().0, MAX_COOKIES_PER_SITE);
+        for s in 0..80 {
+            let site = format!("s{s}.example");
+            j.store(&site, &site, &many, true, "/");
+        }
+        let (count, _) = j.totals();
+        assert!(count <= MAX_COOKIES_TOTAL, "{count} cookies in total");
+        assert_eq!(
+            j.header("s79.example", "s79.example", true, "/").split("; ").count(),
+            MAX_COOKIES_PER_SITE,
+            "the site in use keeps its cookies"
+        );
+        assert!(
+            j.header("one.example", "one.example", true, "/").is_empty(),
+            "the least recently used site was evicted first"
+        );
     }
 }

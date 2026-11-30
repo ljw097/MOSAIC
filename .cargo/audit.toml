@@ -1,0 +1,14 @@
+# cargo audit configuration (CI fails on any advisory not listed here).
+#
+# Policy for exceptions: add an advisory only when it can't be fixed yet AND it doesn't affect MOSAIC, with
+#   - the RUSTSEC id,
+#   - a one-line reason (why it doesn't apply, or what blocks the fix),
+#   - a review date; remove or re-justify the entry by then.
+# Example:
+#   ignore = [
+#     "RUSTSEC-0000-0000",  # reason: ...; review by 2027-01-31
+#   ]
+
+[advisories]
+ignore = []
+informational_warnings = ["unmaintained", "unsound", "yanked"]
