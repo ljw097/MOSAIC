@@ -281,4 +281,60 @@ mod tests {
         let old = seal(&srv.k_up.clone(), T_UP, &conn, b"downgrade", &[]);
         assert!(srv.open(&old).is_err());
     }
+
+    fn pair() -> ([u8; 32], DecapKey, ClientSession, ServerSession, Vec<u8>) {
+        let (x_sk, x_pk) = C::x25519_keygen();
+        let (_s, kem) = C::mlkem_keygen();
+        let mut cli = ClientSession::new([3u8; 16], &x_pk, &C::mlkem_public(&kem)).unwrap();
+        let init = cli.seal(b"open");
+        let (srv, _) = ServerSession::accept(&init, &x_sk, &kem).unwrap();
+        (*x_sk, kem, cli, srv, init)
+    }
+
+    /// 녹화한 트래픽 + 나중에 유출된 서비스 장기 키: INIT(접속 요청)만 풀리고, 래칫 뒤의 데이터는 풀리지 않는다.
+    #[test]
+    fn ratchet_protects_data_after_long_term_key_compromise() {
+        let (x_sk, kem, mut cli, mut srv, init) = pair();
+        let down_r = srv.seal(b"CONNECTED");
+        let later_down = srv.seal(b"server secret");
+        assert_eq!((down_r[0], later_down[0]), (T_DOWN_R, T_DOWN2));
+        assert_eq!(cli.open(&down_r).unwrap(), b"CONNECTED");
+        assert!(cli.ratcheted() && cli.e_sk.is_none() && cli.ek.is_none(), "one-time secrets erased");
+        let up = cli.seal(b"client secret");
+        assert_eq!(up[0], T_UP2);
+        assert_eq!(srv.open(&up).unwrap(), b"client secret");
+        assert_eq!(cli.open(&later_down).unwrap(), b"server secret");
+
+        // 공격자는 장기 키로 INIT을 다시 수락할 수 있다 (접속 요청 셀은 풀린다)
+        let (stolen, pt) = ServerSession::accept(&init, &x_sk, &kem).unwrap();
+        assert_eq!(pt, b"open");
+        // 래칫 전 키(k_up, k_down)를 직접 계산해도 래칫 뒤 메시지는 열리지 않는다
+        let e_pk: [u8; 32] = init[HDR_LEN..HDR_LEN + 32].try_into().unwrap();
+        let ct = &init[HDR_LEN + 32..HDR_LEN + INIT_EXTRA];
+        let ss1 = C::x25519(&x_sk, &e_pk).unwrap();
+        let ss2 = C::mlkem_decaps(&kem, ct).unwrap();
+        let (k_up, k_down) = keys(&ss1, &*ss2, &[3u8; 16], &e_pk, ct, &C::x25519_pub(&x_sk));
+        for (msg, extra) in [(&up, 0), (&later_down, 0), (&down_r, RATCHET_EXTRA)] {
+            for k in [&k_up, &k_down, &stolen.k2_up, &stolen.k2_down] {
+                assert!(open(k, msg, extra).is_err());
+            }
+        }
+        // 다시 수락해도 같은 래칫 키를 얻지 못한다 (서비스의 일회용 키는 무작위이고 지워졌다)
+        assert_ne!(*stolen.k2_up, *srv.k2_up);
+    }
+
+    /// 녹화한 INIT을 10분 뒤에 재전송하면 거부된다.
+    #[test]
+    fn stale_init_rejected() {
+        let (x_sk, x_pk) = C::x25519_keygen();
+        let (_s, kem) = C::mlkem_keygen();
+        let cli = ClientSession::new([4u8; 16], &x_pk, &C::mlkem_public(&kem)).unwrap();
+        let mut pt = (now() - INIT_MAX_AGE - 60).to_be_bytes().to_vec();
+        pt.extend_from_slice(&cli.ek_pk);
+        pt.extend_from_slice(b"old");
+        let mut extra = cli.e_pk.to_vec();
+        extra.extend_from_slice(&cli.ct);
+        let old = seal(&cli.k_up, T_INIT, &cli.conn, &pt, &extra);
+        assert!(matches!(ServerSession::accept(&old, &x_sk, &kem), Err(Error::E2e(_))));
+    }
 }

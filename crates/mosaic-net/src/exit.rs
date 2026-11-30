@@ -69,6 +69,8 @@ pub struct ExitService {
     endpoint_links: tokio::sync::Mutex<HashMap<EndpointKey, Arc<LinkTx>>>,
     pub fragments_seen: std::sync::atomic::AtomicU64,
     pub endpoint_relayed: std::sync::atomic::AtomicU64,
+    #[cfg(feature = "test-hooks")]
+    pub hooks: crate::hooks::ExitHooks,
 }
 
 impl ExitService {
@@ -84,6 +86,8 @@ impl ExitService {
             endpoint_links: tokio::sync::Mutex::new(HashMap::new()),
             fragments_seen: 0.into(),
             endpoint_relayed: 0.into(),
+            #[cfg(feature = "test-hooks")]
+            hooks: Default::default(),
         });
         let weak = Arc::downgrade(&me);
         tokio::spawn(async move {
@@ -407,6 +411,10 @@ impl ExitService {
     pub fn on_endpoint_payload(self: &Arc<Self>, payload: &[u8]) {
         let Ok(body) = S::check_integrity(payload) else { return };
         let Some((host, port, fp, frag)) = parse_entry(body) else { return };
+        #[cfg(feature = "test-hooks")]
+        if !crate::hooks::filter(&self.hooks.on_endpoint_fragment, &frag) {
+            return;
+        }
         let me = self.clone();
         tokio::spawn(async move { me.to_endpoint(host, port, fp, frag).await });
     }

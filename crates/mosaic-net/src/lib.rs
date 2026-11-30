@@ -11,6 +11,8 @@ pub mod directory_net;
 pub mod e2e_rx;
 pub mod endpoint;
 pub mod exit;
+#[cfg(feature = "test-hooks")]
+pub mod hooks;
 pub mod link;
 pub mod node;
 pub mod service;

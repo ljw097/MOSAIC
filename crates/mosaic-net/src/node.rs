@@ -46,6 +46,7 @@ pub struct NodeConfig {
 /// epoch 키 하나의 수명 동안 본 모든 태그. 절대 잊지 않고, 가득 차면 거부한다.
 struct ReplayCache {
     tags: HashSet<[u8; 16]>,
+    limit: usize,
 }
 
 enum Verdict {
@@ -61,7 +62,7 @@ impl ReplayCache {
         if self.tags.contains(&t) {
             return Verdict::Replay;
         }
-        if self.tags.len() >= REPLAY_LIMIT {
+        if self.tags.len() >= self.limit {
             return Verdict::Full;
         }
         self.tags.insert(t);
@@ -102,6 +103,8 @@ pub struct Node {
     pub stats: NodeStats,
     /// 알 수 없는 다음 홉을 만났을 때의 즉시 갱신 (2초에 한 번까지).
     stale_refresh: tokio::sync::Mutex<Option<Instant>>,
+    #[cfg(feature = "test-hooks")]
+    pub hooks: crate::hooks::NodeHooks,
 }
 
 impl Node {
@@ -128,6 +131,8 @@ impl Node {
             exit,
             stats: NodeStats::default(),
             stale_refresh: tokio::sync::Mutex::new(None),
+            #[cfg(feature = "test-hooks")]
+            hooks: Default::default(),
         });
         node.rotate();
         // 출구 서비스가 내보내는 SURB 응답 패킷을 망으로
@@ -153,7 +158,7 @@ impl Node {
         for x in [e, e + 1] {
             if let std::collections::btree_map::Entry::Vacant(v) = keys.entry(x) {
                 v.insert(Arc::new(HopKey::generate()));
-                reps.insert(x, ReplayCache { tags: HashSet::new() });
+                reps.insert(x, ReplayCache { tags: HashSet::new(), limit: REPLAY_LIMIT });
                 changed = true;
             }
         }
@@ -320,7 +325,39 @@ impl Node {
         }
     }
 
+    /// (테스트) 지금 보관 중인 epoch 키
+    #[cfg(feature = "test-hooks")]
+    pub fn test_epoch_keys(&self) -> Vec<(u64, Arc<HopKey>)> {
+        self.epoch_keys.lock().map(|k| k.iter().map(|(x, k)| (*x, k.clone())).collect()).unwrap_or_default()
+    }
+
+    /// (테스트) 시작하지 않은 노드의 epoch 키를 준비한다
+    #[cfg(feature = "test-hooks")]
+    pub fn test_rotate(&self) -> bool {
+        self.rotate()
+    }
+
+    /// (테스트) 게이트웨이 우편함에 본문을 넣는다
+    #[cfg(feature = "test-hooks")]
+    pub fn test_put_mailbox(&self, id: [u8; 16], body: Vec<u8>) {
+        if let Ok(mut mbs) = self.mailboxes.lock() {
+            let mb = mbs.entry(id).or_insert(Mailbox { queue: VecDeque::new(), link: None, generation: 0 });
+            mb.queue.push_back((Instant::now(), body));
+        }
+        self.mailbox_notify.notify_waiters();
+    }
+
+    /// (테스트) 우편함에 연결된 링크가 있는가
+    #[cfg(feature = "test-hooks")]
+    pub fn test_mailbox_linked(&self, id: &[u8; 16]) -> bool {
+        self.mailboxes.lock().map(|m| m.get(id).is_some_and(|mb| mb.link.is_some())).unwrap_or(false)
+    }
+
     pub fn on_packet(self: &Arc<Self>, packet: Vec<u8>) {
+        #[cfg(feature = "test-hooks")]
+        if !crate::hooks::filter(&self.hooks.on_packet, &packet) {
+            return;
+        }
         self.stats.input.fetch_add(1, Ordering::Relaxed);
         let e = current_epoch();
         let keys: Vec<(u64, Arc<HopKey>)> = match self.epoch_keys.lock() {
@@ -391,6 +428,8 @@ impl Node {
                 let mb = mbs.entry(r.target).or_insert(Mailbox { queue: VecDeque::new(), link: None, generation: 0 });
                 let mut body = r.extra[..S::SURB_ID_LEN].to_vec();
                 body.extend_from_slice(&p.payload);
+                #[cfg(feature = "test-hooks")]
+                crate::hooks::spy(&self.hooks.on_mailbox, &body);
                 mb.queue.push_back((Instant::now(), body));
                 while mb.queue.len() > MAILBOX_LIMIT {
                     mb.queue.pop_front();
@@ -552,5 +591,23 @@ impl Node {
                 self.send_packet(first, pkt).await;
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 재전송 캐시는 키가 살아 있는 동안 아무것도 잊지 않고, 가득 차면 새 패킷을 거부한다 (fail-closed).
+    #[test]
+    fn replay_cache_never_forgets_and_fails_closed() {
+        let mut rc = ReplayCache { tags: HashSet::new(), limit: 1000 };
+        let first: [u8; 32] = C::rand_bytes();
+        assert!(matches!(rc.check(&first), Verdict::Ok));
+        for _ in 0..999 {
+            assert!(matches!(rc.check(&C::rand_bytes()), Verdict::Ok));
+        }
+        assert!(matches!(rc.check(&C::rand_bytes()), Verdict::Full));
+        assert!(matches!(rc.check(&first), Verdict::Replay));
     }
 }

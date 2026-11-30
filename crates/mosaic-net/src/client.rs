@@ -151,7 +151,7 @@ pub fn disjoint_paths(c: &Consensus, n: usize) -> Vec<Vec<Descriptor>> {
     paths
 }
 
-fn independent_finals(nodes: &[&Descriptor], n: usize) -> Vec<Descriptor> {
+pub fn independent_finals(nodes: &[&Descriptor], n: usize) -> Vec<Descriptor> {
     let gs = groups(nodes);
     (0..n)
         .map(|i| {
@@ -314,6 +314,8 @@ pub struct Client {
     /// 서비스 모드: SURB가 아닌 우편함 전달(정방향 조각)을 넘길 곳
     pub forward_tx: Mutex<Option<mpsc::Sender<Vec<u8>>>>,
     pub stats: ClientStats,
+    #[cfg(feature = "test-hooks")]
+    pub hooks: crate::hooks::ClientHooks,
 }
 
 impl Client {
@@ -365,6 +367,8 @@ impl Client {
             reasm: Mutex::new(Reassembler::default()),
             forward_tx: Mutex::new(None),
             stats: ClientStats::default(),
+            #[cfg(feature = "test-hooks")]
+            hooks: Default::default(),
         });
         for lane in client.lanes.clone() {
             client.connect_lane(&lane).await?;
@@ -570,6 +574,8 @@ impl Client {
         }
         let lanes = self.lanes_for(n);
         let ex_for = matches!(dest, Dest::Endpoint(_)).then(|| independent_finals(&exits, n));
+        #[cfg(feature = "test-hooks")]
+        let mut log: Vec<crate::hooks::PathIds> = vec![];
         for (i, (f, mixes)) in frags.iter().zip(paths.iter()).enumerate() {
             let body = match dest {
                 Dest::Exit(x) => self.forward_packet(mixes, x, Routing::new(S::DELIVER_EXIT, 0, b"", b""), &f.pack()),
@@ -584,6 +590,18 @@ impl Client {
                     x.and_then(|x| self.forward_packet(mixes, &x, Routing::new(S::DELIVER_ENDPOINT, 0, b"", b""), &b))
                 }
             };
+            #[cfg(feature = "test-hooks")]
+            {
+                let last = match dest {
+                    Dest::Exit(x) => x.node_id,
+                    Dest::Service { intros, .. } => intros[i % intros.len()].0.node_id,
+                    Dest::Endpoint(_) => ex_for.as_ref().map_or([0; 16], |v| v[i].node_id),
+                };
+                let mut p = vec![lanes[i].gateway.node_id];
+                p.extend(mixes.iter().map(|d| d.node_id));
+                p.push(last);
+                log.push(p);
+            }
             if let Some(b) = body {
                 let lane = &lanes[i];
                 lane.queued.fetch_add(1, Ordering::Relaxed);
@@ -592,6 +610,10 @@ impl Client {
         }
         self.stats.messages_split.fetch_add(1, Ordering::Relaxed);
         self.stats.fragments_sent.fetch_add(n as u64, Ordering::Relaxed);
+        #[cfg(feature = "test-hooks")]
+        if let Ok(mut l) = self.hooks.path_log.lock() {
+            l.push(log);
+        }
     }
 
     fn surb_epoch() -> u32 {
@@ -803,9 +825,22 @@ impl Client {
             let jitter = Duration::from_secs_f64(
                 C::uniform(1000) as f64 / 1000.0 * (crate::consensus_period() as f64 / 4.0).min(2.0),
             );
-            let since_boundary = Duration::from_secs(mosaic_core::directory::unix_now().saturating_sub(start));
+            // 소수 초로 계산한다: 정수 초면 1초 주기에서 경계 뒤 경과가 늘 0이라 새 주기를 영영 감지하지 못했다.
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_secs_f64())
+                .unwrap_or(0.0);
+            let since_boundary = Duration::from_secs_f64((now - start as f64).max(0.0));
             let new_period = self.consensus().stale(start) && since_boundary >= jitter;
-            if new_period || last_refresh.elapsed() > Duration::from_secs(60) {
+            // 지금(또는 미리 굴리는 다음) epoch의 키가 빠진 노드가 있으면 목록이 낡은 것이다. 그대로 두면 노드가
+            // 갖지 않은 예비 키로 패킷을 만들어 조용히 사라진다 → 곧바로 다시 받는다 (초당 1회까지).
+            let (e_now, e_next) = (current_epoch(), u64::from(Self::surb_epoch()));
+            let missing_keys = self.consensus().nodes.values().any(|d| {
+                !d.sphinx_epochs.is_empty()
+                    && !(d.sphinx_epochs.contains_key(&e_now) && d.sphinx_epochs.contains_key(&e_next))
+            });
+            let due = new_period || (missing_keys && last_refresh.elapsed() > Duration::from_secs(1));
+            if due || last_refresh.elapsed() > Duration::from_secs(60) {
                 last_refresh = Instant::now();
                 let cur_valid = self.consensus().valid_after;
                 if let Ok(c) = fetch_consensus(&self.authorities, self.threshold).await {

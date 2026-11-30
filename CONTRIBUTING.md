@@ -22,6 +22,9 @@ container image.
 - **Every randomness that matters comes from the OS CSPRNG** (`mosaic_core::crypto`).
 - **Network input never panics.** New parsers get property tests in the style of
   `crates/mosaic-core/tests/robustness.rs`.
+- **Behavior is tested in Rust on real networks.** Attacks and failures are injected through the `test-hooks`
+  cargo feature of `mosaic-net` (enabled only for its tests; never in release builds). See
+  `crates/mosaic-net/tests/scenarios.rs`.
 - **Protocol changes change both implementations.** The Python reference must stay byte-compatible; extend
   `reference/python/tests/test_rust_interop.py` and update [docs/en/protocol.md](docs/en/protocol.md).
 - **Privacy in logs.** Nodes never log client destinations; clients log destinations only at debug level.

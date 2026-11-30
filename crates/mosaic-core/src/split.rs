@@ -427,4 +427,20 @@ mod tests {
         assert!(r.add(fr[1].clone()).is_none());
         assert_eq!(r.add(fr[2].clone()).unwrap(), m);
     }
+
+    /// 위조 조각으로 k-조합 시도를 폭발시킬 수 없다 (C(16,8) = 12870). 포기한 메시지는 다시 시도하지 않는다.
+    #[test]
+    fn combination_explosion_capped() {
+        let mut r = Reassembler::default();
+        let mut frags = split(&[b'm'; 500], 8, 16, FRAG_CAP).unwrap();
+        for f in &mut frags {
+            f.piece = vec![0; f.piece.len()];
+        }
+        let t0 = std::time::Instant::now();
+        for f in &frags {
+            assert!(r.add(f.clone()).is_none());
+        }
+        assert!(t0.elapsed() < Duration::from_secs(2), "took {:?}", t0.elapsed());
+        assert_eq!(r.pending_len(), 0, "abandoned message is not kept pending");
+    }
 }
