@@ -166,3 +166,70 @@ impl E2eReceiver {
         self.waiting_bytes
     }
 }
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+    use mosaic_core::crypto as C;
+    use mosaic_core::e2e::ClientSession;
+
+    fn receiver() -> (E2eReceiver, [u8; 32], Vec<u8>) {
+        let (x_sk, x_pk) = C::x25519_keygen();
+        let (_s, kem) = C::mlkem_keygen();
+        let pk = C::mlkem_public(&kem);
+        (E2eReceiver::new(*x_sk, kem), x_pk, pk)
+    }
+
+    /// 인증 전 UP 폭주: 상한은 넣기 전에 검사한다 (연결 수, 연결당 개수, 총 바이트)
+    #[test]
+    fn pre_init_queue_caps_are_enforced_before_insert() {
+        let (mut rx, _, _) = receiver();
+        for i in 0..(MAX_PENDING_CONNS + 500) as u128 {
+            let mut m = vec![E::T_UP];
+            m.extend_from_slice(&i.to_be_bytes());
+            m.extend_from_slice(&[0u8; 12 + 64]);
+            assert!(rx.on_message(&m).is_empty());
+        }
+        assert!(rx.waiting.len() <= MAX_PENDING_CONNS);
+        let conn = 1u128.to_be_bytes();
+        for _ in 0..200 {
+            let mut m = vec![E::T_UP];
+            m.extend_from_slice(&conn);
+            m.extend_from_slice(&[1u8; 12 + 64]);
+            rx.on_message(&m);
+        }
+        assert!(rx.waiting.get(&conn).map_or(0, Vec::len) <= PENDING_LIMIT);
+        assert_eq!(rx.waiting_bytes, rx.waiting.values().flatten().map(|(_, m)| m.len()).sum::<usize>());
+        assert!(rx.waiting_bytes <= MAX_PENDING_BYTES);
+    }
+
+    /// 같은 INIT을 다시 보내면 무시하고, 세션을 정리한 뒤에도 묘비 때문에 다시 실행되지 않는다.
+    #[test]
+    fn init_replay_after_gc_rejected() {
+        let (mut rx, x_pk, pk) = receiver();
+        let conn = [9u8; 16];
+        let init = ClientSession::new(conn, &x_pk, &pk).unwrap().seal(b"OPEN");
+        assert_eq!(rx.on_message(&init), vec![(conn, b"OPEN".to_vec())]);
+        assert!(rx.on_message(&init).is_empty(), "duplicate INIT ignored");
+        // 오래 쉰 세션으로 만들고 정리
+        if let Some((_, last)) = rx.sessions.get_mut(&conn) {
+            *last = Instant::now().checked_sub(SESSION_IDLE + Duration::from_secs(1)).unwrap();
+        }
+        rx.gc(&|_| false);
+        assert!(!rx.sessions.contains_key(&conn) && rx.tombstones.contains_key(&conn));
+        assert!(rx.on_message(&init).is_empty(), "replayed INIT after cleanup rejected by tombstone");
+    }
+
+    /// UP이 INIT보다 먼저 와도 (Poisson 지연으로 순서가 바뀜) 버퍼에 두었다가 INIT 뒤에 연다.
+    #[test]
+    fn up_before_init_is_delivered_after_init() {
+        let (mut rx, x_pk, pk) = receiver();
+        let conn = [5u8; 16];
+        let mut cli = ClientSession::new(conn, &x_pk, &pk).unwrap();
+        let init = cli.seal(b"OPEN");
+        let up = cli.seal(b"DATA");
+        assert!(rx.on_message(&up).is_empty());
+        assert_eq!(rx.on_message(&init), vec![(conn, b"OPEN".to_vec()), (conn, b"DATA".to_vec())]);
+    }
+}

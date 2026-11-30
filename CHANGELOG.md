@@ -2,6 +2,24 @@
 
 All notable changes. The release workflow uses the section of the tagged version as the release notes.
 
+## 0.2.1 — 2026-11-29
+
+### Fixed
+- **Streams could stall across a key-rotation boundary.** The client measured time since the consensus period
+  boundary in whole seconds, so with short periods it never noticed a new period and kept a node list whose epoch
+  keys nodes had already erased; packets built with them were silently undecryptable. Time is now measured with
+  sub-second precision, and a node list missing the current (or pre-rolled next) epoch key is treated as stale and
+  fetched again immediately. Found by the new Rust rotation test.
+
+### Added
+- **The behavior tests now run against the Rust implementation itself**, on real networks with attacks injected
+  through a test-only `test-hooks` feature: captured mix, `.mosaic` service without exit and colluding gateways,
+  multi-entry endpoint with a black-holed exit and colluding exits, mailbox hijack, key rotation and forward
+  secrecy, replay, directory security (rogue and double-voting authorities, malformed records, admission limits,
+  signed fields, independence groups, large documents), and the browser over a real network. Unit tests for the E2E
+  ratchet after long-term key compromise, stale INIT, pre-INIT queue limits, INIT replay after cleanup, replay-cache
+  fail-closed and reassembler combination limits.
+
 ## 0.2.0 — 2026-11-29
 
 Rust is now the implementation you run; the project is packaged for production use and documented in four

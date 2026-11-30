@@ -74,7 +74,7 @@ problems found along the way were fixed too. All have regression tests in `refer
 | Structural | High | Sybil: no registration limits | Per-/24 (/48) limit, allowlist mode, signed family. **Not a complete solution** (limit 6 below) |
 | Structural | High | A leaked service long-term key decrypted every recorded session | E2E **hybrid ratchet** with one-time X25519 + ML-KEM keys; only the INIT (the connection request) depends on the long-term key |
 
-### Round 4 (cross-implementation testing and fuzzing, 0.1.0–0.2.0)
+### Round 4 (cross-implementation testing, fuzzing and Rust scenario tests, 0.1.0–0.2.1)
 
 Running the Rust implementation and the Python reference side by side in one network, and fuzzing every parser,
 found the following. Each has a regression test.
@@ -87,6 +87,7 @@ found the following. Each has a regression test.
 | Medium | Decompression bomb: a 30 KB gzip response expanded without limit | Decompressed output capped at 25 MB |
 | Low | SOCKS proxy (Python) didn't pass on half-close; clients reading to EOF hung | Half-close propagated |
 | Low | Rust nodes registered their first descriptor before generating epoch keys | Keys generated first |
+| Medium | Rust client measured time since the period boundary in whole seconds: with short periods it kept a node list whose epoch keys had been erased, and streams stalled at key rotation (packets were silently undecryptable) | Sub-second timing; a list missing the current or next epoch key is refetched immediately |
 
 ## Known limits, stated honestly
 
