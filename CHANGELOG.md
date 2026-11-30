@@ -25,6 +25,7 @@ Fixes from an internal review in two passes (threat model, round 13).
   `ipaddress.is_global` and now shares the Rust rule).
 - **Endpoint descriptor only from its own host (BR-04, Low).** `/.well-known/mosaic.json` reached through a
   redirect to another host is ignored. Rust and Python.
+- **`sha2` 0.11.2 → 0.11.3:** 0.11.2 was yanked from crates.io, which failed the blocking `cargo audit` gate.
 - **Destinations out of info logs (LOG-01, Low).** The Python exit logged unreachable endpoint addresses and the
   Python browser logged endpoint discovery at info level; both are debug now, as in Rust.
 
