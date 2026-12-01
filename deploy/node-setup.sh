@@ -109,14 +109,18 @@ if [ "${NO_FIREWALL:-}" != 1 ] && command -v iptables >/dev/null; then
   else
     # Oracle's Ubuntu images end INPUT with a REJECT rule; insert before it (at the top is fine too).
     iptables -I INPUT 1 -p tcp --dport "$PORT" -j ACCEPT
-    if command -v apt-get >/dev/null; then
-      DEBIAN_FRONTEND=noninteractive apt-get install -y -q iptables-persistent >/dev/null
-      netfilter-persistent save >/dev/null
-    elif command -v netfilter-persistent >/dev/null; then
-      netfilter-persistent save >/dev/null
-    else
-      echo "warning: could not make the rule permanent; it is lost on reboot"
-    fi
+  fi
+  # Make it permanent, but never save Docker's own rules: Docker recreates them at start, and saved copies point at
+  # old container addresses (earlier versions of this script saved them, and outside connections then hung).
+  if [ ! -x "$(command -v netfilter-persistent)" ] && command -v apt-get >/dev/null; then
+    DEBIAN_FRONTEND=noninteractive apt-get install -y -q iptables-persistent >/dev/null
+  fi
+  if command -v netfilter-persistent >/dev/null; then
+    install -d /etc/iptables
+    iptables-save | grep -vE 'DOCKER|docker0|br-[0-9a-f]{12}' >/etc/iptables/rules.v4
+    echo "saved to /etc/iptables/rules.v4 (without Docker's rules)"
+  else
+    echo "warning: could not make the rule permanent; it is lost on reboot"
   fi
 fi
 
