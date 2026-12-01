@@ -9,7 +9,7 @@ rust-version.workspace = true
 encoding_rs = "0.8.35"
 flate2 = "1.1.11"
 hex = "0.4.3"
-html5ever = "0.39.0"
+html5ever = "0.40.1"
 httparse = "1.10.1"
 httpdate = "1.0.3"
 mosaic-core = { path = "../mosaic-core" }
