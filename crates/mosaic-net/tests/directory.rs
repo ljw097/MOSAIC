@@ -409,6 +409,38 @@ async fn consensus_fetch_is_conditional_and_compressed() {
     assert_eq!(second.nodes.len(), 60);
 }
 
+/// With threshold 1 one authority's signed document is enough: a participant asks one authority (the one that last
+/// answered), and moves to the next only when it fails, so the authorities share the load instead of each serving
+/// everyone.
+#[tokio::test(flavor = "multi_thread")]
+async fn threshold_one_asks_one_authority_and_falls_back() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let a = Authority::new(*C::ed_keygen().0, policy(2, None, true));
+    for i in 0..5 {
+        a.add_descriptor(new(if i == 0 { "gateway" } else { "mix" }, "10.0.0.1", 7000 + i), 0);
+    }
+    let good = serve(a).await;
+    // A broken authority: accepts, then answers garbage.
+    let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let broken =
+        AuthoritySpec { host: "127.0.0.1".into(), port: l.local_addr().unwrap().port(), pk: C::ed_keygen().1.to_vec() };
+    let hits = std::sync::Arc::new(AtomicUsize::new(0));
+    let h = hits.clone();
+    tokio::spawn(async move {
+        use tokio::io::AsyncWriteExt;
+        while let Ok((mut s, _)) = l.accept().await {
+            h.fetch_add(1, Ordering::Relaxed);
+            let _ = s.write_all(b"{\"nope\":1}\n").await;
+        }
+    });
+    let auths = [broken.clone(), good.clone()];
+    for _ in 0..10 {
+        let c = fetch_consensus(&auths, 1).await.unwrap();
+        assert_eq!(c.nodes.len(), 5);
+    }
+    assert!(hits.load(Ordering::Relaxed) <= 1, "after one success the working authority is asked first");
+}
+
 /// Every random choice that matters comes from the OS CSPRNG: no general-purpose PRNG crate is used anywhere.
 #[test]
 fn no_non_cryptographic_rng_in_sources() {

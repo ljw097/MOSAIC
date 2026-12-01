@@ -2,12 +2,17 @@
 
 All notable changes. The release workflow uses the section of the tagged version as the release notes.
 
-## Unreleased
+## 0.4.10 — 2026-12-01
 
 ### Added
 - **The public testnet is open.** The two testnet authorities are built in (1-of-2, list valid until 2027-03-01):
   `mosaic client` and `mosaic node` join the testnet without `--authority`. The specs are listed in
   [docs/en/testnet.md](docs/en/testnet.md#testnet-authorities).
+
+### Changed
+- **With threshold 1, participants ask one authority, not all.** The one that answered last (random at first), and
+  the next only if it fails or its document is invalid or stale. Authorities share the load instead of each
+  serving everyone; nodes still register with all of them.
 
 ## 0.4.9 — 2026-12-01
 
