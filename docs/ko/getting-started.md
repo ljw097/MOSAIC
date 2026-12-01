@@ -30,7 +30,7 @@ cargo build --release          # 실행 파일은 target/release/mosaic
 **컨테이너**:
 
 ```bash
-docker run --rm --network host ghcr.io/ljw097/mosaic demo --no-open
+docker run --rm --network host ghcr.io/ljw097/mosaic:0.4.8 demo --no-open   # Linux only
 ```
 
 설치를 확인합니다: `mosaic --version`

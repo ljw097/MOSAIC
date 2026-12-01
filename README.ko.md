@@ -25,26 +25,23 @@ MOSAIC은 브라우저를 함께 갖춘 익명 통신 네트워크입니다. 네
 
 ## 빠른 시작
 
+[v0.4.8 릴리스](https://github.com/ljw097/MOSAIC/releases/tag/v0.4.8)에서 내 시스템용 실행 파일(Linux, macOS, Windows)을
+받아 `SHA256SUMS`로 확인한 다음:
+
 ```bash
-cargo build --release                 # 또는 릴리스 실행 파일을 받습니다
-./target/release/mosaic demo --lang ko   # 내 컴퓨터 안에 망 전체. 브라우저가 저절로 열립니다
+mosaic demo --lang ko   # 내 컴퓨터 안에 망 전체. MOSAIC 브라우저가 저절로 열립니다
 ```
 
 **Try** 아래 나온 `.mosaic` 주소를 열어 보십시오. 그 페이지는 출구 노드가 없는 서비스에서 왔습니다. Ctrl+C로 멈춥니다.
-실제 망에 접속하려면:
 
-```bash
-mosaic init client --dir ~/.config/mosaic --authority <스펙> --authority <스펙> --authority <스펙>
-mosaic client --config ~/.config/mosaic/client.toml
-mosaic status
-```
-
-자세한 안내: [시작하기](docs/ko/getting-started.md)
+**처음이라면 [빠른 시작](docs/ko/quickstart.md)을 따라 하십시오.** OS별 내려받기와 검증, 브라우저 열기, 클라이언트를 망에
+접속하기까지 단계별로 안내합니다. 소스 빌드와 SOCKS5 프록시는 [시작하기](docs/ko/getting-started.md)에 있습니다.
 
 ## 문서
 
 | | |
 |---|---|
+| [빠른 시작](docs/ko/quickstart.md) | 내려받기, 검증, 브라우저 열기, 접속 (10분) |
 | [시작하기](docs/ko/getting-started.md) | 설치, 데모 체험, 접속 |
 | [사용자 가이드](docs/ko/user-guide.md) | 브라우저, 보안 수준, 익명성 지키기 |
 | [운영 가이드](docs/ko/operator-guide.md) | 권한 서버, 노드, 출구, 서비스, 엔드포인트 실제 운영 (systemd, 컨테이너, 지표) |
