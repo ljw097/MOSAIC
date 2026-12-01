@@ -68,6 +68,11 @@ Give clients and nodes this authority spec:  dir1.example.org:7000:6f1d…
 
 시작합니다(systemd는 §6): `mosaic authority --config /var/lib/mosaic/authority.toml`
 
+또는 스크립트 하나로 Docker에서 모두 처리할 수 있습니다: [`deploy/authority-setup.sh`](../../deploy/authority-setup.sh)
+(`sudo bash authority-setup.sh <공인-호스트>`). iptables 포트 열기, 시계 확인, 검증한 릴리스 실행 파일로 로컬 이미지 만들기
+(x86_64, aarch64), 키 생성(한 번만), ASN 표 설치(`ASN_FILE`로 첫 권한 서버의 파일을 그대로 쓰고 `ASN_SHA256`으로 확인),
+컨테이너 실행, 암호화 백업, 권한 서버 스펙 출력까지 합니다.
+
 ### Sybil 저항 설정
 
 권한 서버는 노드마다 기록(처음 본 시각, 10분마다 하는 확인에서 얻은 가동률, ASN)을 키 옆의 `authority.state.json`에 둡니다.
