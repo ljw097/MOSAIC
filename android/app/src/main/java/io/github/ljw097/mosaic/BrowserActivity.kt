@@ -46,7 +46,6 @@ class BrowserActivity : ComponentActivity() {
         web.settings.apply {
             javaScriptEnabled = false
             domStorageEnabled = false
-            databaseEnabled = false
             allowFileAccess = false
             allowContentAccess = false
             setGeolocationEnabled(false)
