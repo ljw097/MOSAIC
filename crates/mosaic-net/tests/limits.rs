@@ -497,5 +497,11 @@ async fn gateway_max_clients() {
     c.send(W::F_REGISTER, &C::rand_bytes::<32>()).await.unwrap();
     sleep(Duration::from_millis(200)).await;
     assert_eq!(gw.node.client_count(), 1);
-    assert!(timeout(Duration::from_millis(300), rc.recv()).await.is_err(), "no F_BUSY for a client that fits");
+    // A registered client may get other frames (downstream traffic, cover); none of them may be F_BUSY.
+    let _ = timeout(Duration::from_millis(300), async {
+        while let Ok((t, _)) = rc.recv().await {
+            assert_ne!(t, W::F_BUSY, "no F_BUSY for a client that fits");
+        }
+    })
+    .await;
 }
