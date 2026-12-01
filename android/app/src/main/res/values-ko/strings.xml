@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="warn_title">테스트 버전</string>
+    <string name="warn_body">이 앱은 MOSAIC 공개 테스트넷에 접속합니다. 코드는 독립적인 보안 감사를 받지 않았기 때문에 익명성을 전혀 보장하지 않습니다. 익명이어야 안전한 일에는 쓰지 마세요.\n\n연결되어 있는 동안 MOSAIC은 위장(커버) 트래픽을 계속 주고받아 시간당 약 2.3 GB(하루 약 55 GB)를 씁니다. 기본 설정에서는 요금이 없는 Wi-Fi에서만 연결하고, 앱을 벗어나면 연결을 끊습니다.</string>
+    <string name="warn_ok">이해했습니다</string>
+    <string name="state_stopped">연결 안 됨</string>
+    <string name="state_connecting">테스트넷에 연결하는 중…</string>
+    <string name="state_connected">연결됨</string>
+    <string name="state_failed">연결하지 못했습니다</string>
+    <string name="connect">연결</string>
+    <string name="disconnect">끊기</string>
+    <string name="open_browser">MOSAIC 브라우저 열기</string>
+    <string name="security_level">보안 수준</string>
+    <string name="level_interactive">빠름</string>
+    <string name="level_balanced">균형</string>
+    <string name="level_paranoid">최대</string>
+    <string name="wifi_only">Wi-Fi(데이터 요금 없음)에서만 연결</string>
+    <string name="background">앱을 벗어나도 연결 유지</string>
+    <string name="background_hint">켜 두는 내내 배터리와 데이터를 씁니다. 꼭 필요할 때만 켜세요.</string>
+    <string name="nodes">노드</string>
+    <string name="gateways">게이트웨이</string>
+    <string name="uptime">연결 시간</string>
+    <string name="data_used">사용한 데이터 (이 앱)</string>
+    <string name="gateway_full">게이트웨이 %1$d개가 가득 차서 이 클라이언트를 거절했습니다. 계속 다시 시도합니다.</string>
+    <string name="stopped_metered">연결을 끊었습니다: 지금 네트워크는 데이터 요금이 나갈 수 있습니다. 그래도 연결하려면 \"Wi-Fi에서만\"을 끄세요.</string>
+    <string name="no_unmetered">요금 없는 Wi-Fi에 연결되어 있지 않습니다. 그래도 연결하려면 \"Wi-Fi에서만\"을 끄세요.</string>
+    <string name="notice">공개 테스트넷 · 감사 전 · 익명성 보장 없음</string>
+    <string name="notif_channel">연결</string>
+    <string name="notif_title">MOSAIC 연결됨</string>
+    <string name="notif_text">커버 트래픽이 흐르는 중입니다. 눌러서 열기.</string>
+    <string name="blocked_link">이 앱은 MOSAIC 브라우저를 거쳐서만 페이지를 엽니다.</string>
+    <string name="not_connected">먼저 연결하세요.</string>
+</resources>

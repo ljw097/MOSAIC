@@ -1,0 +1,20 @@
+[package]
+name = "mosaic-mobile"
+description = "MOSAIC mobile bridge: runs the client + local browser inside an Android app (JNI)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[lib]
+# cdylib: Android loads it as libmosaic_mobile.so. rlib: lets `cargo test` link the unit tests.
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+mosaic-core = { path = "../mosaic-core" }
+mosaic-net = { path = "../mosaic-net" }
+mosaic-browser = { path = "../mosaic-browser" }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "io-util", "time", "sync"] }
+serde_json = { version = "1", features = ["preserve_order"] }
+tracing = "0.1"
+jni = { version = "0.21", default-features = false }

@@ -1,0 +1,59 @@
+name: Android
+
+# Builds the Android app: the Rust bridge (crates/mosaic-mobile) with cargo-ndk, then a debug APK with Gradle.
+# The APK is uploaded as a workflow artifact. It is debug-signed and for testing only.
+on:
+  push:
+    paths:
+      - "android/**"
+      - "crates/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - ".github/workflows/android.yml"
+  pull_request:
+    paths:
+      - "android/**"
+      - "crates/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - ".github/workflows/android.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  apk:
+    name: Debug APK (arm64-v8a, x86_64)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android,x86_64-linux-android
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo install cargo-ndk --locked
+      - name: Build libmosaic_mobile.so
+        env:
+          ANDROID_NDK_HOME: ${{ env.ANDROID_NDK_LATEST_HOME }}
+        run: >
+          cargo ndk -t arm64-v8a -t x86_64 --platform 26 -o android/app/src/main/jniLibs
+          build --release --locked -p mosaic-mobile
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Build APK
+        working-directory: android
+        run: ./gradlew --no-daemon assembleDebug
+      - uses: actions/upload-artifact@v7
+        with:
+          name: mosaic-android-debug
+          path: android/app/build/outputs/apk/debug/*.apk
+          if-no-files-found: error
