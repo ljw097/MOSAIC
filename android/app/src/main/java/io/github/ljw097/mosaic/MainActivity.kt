@@ -3,6 +3,7 @@ package io.github.ljw097.mosaic
 import android.Manifest
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.text.format.Formatter
@@ -61,6 +62,11 @@ class MainActivity : ComponentActivity() {
     }
 }
 
+private val MODES = listOf(
+    "testnet" to R.string.mode_testnet,
+    "demo" to R.string.mode_demo,
+)
+
 private val LEVELS = listOf(
     "interactive" to R.string.level_interactive,
     "balanced" to R.string.level_balanced,
@@ -73,6 +79,7 @@ private fun MainScreen() {
     val prefs = remember { Prefs(ctx) }
     var acknowledged by remember { mutableStateOf(prefs.acknowledged) }
     var profile by remember { mutableStateOf(prefs.profile) }
+    var mode by remember { mutableStateOf(prefs.mode) }
     var wifiOnly by remember { mutableStateOf(prefs.wifiOnly) }
     var background by remember { mutableStateOf(prefs.background) }
     var status by remember { mutableStateOf(JSONObject()) }
@@ -150,14 +157,36 @@ private fun MainScreen() {
                     Text(stringResource(R.string.connect))
                 }
             }
+            val browser = if (status.isNull("browser")) "" else status.optString("browser")
+            fun openBrowser(url: String) =
+                ctx.startActivity(Intent(ctx, BrowserActivity::class.java).putExtra(BrowserActivity.EXTRA_URL, url))
             Button(
-                onClick = {
-                    val url = status.optString("browser")
-                    ctx.startActivity(Intent(ctx, BrowserActivity::class.java).putExtra(BrowserActivity.EXTRA_URL, url))
-                },
+                onClick = { openBrowser(browser) },
                 modifier = Modifier.fillMaxWidth(),
-                enabled = state == "connected" && status.optString("browser").isNotEmpty(),
+                enabled = state == "connected" && browser.isNotEmpty(),
             ) { Text(stringResource(R.string.open_browser)) }
+            val site = if (status.isNull("demo_site")) "" else status.optString("demo_site")
+            if (state == "connected" && browser.isNotEmpty() && site.isNotEmpty()) {
+                OutlinedButton(
+                    onClick = { openBrowser(browser + "view?u=" + Uri.encode(site)) },
+                    modifier = Modifier.fillMaxWidth(),
+                ) { Text(stringResource(R.string.open_demo_site)) }
+            }
+
+            Text(stringResource(R.string.network), style = MaterialTheme.typography.titleSmall)
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                MODES.forEach { (name, label) ->
+                    FilterChip(
+                        selected = mode == name,
+                        onClick = { mode = name; prefs.mode = name },
+                        label = { Text(stringResource(label)) },
+                        enabled = !active,
+                    )
+                }
+            }
+            if (mode == "demo") {
+                Text(stringResource(R.string.mode_demo_hint), style = MaterialTheme.typography.bodySmall)
+            }
 
             Text(stringResource(R.string.security_level), style = MaterialTheme.typography.titleSmall)
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -202,9 +231,7 @@ private fun StatusCard(s: JSONObject, @Suppress("UNUSED_PARAMETER") tick: Long) 
                     else -> MaterialTheme.colorScheme.onSurface
                 },
             )
-            if (state == "failed") {
-                Text(s.optString("error"), style = MaterialTheme.typography.bodySmall)
-            }
+            if (state == "failed") FailureText(s)
             if (state == "connected") {
                 Info(stringResource(R.string.nodes), s.optInt("nodes").toString())
                 Info(stringResource(R.string.gateways), s.optInt("gateways").toString())
@@ -223,6 +250,33 @@ private fun StatusCard(s: JSONObject, @Suppress("UNUSED_PARAMETER") tick: Long) 
                 Info(stringResource(R.string.data_used), Formatter.formatShortFileSize(ctx, MosaicService.bytesUsed()))
             }
         }
+    }
+}
+
+@Composable
+private fun FailureText(s: JSONObject) {
+    when (s.optString("error_code")) {
+        "no_nodes" -> {
+            val f = s.optJSONObject("found")
+            val layers = f?.optJSONArray("layers")
+            val mixes = (0 until (layers?.length() ?: 0)).joinToString(" / ") { layers!!.optInt(it).toString() }
+            Text(stringResource(R.string.fail_no_nodes))
+            Text(
+                stringResource(
+                    R.string.fail_found,
+                    f?.optInt("gateways") ?: 0,
+                    mixes.ifEmpty { "0 / 0 / 0" },
+                    f?.optInt("exits") ?: 0,
+                ),
+                style = MaterialTheme.typography.bodySmall,
+            )
+            Text(stringResource(R.string.fail_try_demo), style = MaterialTheme.typography.bodySmall)
+        }
+        "unreachable" -> {
+            Text(stringResource(R.string.fail_unreachable))
+            Text(s.optString("error"), style = MaterialTheme.typography.bodySmall)
+        }
+        else -> Text(s.optString("error"), style = MaterialTheme.typography.bodySmall)
     }
 }
 

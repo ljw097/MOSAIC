@@ -76,12 +76,14 @@ class MosaicService : Service() {
         }
         if (running) return START_NOT_STICKY
         val prefs = Prefs(this)
-        if (prefs.wifiOnly && !Net.isUnmetered(this)) {
+        val demo = prefs.mode == "demo"
+        // The in-app demo network only uses 127.0.0.1, so it never costs mobile data.
+        if (!demo && prefs.wifiOnly && !Net.isUnmetered(this)) {
             stopReason.value = R.string.no_unmetered
             stopSelf()
             return START_NOT_STICKY
         }
-        val err = MosaicNative.start(prefs.profile, Locale.getDefault().language)
+        val err = MosaicNative.start(prefs.profile, Locale.getDefault().language, prefs.mode)
         if (err.isNotEmpty()) {
             stopSelf()
             return START_NOT_STICKY
@@ -89,7 +91,7 @@ class MosaicService : Service() {
         baselineBytes = TrafficStats.getUidRxBytes(Process.myUid()) + TrafficStats.getUidTxBytes(Process.myUid())
         startedAt = SystemClock.elapsedRealtime()
         running = true
-        watchNetwork(prefs)
+        if (!demo) watchNetwork(prefs)
         // Not sticky: if Android kills the process, do not silently restart cover traffic in the background.
         return START_NOT_STICKY
     }

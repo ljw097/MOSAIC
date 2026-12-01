@@ -31,4 +31,13 @@
     <string name="notif_text">Cover traffic is running. Tap to open.</string>
     <string name="blocked_link">This app only opens pages through the MOSAIC browser.</string>
     <string name="not_connected">Connect first.</string>
+    <string name="network">Network</string>
+    <string name="mode_testnet">Public testnet</string>
+    <string name="mode_demo">Demo on this phone</string>
+    <string name="mode_demo_hint">Runs a small MOSAIC network (23 nodes and a .mosaic site) inside the app, only on this phone. Use it to try the app while the public testnet has no nodes. Uses no mobile data, but a fair amount of battery.</string>
+    <string name="open_demo_site">Open the .mosaic demo site</string>
+    <string name="fail_no_nodes">The public testnet does not have enough nodes yet. A connection needs at least one gateway, a mix node in each of the 3 layers, and an exit.</string>
+    <string name="fail_found">Found: gateways %1$d · mixes per layer %2$s · exits %3$d</string>
+    <string name="fail_try_demo">You can try the app with \"Demo on this phone\" below until nodes join.</string>
+    <string name="fail_unreachable">Could not reach the testnet authorities. Check the internet connection.</string>
 </resources>

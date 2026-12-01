@@ -6,8 +6,11 @@ object MosaicNative {
         System.loadLibrary("mosaic_mobile")
     }
 
-    /** Starts connecting in the background. Returns "" on success, otherwise an error message. */
-    external fun start(profile: String, lang: String): String
+    /**
+     * Starts connecting in the background. Returns "" on success, otherwise an error message.
+     * mode: "testnet" (public testnet) or "demo" (a small network inside this app, loopback only).
+     */
+    external fun start(profile: String, lang: String, mode: String): String
 
     /** Disconnects. All client tasks, cover traffic included, stop. */
     external fun stop()

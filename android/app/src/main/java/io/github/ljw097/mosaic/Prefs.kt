@@ -16,6 +16,11 @@ class Prefs(ctx: Context) {
         get() = p.getString("profile", "interactive") ?: "interactive"
         set(v) = p.edit().putString("profile", v).apply()
 
+    /** "testnet" or "demo" (a mixnet that runs entirely inside the app, for trying it without testnet nodes) */
+    var mode: String
+        get() = p.getString("mode", "testnet") ?: "testnet"
+        set(v) = p.edit().putString("mode", v).apply()
+
     /** Default on: cover traffic is ~55 GB/day, so never use metered data unless the user says so. */
     var wifiOnly: Boolean
         get() = p.getBoolean("wifi_only", true)

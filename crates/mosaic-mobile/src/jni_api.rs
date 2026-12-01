@@ -21,9 +21,10 @@ pub extern "system" fn Java_io_github_ljw097_mosaic_MosaicNative_start(
     _class: JClass,
     profile: JString,
     lang: JString,
+    mode: JString,
 ) -> jstring {
-    let (p, l) = (read(&mut env, &profile), read(&mut env, &lang));
-    let r = session::start(&p, &l).err().unwrap_or_default();
+    let (p, l, m) = (read(&mut env, &profile), read(&mut env, &lang), read(&mut env, &mode));
+    let r = session::start(&p, &l, &m).err().unwrap_or_default();
     ret(&mut env, &r)
 }
 

@@ -19,6 +19,14 @@ Compose UI ──JNI──▶ crates/mosaic-mobile (libmosaic_mobile.so)
 - The WebView only loads the local browser server's origin, with JavaScript, storage, file access, Safe Browsing
   and WebView metrics turned off. The browser server fetches pages through the mixnet and strips scripts.
 
+## Trying it without testnet nodes
+
+While the public testnet has too few nodes, the app says so (with the counts it found) instead of a generic error.
+Pick **Demo on this phone** to run a small network (3 authorities, 23 nodes and a `.mosaic` demo site, the same
+layout as `mosaic demo`) inside the app on 127.0.0.1, then **Open the .mosaic demo site**. If the page opens, the
+whole path (client, mixes, service, browser) works on the phone. The same check runs on a computer with
+`cargo test -p mosaic-mobile -- --ignored`.
+
 ## Data and battery
 
 A connected client sends and receives cover traffic all the time: about **55 GB a day (≈2.3 GB an hour)**.
@@ -49,5 +57,5 @@ CI builds the same debug APK on every change (`.github/workflows/android.yml`) a
 - Android only. iOS needs a NetworkExtension and is a later step.
 - The SOCKS5 port on 127.0.0.1 has no password, so other apps on the same phone could use it while you are
   connected (the same as the desktop client). The browser server is protected by a random URL token.
-- Only the built-in public testnet. No custom authorities, endpoint files or hosting `.mosaic` services.
+- Only the built-in public testnet or the in-app demo network. No custom authorities, endpoint files or hosting `.mosaic` services.
 - If Android kills the app in the background, it does not restart by itself.
