@@ -111,6 +111,11 @@ fn render(src: &MetricsSource) -> String {
                 ),
                 ("mosaic_node_no_mailbox_total", "Deliveries to a mailbox nobody registered.", &s.no_mailbox),
                 (
+                    "mosaic_node_clients_refused_total",
+                    "Gateway: client links turned away because --max-clients was reached.",
+                    &s.clients_refused,
+                ),
+                (
                     "mosaic_node_replay_quota_refused_total",
                     "Packets refused because their source used up its share of the replay cache.",
                     &s.replay_quota_refused,
@@ -121,6 +126,12 @@ fn render(src: &MetricsSource) -> String {
             let (mailboxes, mailbox_bytes) = n.mailbox_usage();
             put("mosaic_node_open_links", "gauge", "Accepted links currently open.", n.open_conns() as u64);
             put("mosaic_node_mailboxes", "gauge", "Gateway mailboxes.", mailboxes as u64);
+            put(
+                "mosaic_node_clients",
+                "gauge",
+                "Gateway: client and service links with a registered mailbox (compare with --max-clients).",
+                n.client_count() as u64,
+            );
             put("mosaic_node_mailbox_bytes", "gauge", "Bytes queued in gateway mailboxes.", mailbox_bytes as u64);
             put(
                 "mosaic_node_replay_cache_entries",

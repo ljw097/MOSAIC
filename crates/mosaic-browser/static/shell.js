@@ -620,6 +620,8 @@
       $("k-frag").textContent = st.messages_split ? (st.fragments_sent / st.messages_split).toFixed(1) : "–";
       $("k-loop").textContent = st.sent_loop ? Math.min(100, Math.round((st.loops_back / st.sent_loop) * 100)) + "%" : "–";
       checkLoops(st);
+      $("testnet").hidden = status.network !== "testnet";
+      $("fullcard").hidden = !(status.gateways_full > 0);
       $("pulse").classList.remove("off");
       setRows(status);
       renderSeg(status);

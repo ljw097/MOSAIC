@@ -9,6 +9,7 @@ use std::time::Duration;
 mod check;
 mod config;
 mod init;
+mod network;
 mod ops;
 
 use clap::{Parser, Subcommand};
@@ -81,9 +82,12 @@ enum Cmd {
     },
     /// Connect to a MOSAIC network: browser + SOCKS5 proxy
     Client {
-        /// Directory authority, host:port:pubkey (repeat)
-        #[arg(long, required = true)]
+        /// Directory authority, host:port:pubkey (repeat). Without it, the --network's built-in list is used
+        #[arg(long)]
         authority: Vec<String>,
+        /// Network to join when no --authority is given: testnet (the public testnet built into this binary) or none
+        #[arg(long, default_value = "testnet", value_parser = network::NETWORKS)]
+        network: String,
         /// How many authorities must agree on a node (default: a majority of the --authority list)
         #[arg(long)]
         threshold: Option<usize>,
@@ -118,6 +122,9 @@ enum Cmd {
         authority: Vec<String>,
         #[arg(long)]
         threshold: Option<usize>,
+        /// Network the config joins when it lists no authority: testnet or none
+        #[arg(long, default_value = "testnet", value_parser = network::NETWORKS)]
+        network: String,
         /// Backend for `serve`, host:port
         #[arg(long)]
         target: Option<String>,
@@ -187,9 +194,12 @@ enum Cmd {
         /// Descriptors carry the IP address.
         #[arg(long)]
         public_host: Option<String>,
-        /// Directory authority, host:port:pubkey (repeat)
-        #[arg(long, required = true)]
+        /// Directory authority, host:port:pubkey (repeat). Without it, the --network's built-in list is used
+        #[arg(long)]
         authority: Vec<String>,
+        /// Network to join when no --authority is given: testnet (the public testnet built into this binary) or none
+        #[arg(long, default_value = "testnet", value_parser = network::NETWORKS)]
+        network: String,
         /// How many authorities must agree on a node (default: a majority of the --authority list)
         #[arg(long)]
         threshold: Option<usize>,
@@ -220,6 +230,10 @@ enum Cmd {
         /// Gateway: memory for queued mailbox messages, in MiB
         #[arg(long, default_value_t = 256)]
         mailbox_budget_mb: usize,
+        /// Gateway: most clients (and .mosaic services) connected at once, 0 = no limit. Each always-on client
+        /// costs this gateway about 55 GB a day; clients over the limit are told the gateway is full
+        #[arg(long, default_value_t = 0)]
+        max_clients: usize,
         /// Operator family; use the same value on every node you run
         #[arg(long, default_value = "")]
         family: String,
@@ -247,9 +261,12 @@ enum Cmd {
         /// Backend, host:port (loopback)
         #[arg(long)]
         target: String,
-        /// Directory authority, host:port:pubkey (repeat)
-        #[arg(long, required = true)]
+        /// Directory authority, host:port:pubkey (repeat). Without it, the --network's built-in list is used
+        #[arg(long)]
         authority: Vec<String>,
+        /// Network to join when no --authority is given: testnet (the public testnet built into this binary) or none
+        #[arg(long, default_value = "testnet", value_parser = network::NETWORKS)]
+        network: String,
         /// How many authorities must agree on a node (default: a majority of the --authority list)
         #[arg(long)]
         threshold: Option<usize>,
@@ -356,7 +373,7 @@ struct Running {
 }
 
 /// SOCKS5 + (선택) 브라우저 서버를 띄운다. 브라우저 서버는 로컬 SOCKS를 거쳐 믹스넷에 나간다.
-async fn client_stack(c: Arc<Client>, ui: &UiArgs) -> Result<Running, NetError> {
+async fn client_stack(c: Arc<Client>, ui: &UiArgs, testnet: bool) -> Result<Running, NetError> {
     let l = TcpListener::bind(("127.0.0.1", ui.socks)).await?;
     let sp = l.local_addr()?.port();
     tokio::spawn(socks::serve(c.clone(), l));
@@ -365,6 +382,7 @@ async fn client_stack(c: Arc<Client>, ui: &UiArgs) -> Result<Running, NetError> 
         let bl = TcpListener::bind(("127.0.0.1", ui.browser_port)).await?;
         let port = bl.local_addr()?.port();
         let b = BrowserServer::new(("127.0.0.1".into(), sp), "127.0.0.1", port, Some(c), &ui.lang);
+        b.set_testnet(testnet);
         browser = Some(b.url());
         tokio::spawn(b.serve(bl));
     }
@@ -373,6 +391,19 @@ async fn client_stack(c: Arc<Client>, ui: &UiArgs) -> Result<Running, NetError> 
         &json!({"browser": r.browser, "socks": r.socks, "pid": std::process::id(), "version": ops::VERSION}),
     );
     Ok(r)
+}
+
+/// 게이트웨이가 "정원 초과"로 거절했으면 알린다. 자원봉사 게이트웨이는 `--max-clients`로 받는 클라이언트 수를 제한한다.
+async fn warn_if_full(c: &Client) {
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    let full = c.full_gateways();
+    if full > 0 {
+        println!(
+            "[mosaic] {full} of {} gateway(s) are full and refused this client. It keeps retrying; \
+             until then it may not work. See docs/en/testnet.md.",
+            c.lanes.len()
+        );
+    }
 }
 
 fn client_banner(title: &str, c: &Client, r: &Running, opened: bool, extra: Vec<(&str, String)>) {
@@ -445,6 +476,30 @@ fn hostport(s: &str) -> Result<(String, u16), NetError> {
     let (h, p) = s.rsplit_once(':').ok_or(NetError::Proto("expected host:port"))?;
     let p = p.parse().map_err(|_| NetError::Proto("bad port"))?;
     Ok((h.trim_matches(['[', ']']).to_string(), p))
+}
+
+/// 권한 서버 목록과 임계값, 그리고 공개 테스트넷의 내장 목록을 썼는지. `--authority`가 있으면 그것만 쓰고
+/// (내장 목록과 섞지 않는다), 없으면 `--network`의 내장 목록을 쓴다.
+fn network_auths(
+    net: &str,
+    given: &[String],
+    threshold: Option<usize>,
+) -> Result<(Vec<AuthoritySpec>, usize, bool), NetError> {
+    if !given.is_empty() || net == "none" {
+        return Ok((auths(given)?, threshold_for(threshold, given.len())?, false));
+    }
+    let n = &network::TESTNET;
+    if !n.published() {
+        return Err(NetError::Other(network::unpublished_hint()));
+    }
+    if n.expired() {
+        tracing::warn!(
+            "the {} authority list built into this binary has expired; upgrade to a newer MOSAIC release",
+            n.name
+        );
+    }
+    let specs = n.specs();
+    Ok((auths(&specs)?, threshold_for(Some(threshold.unwrap_or(n.threshold)), specs.len())?, true))
 }
 
 fn auths(v: &[String]) -> Result<Vec<AuthoritySpec>, NetError> {
@@ -532,7 +587,7 @@ async fn run(cli: Cli) -> Result<(), NetError> {
             .await?;
             let c = Client::start(tn.authorities.clone(), tn.threshold, profile("interactive")).await?;
             c.add_endpoint(ep.descriptor());
-            let r = client_stack(c.clone(), &ui).await?;
+            let r = client_stack(c.clone(), &ui, false).await?;
             let (opened, _chromium) = open_ui(&ui, &r, true);
             let auth_list = tn
                 .authorities
@@ -551,17 +606,27 @@ async fn run(cli: Cli) -> Result<(), NetError> {
             shutdown_signal().await;
             ops::clear_state();
         }
-        Cmd::Client { authority, threshold, profile: pr, endpoint_file, ui } => {
-            println!("Connecting to the MOSAIC network…");
-            let c = Client::start(auths(&authority)?, threshold_for(threshold, authority.len())?, profile(&pr)).await?;
+        Cmd::Client { authority, network, threshold, profile: pr, endpoint_file, ui } => {
+            let (authorities, threshold, testnet) = network_auths(&network, &authority, threshold)?;
+            if testnet {
+                println!("Connecting to the MOSAIC {} ({})…", network::TESTNET.name, network::TESTNET_NOTICE);
+            } else {
+                println!("Connecting to the MOSAIC network…");
+            }
+            let c = Client::start(authorities, threshold, profile(&pr)).await?;
             for f in endpoint_file {
                 let v: serde_json::Value =
                     serde_json::from_str(&std::fs::read_to_string(f)?).map_err(|_| NetError::Proto("endpoint file"))?;
                 c.add_endpoint(mosaic_core::directory::EndpointDescriptor::from_json(&v)?);
             }
-            let r = client_stack(c.clone(), &ui).await?;
+            let r = client_stack(c.clone(), &ui, testnet).await?;
             let (opened, _chromium) = open_ui(&ui, &r, false);
-            client_banner("connected", &c, &r, opened, vec![]);
+            let mut rows = vec![];
+            if testnet {
+                rows.push(("Network", format!("{} · {}", network::TESTNET.name, network::TESTNET_NOTICE)));
+            }
+            client_banner("connected", &c, &r, opened, rows);
+            warn_if_full(&c).await;
             shutdown_signal().await;
             ops::clear_state();
         }
@@ -599,7 +664,20 @@ async fn run(cli: Cli) -> Result<(), NetError> {
                 std::process::exit(1);
             }
         },
-        Cmd::Init { kind, dir, role, public_host, listen, authority, threshold, target, domain, backend, force } => {
+        Cmd::Init {
+            kind,
+            dir,
+            role,
+            public_host,
+            listen,
+            authority,
+            threshold,
+            network,
+            target,
+            domain,
+            backend,
+            force,
+        } => {
             init::run(init::InitArgs {
                 kind,
                 dir,
@@ -608,6 +686,7 @@ async fn run(cli: Cli) -> Result<(), NetError> {
                 listen,
                 authority,
                 threshold,
+                network,
                 target,
                 domain,
                 backend,
@@ -692,6 +771,7 @@ async fn run(cli: Cli) -> Result<(), NetError> {
             listen,
             public_host,
             authority,
+            network,
             threshold,
             max_conns,
             max_conns_per_ip,
@@ -702,6 +782,7 @@ async fn run(cli: Cli) -> Result<(), NetError> {
             node_rate,
             replay_share,
             mailbox_budget_mb,
+            max_clients,
             family,
             loop_rate,
             downstream_rate,
@@ -710,6 +791,7 @@ async fn run(cli: Cli) -> Result<(), NetError> {
             metrics,
         } => {
             let keys = NodeKeys::load_or_create(&key)?;
+            let (authorities, threshold, _testnet) = network_auths(&network, &authority, threshold)?;
             let (h, p) = hostport(&listen)?;
             let public_ip = public_ip(public_host.as_deref().unwrap_or(&h), p).await?;
             let nc = NodeConfig {
@@ -717,8 +799,8 @@ async fn run(cli: Cli) -> Result<(), NetError> {
                 listen_host: h.clone(),
                 port: p,
                 public_host: public_ip,
-                authorities: auths(&authority)?,
-                threshold: threshold_for(threshold, authority.len())?,
+                authorities,
+                threshold,
                 loop_rate,
                 downstream_rate,
                 family,
@@ -735,6 +817,7 @@ async fn run(cli: Cli) -> Result<(), NetError> {
                     node_packets_per_sec: node_rate,
                     replay_share: replay_share.clamp(0.01, 1.0),
                     mailbox_bytes: mailbox_budget_mb << 20,
+                    max_clients,
                     ..NodeLimits::default()
                 },
             };
@@ -747,16 +830,10 @@ async fn run(cli: Cli) -> Result<(), NetError> {
             shutdown_signal().await;
             tracing::info!("node stopped");
         }
-        Cmd::Serve { key, target, authority, threshold, profile: pr } => {
+        Cmd::Serve { key, target, authority, network, threshold, profile: pr } => {
             let keys = ServiceKeys::load_or_create(&key)?;
-            let host = ServiceHost::start(
-                keys,
-                auths(&authority)?,
-                threshold_for(threshold, authority.len())?,
-                profile(&pr),
-                hostport(&target)?,
-            )
-            .await?;
+            let (authorities, threshold, _testnet) = network_auths(&network, &authority, threshold)?;
+            let host = ServiceHost::start(keys, authorities, threshold, profile(&pr), hostport(&target)?).await?;
             println!("[mosaic] service address: http://{}/  ->  {target}", host.address());
             shutdown_signal().await;
         }

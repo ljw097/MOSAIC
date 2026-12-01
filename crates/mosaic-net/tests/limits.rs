@@ -468,3 +468,34 @@ async fn removed_nodes_lose_trust_on_existing_links() {
     .await
     .expect("period N+1: the removed node's link is untrusted and limited");
 }
+
+/// A volunteer gateway caps how many clients it serves (--max-clients). A client over the cap gets F_BUSY and the
+/// link is closed; when a client leaves, its slot frees up. Links that never REGISTER (other nodes, authority
+/// probes) don't count.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn gateway_max_clients() {
+    let gw = start("gateway", 0.0, NodeLimits { max_clients: 1, ..NodeLimits::default() }).await;
+    let (_probe, _probe_rx) = gw.link().await.unwrap(); // a node-like link: no REGISTER
+    let (a, _ra) = gw.link().await.unwrap();
+    a.send(W::F_REGISTER, &C::rand_bytes::<32>()).await.unwrap();
+    sleep(Duration::from_millis(200)).await;
+    assert_eq!(gw.node.client_count(), 1);
+
+    let (b, mut rb) = gw.link().await.unwrap();
+    b.send(W::F_REGISTER, &C::rand_bytes::<32>()).await.unwrap();
+    let (t, _) = timeout(Duration::from_secs(5), rb.recv()).await.unwrap().unwrap();
+    assert_eq!(t, W::F_BUSY, "the second client is told the gateway is full");
+    assert!(timeout(Duration::from_secs(5), rb.recv()).await.unwrap().is_err(), "and its link is closed");
+    assert_eq!(gw.node.stats.clients_refused.load(Ordering::Relaxed), 1);
+    assert_eq!(gw.node.client_count(), 1);
+
+    // The first client leaves; a new one fits.
+    drop((a, _ra));
+    sleep(Duration::from_millis(300)).await;
+    assert_eq!(gw.node.client_count(), 0);
+    let (c, mut rc) = gw.link().await.unwrap();
+    c.send(W::F_REGISTER, &C::rand_bytes::<32>()).await.unwrap();
+    sleep(Duration::from_millis(200)).await;
+    assert_eq!(gw.node.client_count(), 1);
+    assert!(timeout(Duration::from_millis(300), rc.recv()).await.is_err(), "no F_BUSY for a client that fits");
+}

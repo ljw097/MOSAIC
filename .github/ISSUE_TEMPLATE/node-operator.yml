@@ -1,0 +1,51 @@
+name: Run a testnet node / 테스트넷 노드 운영 신청
+description: Tell us about a gateway, mix or exit you run (or will run) on the public testnet.
+title: "[node] <role> in <region>"
+labels: ["testnet-node"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for helping. Registration with the authorities is open either way; this issue helps balance roles
+        and lets us reach you about upgrades. Read [running a node](https://github.com/ljw097/MOSAIC/blob/main/docs/en/testnet.md#running-a-node)
+        first. Don't post anything here you want to keep private.
+        도와주셔서 고맙습니다. 먼저 [노드 운영하기](https://github.com/ljw097/MOSAIC/blob/main/docs/ko/testnet.md#노드-운영하기)를 읽어 주십시오.
+  - type: dropdown
+    id: role
+    attributes:
+      label: Role / 역할
+      options: [mix, gateway, exit]
+    validations:
+      required: true
+  - type: input
+    id: region
+    attributes:
+      label: Country or region / 국가·지역
+    validations:
+      required: true
+  - type: input
+    id: provider
+    attributes:
+      label: Hosting provider or "home" / 호스팅 사업자 또는 "집"
+    validations:
+      required: true
+  - type: input
+    id: family
+    attributes:
+      label: family (the same value on every node you run) / 운영하는 모든 노드에 쓰는 family
+    validations:
+      required: true
+  - type: input
+    id: bandwidth
+    attributes:
+      label: Monthly transfer you can give, and max-clients for a gateway / 한 달 전송 가능량, 게이트웨이면 max-clients
+  - type: checkboxes
+    id: rules
+    attributes:
+      label: Rules / 규칙
+      options:
+        - label: I set the same family on all nodes I run, and I run no other node under a different family. / 운영하는 모든 노드에 같은 family를 쓰고, 다른 family로 숨긴 노드가 없습니다.
+          required: true
+        - label: I keep no per-request logs and keep the node updated. / 요청별 로그를 남기지 않고 최신 판을 유지합니다.
+          required: true
+        - label: For an exit, my host accepts exit traffic and I take responsibility for abuse complaints. / 출구라면 사업자가 출구 트래픽을 허용하며 남용 신고는 제가 책임집니다.

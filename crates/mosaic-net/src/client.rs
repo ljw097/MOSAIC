@@ -3,7 +3,7 @@
 //! 재조립, .mosaic·다중 입구 목적지의 E2E 래칫.
 
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant};
 
@@ -299,6 +299,8 @@ pub struct Lane {
     queue_tx: mpsc::UnboundedSender<(u8, Vec<u8>)>,
     queue_rx: tokio::sync::Mutex<mpsc::UnboundedReceiver<(u8, Vec<u8>)>>,
     queued: AtomicUsize,
+    /// 게이트웨이가 마지막으로 F_BUSY(정원 초과)를 보냈고, 그 뒤로 아직 받아 주지 않았다
+    busy: AtomicBool,
 }
 
 // ---------------------------------------------------------------- 스트림
@@ -518,6 +520,7 @@ impl Client {
                     queue_tx: tx,
                     queue_rx: tokio::sync::Mutex::new(rx),
                     queued: AtomicUsize::new(0),
+                    busy: AtomicBool::new(false),
                 })
             })
             .collect();
@@ -576,6 +579,11 @@ impl Client {
         self.consensus().nodes.get(&d.node_id).cloned().unwrap_or_else(|| d.clone())
     }
 
+    /// 지금 정원 초과로 거절 중인 게이트웨이 수
+    pub fn full_gateways(&self) -> usize {
+        self.lanes.iter().filter(|l| l.busy.load(Ordering::Relaxed)).count()
+    }
+
     pub fn backlog(&self) -> usize {
         self.lanes.iter().map(|l| l.queued.load(Ordering::Relaxed)).sum()
     }
@@ -598,6 +606,17 @@ impl Client {
         let (c, l) = (self.clone(), lane.clone());
         tokio::spawn(async move {
             while let Ok((t, body)) = rx.recv().await {
+                if t == W::F_BUSY {
+                    // 게이트웨이가 정원 초과로 거절했다. 링크는 곧 닫히고 reconnect가 간격을 늘리며 다시 시도한다.
+                    if !l.busy.swap(true, Ordering::Relaxed) {
+                        tracing::warn!(
+                            "gateway {} is full (max clients); retrying later",
+                            hex::encode(&l.gateway.node_id[..5])
+                        );
+                    }
+                    continue;
+                }
+                l.busy.store(false, Ordering::Relaxed);
                 if t == W::F_DELIVER && body.len() >= S::SURB_ID_LEN + S::PAYLOAD_LEN {
                     let mut id = [0u8; 8];
                     id.copy_from_slice(&body[..8]);

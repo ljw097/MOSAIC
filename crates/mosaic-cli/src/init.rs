@@ -16,6 +16,8 @@ pub struct InitArgs {
     pub listen: Option<String>,
     pub authority: Vec<String>,
     pub threshold: Option<usize>,
+    /// `--authority`가 없을 때 설정 파일이 붙을 망: "testnet" | "none"
+    pub network: String,
     pub target: Option<String>,
     pub domain: Option<String>,
     pub backend: Vec<String>,
@@ -30,7 +32,21 @@ fn arr(v: &[String]) -> String {
     format!("[{}]", v.iter().map(|s| q(s)).collect::<Vec<_>>().join(", "))
 }
 
-fn authorities_block(a: &[String], threshold: Option<usize>) -> String {
+fn authorities_block(a: &[String], threshold: Option<usize>, network: &str) -> String {
+    if a.is_empty() && network == "testnet" {
+        let n = &crate::network::TESTNET;
+        let mut s = format!(
+            "# Network: the public MOSAIC testnet, whose authorities are built into this binary ({}).\n\
+             # To join another network instead, set network = \"none\" and list its authorities:\n\
+             # authority = [\"dir1.example.org:7000:<pubkey-hex>\", \"dir2.example.org:7000:<pubkey-hex>\"]\n",
+            crate::network::TESTNET_NOTICE
+        );
+        for spec in n.authorities {
+            s += &format!("#   built in: {spec}\n");
+        }
+        s += "network = \"testnet\"\n";
+        return s;
+    }
     let mut s = String::from(
         "# Directory authorities (host:port:pubkey), as announced by your network. Use 3+ independent operators.\n",
     );
@@ -41,6 +57,9 @@ fn authorities_block(a: &[String], threshold: Option<usize>) -> String {
     }
     let t = threshold.unwrap_or(a.len().max(1) / 2 + 1); // 과반수
     s += &format!("# How many authorities must agree on a node before it is used\nthreshold = {t}\n");
+    if a.is_empty() {
+        s += "network = \"none\"\n";
+    }
     s
 }
 
@@ -82,13 +101,13 @@ pub fn run(a: InitArgs) -> Result<(), NetError> {
             format!("# MOSAIC {role} node\nrole = {}\nkey = {keyq}\nlisten = {}\n# Public IP address other nodes and clients connect to (a DNS name is resolved once at start;\n# descriptors carry the IP address)\n{}\n{}# Use the same family for all nodes you operate, so no path runs through only your nodes\n# family = \"my-org\"\n# Prometheus metrics (bind to loopback or an internal network only)\nmetrics = \"127.0.0.1:9101\"\n{}",
                     q(&role), q(a.listen.as_deref().unwrap_or("0.0.0.0:7100")),
                     a.public_host.as_deref().map(|h| format!("public-host = {}", q(h))).unwrap_or_else(|| "# public-host = \"node1.example.org\"".into()),
-                    authorities_block(&a.authority, a.threshold),
+                    authorities_block(&a.authority, a.threshold, &a.network),
                     if role == "exit" { "# Exit only: send outbound connections through an HTTP CONNECT proxy\n# upstream-proxy = \"127.0.0.1:3128\"\n" } else { "" })
         }
         "client" => {
             std::fs::remove_file(&key).ok();
             format!("# MOSAIC client (browser + SOCKS5)\n{}# interactive (web, default) | balanced | paranoid (messaging, strongest adversary)\nprofile = \"interactive\"\nsocks = 9050\nbrowser-port = 8118\nlang = \"en\"\n# Open the MOSAIC browser in your default browser on start\nopen = true\n",
-                    authorities_block(&a.authority, a.threshold))
+                    authorities_block(&a.authority, a.threshold, &a.network))
         }
         "serve" => {
             let k = ServiceKeys::load_or_create(&key)?;
@@ -98,7 +117,7 @@ pub fn run(a: InitArgs) -> Result<(), NetError> {
                 key.display()
             ));
             format!("# .mosaic native service. Bind the backend to loopback only (Hosting Standard MHS-1 §4.1)\nkey = {keyq}\ntarget = {}\n{}profile = \"interactive\"\n",
-                    q(a.target.as_deref().unwrap_or("127.0.0.1:8080")), authorities_block(&a.authority, a.threshold))
+                    q(a.target.as_deref().unwrap_or("127.0.0.1:8080")), authorities_block(&a.authority, a.threshold, &a.network))
         }
         "endpoint" => {
             let _ = EndpointKeys::load_or_create(&key)?;
@@ -127,8 +146,17 @@ pub fn run(a: InitArgs) -> Result<(), NetError> {
         println!("{n}");
     }
     println!("\nRun it with:\n    mosaic {} --config {}", a.kind, cfg.display());
-    if a.authority.is_empty() && a.kind != "authority" {
-        println!("(First add your network's authorities to {}.)", cfg.display());
+    if a.authority.is_empty() && !["authority", "endpoint"].contains(&a.kind.as_str()) {
+        if a.network == "testnet" && crate::network::TESTNET.published() {
+            println!("(It joins the public testnet: {}.)", crate::network::TESTNET_NOTICE);
+        } else if a.network == "testnet" {
+            println!(
+                "(This build has no public testnet authorities yet: add your network's authorities to {}.)",
+                cfg.display()
+            );
+        } else {
+            println!("(First add your network's authorities to {}.)", cfg.display());
+        }
     }
     Ok(())
 }
@@ -147,6 +175,7 @@ mod tests {
             listen: None,
             authority: vec!["a:7000:aa".into(), "b:7000:bb".into(), "c:7000:cc".into()],
             threshold: None,
+            network: "testnet".into(),
             target: None,
             domain: Some("shop.example".into()),
             backend: vec![],
@@ -172,5 +201,25 @@ mod tests {
         assert_eq!(node.iter().filter(|f| *f == "--authority").count(), 3);
         assert!(node.windows(2).any(|w| w == ["--threshold", "2"]));
         assert!(run(args("node", &d)).is_err(), "must not overwrite keys without --force");
+    }
+
+    /// --authority 없이 만든 설정: testnet이면 network = "testnet"만, none이면 예전처럼 빈 목록과 network = "none"
+    #[test]
+    fn configs_without_authorities_name_their_network() {
+        let d = std::env::temp_dir().join(format!("mosaic-init-net-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        let mut a = args("client", &d);
+        a.authority.clear();
+        run(a).unwrap();
+        let flags = crate::config::to_args(&std::fs::read_to_string(d.join("client.toml")).unwrap(), "client").unwrap();
+        assert!(flags.windows(2).any(|w| w == ["--network", "testnet"]), "{flags:?}");
+        assert!(!flags.contains(&"--authority".to_string()) && !flags.contains(&"--threshold".to_string()));
+        let mut a = args("client", &d);
+        a.authority.clear();
+        a.network = "none".into();
+        a.force = true;
+        run(a).unwrap();
+        let flags = crate::config::to_args(&std::fs::read_to_string(d.join("client.toml")).unwrap(), "client").unwrap();
+        assert!(flags.windows(2).any(|w| w == ["--network", "none"]), "{flags:?}");
     }
 }

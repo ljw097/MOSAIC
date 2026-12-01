@@ -46,6 +46,7 @@ h2.sec { font-size: 12px; letter-spacing: .08em; text-transform: uppercase; colo
 .modes { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(210px, 100%), 1fr)); gap: 10px; }
 .tile { min-width: 0; }
 .note-line { max-width: 600px; margin: 10px auto 0; text-align: center; color: var(--ink-3); font-size: 12.5px; line-height: 1.5; }
+.note-line.testnet { color: var(--warn); background: var(--warn-soft); border-radius: 8px; padding: 6px 10px; }
 .cause { margin: 14px 0 0; padding: 10px 14px; border-radius: 10px; background: var(--soft); border: 1px solid var(--line); color: var(--ink-2); font-size: 14px; }
 .cause b { color: var(--ink); }
 .mode { padding: 14px 16px; border-radius: 12px; background: var(--soft); border: 1px solid var(--line); }

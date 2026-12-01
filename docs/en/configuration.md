@@ -69,7 +69,8 @@ Connects to a network and runs the browser and a SOCKS5 proxy.
 
 | Option | Default | Meaning |
 |---|---|---|
-| `--authority` | required | Directory authority `host:port:pubkey` (repeat for each) |
+| `--authority` | — | Directory authority `host:port:pubkey` (repeat for each). When given, the built-in list is ignored |
+| `--network` | `testnet` | Network to join when no `--authority` is given: `testnet` (the [public testnet](testnet.md) list built into the binary) or `none` |
 | `--threshold` | majority | How many authorities must agree on a node (default: a majority of the `--authority` list; use the network's published value) |
 | `--profile` | `interactive` | Security level: `interactive` (Fast), `balanced`, `paranoid` (Maximum) |
 | `--endpoint-file` | — | Trusted endpoint descriptor JSON to pre-register (repeat) |
@@ -107,7 +108,8 @@ to do next. Refuses to overwrite existing files without `--force`.
 | `--role` | node | `gateway`, `mix` or `exit` |
 | `--public-host` | authority, node, endpoint | Public host name or IP |
 | `--listen` | authority, node | Listen address |
-| `--authority` | node, client, serve | Authority specs (repeat) |
+| `--authority` | node, client, serve | Authority specs (repeat). Without any, the config sets `network = "testnet"` |
+| `--network` | node, client, serve | `testnet` (default) or `none` |
 | `--threshold` | node, client, serve | Agreement threshold (default: 2 with 3+ authorities, else 1) |
 | `--target` | serve | Backend `host:port` |
 | `--domain`, `--backend` | endpoint | Public domain; `virtual-port=host:port` (repeat) |
@@ -141,7 +143,8 @@ Prints `authority spec: host:port:pubkey` on start.
 | `--key` | required | Node key file (created if missing) |
 | `--listen` | `0.0.0.0:7100` | Listen address |
 | `--public-host` | listen host | IP address others connect to. A host name is resolved once at start; descriptors carry only IP addresses |
-| `--authority`, `--threshold` | required, majority | Authorities and agreement threshold |
+| `--authority`, `--threshold` | —, majority | Authorities and agreement threshold |
+| `--network` | `testnet` | Network to join when no `--authority` is given: `testnet` (the [public testnet](testnet.md) list built into the binary) or `none` |
 | `--max-conns`, `--max-conns-per-ip` | 4096, 32 | Accepted links in total and per source address |
 | `--idle-timeout` | 120 | Seconds without a frame before a link is closed |
 | `--client-rate` | 200 | Gateway: FORWARD frames per second per client link (bursts of twice this) |
@@ -150,6 +153,7 @@ Prints `authority spec: host:port:pubkey` on start.
 | `--node-rate` | 5000 | PACKET frames per second one authenticated node may send, all its links together |
 | `--replay-share` | 0.25 | Share of an epoch's replay cache one source (node or unauthenticated address) may fill |
 | `--mailbox-budget-mb` | 256 | Gateway: memory for queued mailbox messages |
+| `--max-clients` | 0 | Gateway: most clients and services connected at once (0 = no limit). Each always-on client costs about 55 GB a day; over the limit a client gets `BUSY` ([protocol §3](protocol.md#3-link-layer)). Links from other nodes don't count |
 | `--family` | — | Operator family (same on all your nodes) |
 | `--loop-rate` | 1.0 | Node loop cover packets per second |
 | `--downstream-rate` | 30.0 | Gateway: packets per second to each client |
@@ -165,7 +169,7 @@ Publishes a local web server as a `.mosaic` service and prints its address.
 |---|---|---|
 | `--key` | required | Service key file — it **is** the address; back it up |
 | `--target` | required | Backend `host:port` (loopback) |
-| `--authority`, `--threshold` | required, majority | |
+| `--authority`, `--threshold`, `--network` | —, majority, `testnet` | As for `mosaic client` |
 | `--profile` | `interactive` | Security level of the service's own client |
 
 ### `mosaic endpoint`

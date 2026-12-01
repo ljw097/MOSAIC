@@ -60,6 +60,9 @@ pub struct NodeLimits {
     pub replay_limit: usize,
     /// 출발지 하나(노드 또는 주소)가 재전송 캐시에서 쓸 수 있는 몫 (0..1)
     pub replay_share: f64,
+    /// 게이트웨이: 동시에 우편함을 등록한 링크(클라이언트와 서비스) 수의 상한. 0 = 제한 없음. 넘으면 F_BUSY를 보내고
+    /// 링크를 닫는다. 노드 링크는 세지 않으므로 다른 노드와 권한 서버의 확인은 막지 않는다.
+    pub max_clients: usize,
 }
 
 impl Default for NodeLimits {
@@ -79,6 +82,7 @@ impl Default for NodeLimits {
             node_packets_per_sec: 5000.0,
             replay_limit: REPLAY_LIMIT,
             replay_share: 0.25,
+            max_clients: 0,
         }
     }
 }
@@ -405,6 +409,8 @@ pub struct NodeStats {
     pub no_mailbox: AtomicU64,
     /// 출발지가 재전송 캐시의 자기 몫을 다 써서 거부한 패킷
     pub replay_quota_refused: AtomicU64,
+    /// 게이트웨이: `max_clients`를 넘어 F_BUSY로 돌려보낸 클라이언트 링크
+    pub clients_refused: AtomicU64,
 }
 
 pub struct Node {
@@ -417,6 +423,8 @@ pub struct Node {
     pool: tokio::sync::Mutex<HashMap<[u8; 16], Arc<LinkTx>>>,
     mailboxes: Mutex<Mailboxes>,
     conns: Arc<ConnTracker>,
+    /// 게이트웨이: 지금 우편함을 등록한 링크 수
+    clients: AtomicUsize,
     inflight: Arc<AtomicUsize>,
     forward_per_ip: RateTable,
     untrusted_per_ip: RateTable,
@@ -460,6 +468,7 @@ impl Node {
             pool: tokio::sync::Mutex::new(HashMap::new()),
             mailboxes: Mutex::new(Mailboxes::default()),
             conns: Arc::default(),
+            clients: AtomicUsize::new(0),
             inflight: Arc::default(),
             forward_per_ip: RateTable::new(lim.client_frames_per_ip),
             untrusted_per_ip: RateTable::new(lim.untrusted_packets_per_ip),
@@ -602,6 +611,11 @@ impl Node {
         self.refresh().await;
     }
 
+    /// 게이트웨이: 지금 우편함을 등록한 링크(클라이언트와 서비스) 수
+    pub fn client_count(&self) -> usize {
+        self.clients.load(Ordering::Relaxed)
+    }
+
     pub fn consensus(&self) -> Option<Arc<Consensus>> {
         self.consensus.read().ok().and_then(|g| g.clone())
     }
@@ -705,6 +719,12 @@ impl Node {
                 // 링크 하나에 우편함 하나. 클라이언트는 게이트웨이 링크마다 한 번만 등록한다. 여러 번 받으면 앞서 등록한
                 // 우편함이 링크에 묶인 채 남아 GC되지 않았다 (외부 감사 MOSAIC-02).
                 W::F_REGISTER if self.cfg.role == "gateway" && mailbox.is_none() => {
+                    let max = self.cfg.limits.max_clients;
+                    if max > 0 && self.clients.load(Ordering::Relaxed) >= max {
+                        self.stats.clients_refused.fetch_add(1, Ordering::Relaxed);
+                        let _ = tx.send(W::F_BUSY, b"").await;
+                        break;
+                    }
                     let id = W::mailbox_id(&body[..32.min(body.len())]); // 비밀값 증명
                     let gen = {
                         let Ok(mut mbs) = self.mailboxes.lock() else { break };
@@ -718,6 +738,7 @@ impl Node {
                         mb.generation
                     };
                     mailbox = Some(id);
+                    self.clients.fetch_add(1, Ordering::Relaxed);
                     let me = self.clone();
                     let link = tx.clone();
                     tokio::spawn(async move { me.downstream(id, link, gen).await });
@@ -726,6 +747,9 @@ impl Node {
             }
         }
         tx.mark_closed();
+        if mailbox.is_some() {
+            self.clients.fetch_sub(1, Ordering::Relaxed);
+        }
         if let (Some(id), Ok(mut mbs)) = (mailbox, self.mailboxes.lock()) {
             if let Some(mb) = mbs.map.get_mut(&id) {
                 if mb.link.as_ref().is_some_and(|l| Arc::ptr_eq(l, &tx)) {

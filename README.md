@@ -40,6 +40,9 @@ Open the `.mosaic` address shown under **Try**: that page came from a service wi
 connect a client to a network step by step. Building from source and the SOCKS5 proxy are in
 [getting started](docs/en/getting-started.md).
 
+Without `--authority`, `mosaic client` joins the [public testnet](docs/en/testnet.md) once its authorities ship in a
+release. The testnet is unaudited and run by volunteers, with no anonymity guarantee.
+
 ## Documentation
 
 | | |
@@ -55,9 +58,17 @@ connect a client to a network step by step. Building from source and the SOCKS5 
 | [Protocol specification](docs/en/protocol.md) | Packets, links, splitting, services, endpoints, directory |
 | [Architecture](docs/en/architecture.md) | Code layout, request flow, testing, releases |
 | [FAQ](docs/en/faq.md) | |
+| [Public testnet](docs/en/testnet.md) | How to use it, what it doesn't protect, how to run a node |
 
 All documents exist in English and [Korean](docs/ko/); getting started also in [Japanese](docs/ja/getting-started.md)
 and [Simplified Chinese](docs/zh-CN/getting-started.md). The English text is canonical. Index: [docs/](docs/README.md).
+
+## Run a node, support the testnet
+
+The public testnet runs on no budget: its gateways, mixes and exits come from volunteers. If you have a Linux server
+with a fixed public IP, see [running a node](docs/en/testnet.md#running-a-node) and open a
+[node operator issue](https://github.com/ljw097/MOSAIC/issues/new?template=node-operator.yml). Hosting credits help
+next. Supporters get no say over the design and no priority access.
 
 ## Project layout
 

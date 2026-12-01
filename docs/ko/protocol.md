@@ -81,6 +81,7 @@ k_ir ‖ k_ri ‖ k_c = HKDF(DH(e_I,S_R) ‖ ss_kem ‖ DH(e_I,e_R), "MOSAIC lin
 | 5 FORWARD | 클라이언트/서비스 → 게이트웨이: `target(16) ‖ packet` (첫 홉과 패킷. 클라이언트의 모든 패킷과 SURB 응답에 쓴다) |
 | 6 ENDPOINT_FRAG | 출구 → 엔드포인트 입구: 조각 하나 |
 | 7 AUTH | 노드 → 노드, 노드가 연 링크의 첫 프레임: `node_id(16) ‖ Ed25519 서명(64)`. 서명 대상은 `"MOSAIC link auth v1" ‖ binding`이고 `binding = HMAC(k_c, "MOSAIC link binding")`은 양쪽이 같고 핸드셰이크마다 다르다. 받는 쪽은 합의에 있는 신원 키로 검증한다. 올바른 AUTH가 없는 링크는 신뢰하지 않는다 (§8d). 이 프레임을 모르는 상대는 무시한다 |
+| 8 BUSY | 게이트웨이 → 클라이언트/서비스. 게이트웨이가 이미 `--max-clients`개의 우편함 링크를 받고 있을 때 REGISTER에 대한 답: 빈 본문, 이어서 게이트웨이가 링크를 닫는다. 클라이언트는 그 게이트웨이를 정원 초과로 표시하고 간격을 늘리며 다시 연결한다. 이 프레임을 모르는 클라이언트는 더미로 세고 똑같이 다시 연결한다 |
 
 ## 4. 마름모 분할 계층 (SSMS)
 

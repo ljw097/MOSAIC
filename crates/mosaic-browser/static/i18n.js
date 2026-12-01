@@ -3,6 +3,8 @@
 window.MOSAIC_I18N = {
   en: {
     "lang.name": "English",
+    "brand.testnet": "TESTNET", "brand.testnet.title": "Public testnet: unaudited, run by volunteers, no anonymity guarantee",
+    "panel.full": "⚠ Gateway full", "panel.full.text": "One of your gateways has reached its volunteer operator's client limit and turned this client away. MOSAIC keeps retrying; until then pages may not load.",
     "tab.new": "New tab", "tab.close": "Close tab", "tab.loading": "Loading…", "tab.content": "Page content",
     "tb.back": "Back (Alt+←)", "tb.fwd": "Forward (Alt+→)", "tb.reload": "Reload (Ctrl+R)", "tb.newtab": "New tab (Ctrl+T)",
     "tb.addr": "Address", "tb.placeholder": "Search or enter address (e.g. example.com, ….mosaic)",
@@ -82,6 +84,8 @@ window.MOSAIC_I18N = {
   },
   ko: {
     "lang.name": "한국어",
+    "brand.testnet": "테스트넷", "brand.testnet.title": "공개 테스트넷: 감사 전, 자원봉사자 운영, 익명성 보장 없음",
+    "panel.full": "⚠ 게이트웨이 정원 초과", "panel.full.text": "게이트웨이 하나가 자원봉사 운영자가 정한 클라이언트 수 상한에 닿아 이 클라이언트를 받지 않았습니다. MOSAIC이 계속 다시 시도하며, 그동안 페이지가 열리지 않을 수 있습니다.",
     "tab.new": "새 탭", "tab.close": "탭 닫기", "tab.loading": "불러오는 중…", "tab.content": "페이지 내용",
     "tb.back": "뒤로 (Alt+←)", "tb.fwd": "앞으로 (Alt+→)", "tb.reload": "새로고침 (Ctrl+R)", "tb.newtab": "새 탭 (Ctrl+T)",
     "tb.addr": "주소", "tb.placeholder": "검색하거나 주소 입력 (예: example.com, ….mosaic)",

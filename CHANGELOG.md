@@ -18,6 +18,20 @@ All notable changes. The release workflow uses the section of the tagged version
   descriptor (SR-03, limit 12).
 
 ### Added
+- **Built-in [public testnet](docs/en/testnet.md) authorities** (the list stays empty until they are set up). `--network testnet|none` on `client`, `serve`, `node` and `init` (default
+  `testnet`). Without `--authority`, the authority list built into the binary is used, with a 2-of-3 threshold and a
+  90-day validity after which the client warns. `--authority` replaces the built-in list entirely. While the list
+  is empty, `--network testnet` stops with a message asking for `--authority`. `mosaic init` writes
+  `network = "testnet"` (or `"none"`) into configs that list no authority.
+- **Testnet shown everywhere.** The client's start banner, the start page, the status page and a TESTNET badge in
+  the browser shell say when the built-in testnet list is in use.
+- **Gateway `--max-clients`.** Volunteer gateways can cap the clients and services they serve (0 = no limit,
+  the default). A client over the cap gets the new link frame `BUSY (8)` and the link is closed; links from other
+  nodes don't count. The client marks that gateway full, shows **Gateway full** in the browser and at start, and
+  reconnects with growing pauses. Older clients treat `BUSY` as a dummy and reconnect the same way. New metrics:
+  `mosaic_node_clients`, `mosaic_node_clients_refused_total`.
+- Docs: [public testnet](docs/en/testnet.md) (use, limits, running a node), a testnet section in the threat model,
+  a node operator issue form and a sponsor file.
 - **Signed releases.** `SHA256SUMS` is signed with Sigstore cosign (keyless, bound to the release workflow's GitHub
   identity) and shipped as `SHA256SUMS.sigstore.json`; every archive also gets a GitHub build provenance attestation
   (`gh attestation verify`), and the container image on ghcr.io is cosign-signed by digest. The release notes carry
