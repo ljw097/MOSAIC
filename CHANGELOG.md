@@ -4,6 +4,12 @@ All notable changes. The release workflow uses the section of the tagged version
 
 ## Unreleased
 
+### Fixed
+- **Containers use host networking.** `deploy/authority-setup.sh`, `deploy/node-setup.sh`, the compose file and the
+  operator guide published ports with `-p`, so peers could reach the authority or node through Docker's proxy with
+  the bridge address (172.17.0.1) as their source. Every peer then shared one per-source connection cap and one
+  registration rate limit. They now run with `--network host`; run the setup script again to switch.
+
 ### Added
 - **One-command node setup.** [`deploy/node-setup.sh`](deploy/node-setup.sh) sets up a testnet mix, gateway or exit
   in Docker on one Linux server (Oracle Always Free works): Docker, iptables, clock, an image from the

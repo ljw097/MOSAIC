@@ -191,8 +191,10 @@ echo "role $ROLE, family $FAMILY, public host $HOST${NODE_ID:+, node id $NODE_ID
 # ---------------------------------------------------------------------------------------------- run
 say "Starting the container $NAME"
 docker rm -f "$NAME" >/dev/null 2>&1 || true
+# Host networking, not -p: a published port can reach the process through Docker's proxy with the bridge address
+# (172.17.0.1) as the source, and then every peer shares one per-source connection, registration and rate limit.
 docker run -d --name "$NAME" --restart unless-stopped \
-  -p "$PORT:$PORT" -v "$DATA:/var/lib/mosaic" \
+  --network host -v "$DATA:/var/lib/mosaic" \
   --read-only --cap-drop ALL --security-opt no-new-privileges:true \
   "$IMAGE" node --config /var/lib/mosaic/node.toml >/dev/null
 
