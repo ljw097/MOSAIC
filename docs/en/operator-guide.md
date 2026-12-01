@@ -146,7 +146,7 @@ non-root user, with `/var/lib/mosaic` as its volume:
 mkdir mosaic-data
 docker run --rm -v "$PWD/mosaic-data:/var/lib/mosaic" ghcr.io/ljw097/mosaic \
   init node --role mix --dir /var/lib/mosaic --listen 0.0.0.0:7100 --public-host m1.example.org --authority …
-docker run -d --name mosaic-node --restart unless-stopped -p 7100:7100 \
+docker run -d --name mosaic-node --restart unless-stopped --network host \
   -v "$PWD/mosaic-data:/var/lib/mosaic" ghcr.io/ljw097/mosaic node --config /var/lib/mosaic/node.toml
 ```
 
