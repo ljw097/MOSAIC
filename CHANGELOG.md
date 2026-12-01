@@ -2,6 +2,23 @@
 
 All notable changes. The release workflow uses the section of the tagged version as the release notes.
 
+## Unreleased
+
+### Added
+- **Signed releases.** `SHA256SUMS` is signed with Sigstore cosign (keyless, bound to the release workflow's GitHub
+  identity) and shipped as `SHA256SUMS.sigstore.json`; every archive also gets a GitHub build provenance attestation
+  (`gh attestation verify`), and the container image on ghcr.io is cosign-signed by digest. The release notes carry
+  the verification command.
+- **Homebrew and winget.** The release workflow generates a Homebrew formula and winget manifests
+  (`packaging/manifests.sh`), pushes the formula to the tap when `HOMEBREW_TAP_TOKEN` is set, and opens a
+  `microsoft/winget-pkgs` pull request when `WINGET_TOKEN` is set. Prereleases are skipped.
+
+### Changed
+- The Windows binary links the C runtime statically, so it runs without the Visual C++ redistributable.
+
+### Removed
+- Leftover Python bytecode and `egg-info` files under `reference/`, now ignored by `.gitignore`.
+
 ## 0.4.8 — 2026-12-01
 
 Fixes from external reports (threat model, rounds 15 and 16).
