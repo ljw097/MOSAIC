@@ -85,3 +85,7 @@ docker build -t mosaic .                                   # 54MB distroless 이
 
 [CONTRIBUTING.md](CONTRIBUTING.md)를 보십시오. 보안 문제는 [SECURITY.md](SECURITY.md)에 적힌 대로 비공개로 알려 주십시오.
 변경 내역은 [CHANGELOG.md](CHANGELOG.md)에 있습니다.
+
+## 라이선스
+
+[Apache License 2.0](LICENSE).

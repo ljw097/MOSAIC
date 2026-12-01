@@ -88,3 +88,7 @@ docker build -t mosaic .                                   # 54 MB distroless im
 
 See [CONTRIBUTING.md](CONTRIBUTING.md). Report security issues privately as described in [SECURITY.md](SECURITY.md).
 Changes are listed in [CHANGELOG.md](CHANGELOG.md).
+
+## License
+
+[Apache License 2.0](LICENSE).
