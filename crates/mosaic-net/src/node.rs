@@ -280,27 +280,67 @@ pub fn source_key(ip: IpAddr) -> IpAddr {
     }
 }
 
+/// 속도 제한 표 하나가 기억하는 출발지 묶음 수 (RATE-01). 거부될 요청도 출발지 항목을 만들므로, 주소를 많이 가진
+/// 쪽(IPv6 /48 하나에 /64가 6만 5천 개)이 상한 없이 메모리를 늘리지 못하게 한다.
+pub const RATE_TABLE_MAX: usize = 65_536;
+/// 빈 버킷이 다시 가득 차는 시간 (2·rate개를 초당 rate개로). 이만큼 쓰지 않은 버킷은 새 버킷과 같아서 지워도 된다.
+const BUCKET_REFILL: Duration = Duration::from_secs(2);
+
 /// 출발지 묶음별로 공유하는 토큰 버킷
 pub(crate) struct RateTable {
     rate: f64,
-    map: Mutex<HashMap<IpAddr, Bucket>>,
+    max: usize,
+    map: Mutex<RateInner>,
+}
+
+struct RateInner {
+    buckets: HashMap<IpAddr, Bucket>,
+    /// 표가 가득 찼을 때 처음 보는 출발지들이 함께 쓰는 버킷 (출발지 하나의 몫)
+    overflow: Bucket,
+    pruned: Option<Instant>,
 }
 
 impl RateTable {
     pub(crate) fn new(rate: f64) -> Self {
-        Self { rate, map: Mutex::new(HashMap::new()) }
+        Self::with_max(rate, RATE_TABLE_MAX)
+    }
+
+    pub(crate) fn with_max(rate: f64, max: usize) -> Self {
+        let inner = RateInner { buckets: HashMap::new(), overflow: Bucket::new(rate), pruned: None };
+        Self { rate, max: max.max(1), map: Mutex::new(inner) }
     }
 
     pub(crate) fn take(&self, src: IpAddr) -> bool {
         let Ok(mut m) = self.map.lock() else { return false };
-        m.entry(source_key(src)).or_insert_with(|| Bucket::new(self.rate)).take()
+        let m = &mut *m;
+        let key = source_key(src);
+        if let Some(b) = m.buckets.get_mut(&key) {
+            return b.take();
+        }
+        if m.buckets.len() >= self.max {
+            // 쉬고 있는 버킷을 지운다 (훑기는 초당 한 번까지). 그래도 가득 차면 새 출발지는 공유 버킷을 쓴다.
+            if m.pruned.is_none_or(|t| t.elapsed() >= Duration::from_secs(1)) {
+                m.buckets.retain(|_, b| b.at.elapsed() < BUCKET_REFILL);
+                m.pruned = Some(Instant::now());
+            }
+            if m.buckets.len() >= self.max {
+                return m.overflow.take();
+            }
+        }
+        m.buckets.entry(key).or_insert_with(|| Bucket::new(self.rate)).take()
     }
 
     /// 가득 찬(한동안 쓰지 않은) 버킷을 지운다
     pub(crate) fn gc(&self) {
         if let Ok(mut m) = self.map.lock() {
-            m.retain(|_, b| b.at.elapsed() < Duration::from_secs(60));
+            m.buckets.retain(|_, b| b.at.elapsed() < BUCKET_REFILL);
         }
+    }
+
+    /// 기억하는 출발지 수 (테스트용)
+    #[cfg(test)]
+    fn sources(&self) -> usize {
+        self.map.lock().map(|m| m.buckets.len()).unwrap_or(0)
     }
 }
 
@@ -1095,6 +1135,36 @@ impl Node {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// RATE-01: the per-source tables stay bounded however many sources show up; sources over the cap share one
+    /// source's budget, idle buckets (equal to fresh ones) are dropped, and known sources keep their own bucket.
+    #[test]
+    fn rate_table_is_bounded() {
+        let t = RateTable::with_max(1.0, 100);
+        let v6 = |i: u32| IpAddr::V6(std::net::Ipv6Addr::new(0x2001, 0xdb8, (i >> 16) as u16, i as u16, 0, 0, 0, 1));
+        let known = v6(0);
+        assert!(t.take(known));
+        for i in 1..10_000 {
+            t.take(v6(i));
+        }
+        assert_eq!(t.sources(), 100, "capped");
+        // the overflow bucket allows a burst of 2, then 1/s, for every new source together
+        assert!(!t.take(v6(20_000)) && !t.take(v6(20_001)));
+        assert!(t.take(known), "a known source keeps its own bucket");
+        // addresses in the same /64 are one source
+        let same = IpAddr::V6(std::net::Ipv6Addr::new(0x2001, 0xdb8, 0, 0, 1, 2, 3, 4));
+        assert!(!t.take(same), "same /64 as `known`: one bucket, whose burst of 2 is used up");
+        // idle buckets are dropped
+        {
+            let mut m = t.map.lock().unwrap();
+            for b in m.buckets.values_mut() {
+                b.at = Instant::now().checked_sub(BUCKET_REFILL).unwrap();
+            }
+        }
+        t.gc();
+        assert_eq!(t.sources(), 0);
+        assert!(t.take(v6(30_000)), "room again");
+    }
 
     /// 재전송 캐시는 키가 살아 있는 동안 아무것도 잊지 않고, 가득 차면 새 패킷을 거부한다 (fail-closed).
     #[test]

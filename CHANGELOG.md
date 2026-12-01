@@ -24,6 +24,14 @@ Fixes from an internal review (threat model, round 17).
   (`@v4`, `@stable`), which its owner (or whoever compromises it) can move to other code that then runs in CI and in
   the release job. All are pinned to full commit SHAs, `dtolnay/rust-toolchain` takes the toolchain as an input, and
   a CI job fails on any unpinned `uses:`. Dependabot proposes updates as pull requests.
+- **Per-source rate tables are bounded (RATE-01, Medium).** The tables behind the per-source rate limits (node:
+  untrusted packets and gateway client frames; authority: connections, registrations, service publishing) created an
+  entry for every new source before refusing anything and kept it 60 s, with no size limit, so a source with many
+  addresses (an IPv6 /48 is 65 536 /64s) could grow them without bound. Now at most 65 536 sources per table; buckets
+  idle for 2 s (refilled, so identical to new ones) are dropped, and when a table is still full new sources share
+  one source's budget.
+- **Sphinx replay tag zeroized (MOS-03, Low).** It is derived from the hop secret like the other per-hop keys, which
+  were already `Zeroizing`.
 - **Session transcripts from the independent implementation (INTEROP-01, Low).** With the Python reference gone,
   randomized flows were no longer cross-checked. A full link handshake (both sides, one frame each way) and a full
   E2E session (INIT, UP, DOWN_R with the ratchet, UP2, DOWN2), produced by the reference with recorded randomness,

@@ -123,7 +123,7 @@ Rust 구현과 Python 참조 구현을 한 망에 섞어 돌리고, 모든 파�
 | MOSAIC-01 | 높음 | 패킷 제한이 링크별이라, IP 하나가 허용된 링크 32개를 열면 예산이 32배였다. IPv6는 주소마다 셌다. 합의 노드의 IP에서 온 링크는 면제였는데, 그 주소 뒤의 다른 기계도 포함되었다 | 링크별 제한 위에 출발지(IPv4 주소 / IPv6 /64) 공유 버킷과 미인증 트래픽의 노드 전체 예산을 두고, 연결 상한도 같은 단위로 센다. 노드 신뢰는 **F_AUTH**로만 준다: 연결한 노드가 핸드셰이크의 채널 바인딩에 신원 키로 서명하고, 받는 쪽이 합의로 검증한다. 출발지 IP는 더 이상 신뢰 근거가 아니다 |
 | MOSAIC-02 | 높음 | 링크 하나로 우편함을 여러 개 REGISTER할 수 있었는데, 링크가 닫히면 마지막 하나만 풀렸다. 나머지는 (닫힌) 링크를 쥔 채 GC에서 영원히 살아남아 우편함 상한 100 000개를 채울 수 있었다 | 링크당 REGISTER 한 번. GC와 하향 태스크가 닫힌 링크를 없는 것으로 보므로 모든 우편함이 TTL 뒤에 지워진다 |
 | MOSAIC-03 | 중간 (설정) | 권한 서버가 여럿이어도 `--threshold` 기본값이 1이라 한 서버가 노드 목록을 정했다 | 기본값은 `--authority` 목록의 과반수. 1..n 밖의 값은 거부하고 과반수 미만은 경고한다. `mosaic init`도 과반수를 쓴다 |
-| MOSAIC-04 | 중간 (공급망) | 릴리스 워크플로가 서드파티 액션을 실행하는 빌드를 포함한 모든 작업에 `contents: write`, `packages: write`를 줬고, `actions/checkout`이 토큰을 git 설정에 남겼다 | 기본 `contents: read`. 릴리스 작업만 `contents: write`, 이미지 작업만 `packages: write`. 모든 checkout에 `persist-credentials: false`. 액션·크레이트용 Dependabot. 액션을 커밋 SHA로 고정하는 일은 남았다 (원본 SHA가 필요하다) |
+| MOSAIC-04 | 중간 (공급망) | 릴리스 워크플로가 서드파티 액션을 실행하는 빌드를 포함한 모든 작업에 `contents: write`, `packages: write`를 줬고, `actions/checkout`이 토큰을 git 설정에 남겼다 | 기본 `contents: read`. 릴리스 작업만 `contents: write`, 이미지 작업만 `packages: write`. 모든 checkout에 `persist-credentials: false`. 액션·크레이트용 Dependabot. 액션은 17차부터 커밋 SHA로 고정한다 (CI-01) |
 | MOSAIC-05 | 중간 (로컬) | 다른 사용자가 읽을 수 있는 키 파일에 경고만 했다 | `chmod 600` 안내와 함께 거부 (Rust·Python, 모든 키 종류) |
 | MOSAIC-06 | 낮음 (로컬) | 브라우저 서버에 연결 상한과 요청 본문 기한이 없었다 | 동시 연결 256개. 요청이 시작되면 머리와 본문 모두 30초 안에 와야 한다 |
 
@@ -141,7 +141,7 @@ Rust 구현과 Python 참조 구현을 한 망에 섞어 돌리고, 모든 파�
 
 ### 17차 (내부 검토, 미배포)
 
-회귀 테스트: `directory_net::tests::service_publishing_is_bounded`, `sanitizer::tests::mutation_and_differential_vectors`의 새 벡터.
+회귀 테스트: `directory_net::tests::service_publishing_is_bounded`, `node::tests::rate_table_is_bounded`, `sanitizer::tests::mutation_and_differential_vectors`의 새 벡터.
 
 | ID | 심각도 | 문제 | 조치 |
 |---|---|---|---|
@@ -150,6 +150,8 @@ Rust 구현과 Python 참조 구현을 한 망에 섞어 돌리고, 모든 파�
 | LOCAL-01 | 낮음 | `XDG_RUNTIME_DIR`가 없으면 클라이언트가 상태 파일(접근 토큰이 든 브라우저 URL)을 `/tmp/mosaic-$USER`에 썼다. 같은 기계의 다른 사용자가 그 디렉터리를 먼저 만들어 상태 파일을 바꿔치기하거나, 심볼릭 링크로 사용자의 다른 파일을 덮어쓰게 할 수 있었다 | Linux에서는 `~/.cache/mosaic`를 쓴다. 상태 파일은 사용자가 비공개(0700)로 만들 수 있는 실제 디렉터리에만 쓰고, 그 자리의 심볼릭 링크는 먼저 지운다 |
 | CI-01 | 중간 | 외부 GitHub Action을 태그나 브랜치(`@v4`, `@stable`)로 참조했다. 그 Action을 관리하는 쪽(또는 침해한 쪽)이 참조를 옮기면 CI와, `contents: write`·`packages: write`를 가진 릴리스 작업에서 다른 코드가 실행된다 | 모든 Action을 전체 커밋 SHA로 고정(태그는 주석), 툴체인은 입력으로 넘기고, 고정되지 않은 `uses:`가 있으면 CI 작업이 실패한다. 갱신은 Dependabot이 PR로 제안한다 |
 | INTEROP-01 | 낮음 | Python 참조 구현을 없앤 뒤, 새 난수를 쓰는 핸드셰이크와 E2E 세션은 Rust 구현 자신과만 맞춰 보고 있었다 | 참조 구현이 난수를 기록하며 실행한 링크 핸드셰이크 전체와 래칫을 포함한 E2E 세션 전체를 벡터로 고정했다. Rust가 모든 비밀값과 키를 다시 계산해 모든 바이트가 같아야 한다 (`wire::tests::handshake_from_the_reference`, `e2e::tests::session_from_the_reference`). 살아 있는 두 번째 구현을 되살리지는 않았다 |
+| RATE-01 | 중간 | 출발지별 속도 제한 표(`untrusted_per_ip`, `forward_per_ip`, 권한 서버의 `conn_rate`, `register_rate`, `publish_rate`)에 크기 상한이 없었고, 요청을 거부하기 전에 항목부터 만들었다. 주소를 많이 가진 쪽(IPv6 /48 하나에 /64가 65 536개)이 항목을 남겨 두는 60초 동안 표를 끝없이 키울 수 있었다 | 표마다 출발지 65 536개까지. 2초 쉰 버킷(다시 가득 차서 새 버킷과 같다)은 지우고, 그래도 가득 차면 새 출발지들은 출발지 하나의 몫을 함께 쓴다. 이미 있는 출발지는 자기 버킷을 그대로 쓴다 |
+| MOS-03 | 낮음 (위생) | Sphinx 재전송 태그는 ρ·μ·π처럼 홉 비밀값에서 파생되는데 `Keys`와 `Processed`에서 일반 배열이었다 | `Zeroizing`. 재전송 캐시는 전처럼 앞 16바이트만 보관한다 |
 
 ### 16차 (외부 신고, 0.4.8)
 

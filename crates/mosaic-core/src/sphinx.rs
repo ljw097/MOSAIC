@@ -103,7 +103,8 @@ struct Keys {
     rho: Zeroizing<[u8; 32]>,
     mu: Zeroizing<[u8; 32]>,
     pi: Zeroizing<[u8; 32]>,
-    tag: [u8; 32],
+    /// 재전송 태그도 홉 비밀값에서 파생되므로 다른 파생값처럼 지운다 (MOS-03)
+    tag: Zeroizing<[u8; 32]>,
 }
 
 fn keys(s: &[u8]) -> Keys {
@@ -111,7 +112,7 @@ fn keys(s: &[u8]) -> Keys {
         rho: Zeroizing::new(C::kdf(s, b"rho")),
         mu: Zeroizing::new(C::kdf(s, b"mu")),
         pi: Zeroizing::new(C::kdf(s, b"pi")),
-        tag: C::kdf(s, b"replay"),
+        tag: Zeroizing::new(C::kdf(s, b"replay")),
     }
 }
 
@@ -221,7 +222,8 @@ pub struct Processed {
     pub routing: Routing,
     pub packet: Option<Vec<u8>>,
     pub payload: Vec<u8>,
-    pub tag: [u8; 32],
+    /// 재전송 캐시 키. 캐시는 앞 16바이트만 보관한다.
+    pub tag: Zeroizing<[u8; 32]>,
 }
 
 pub fn process_packet(key: &HopKey, packet: &[u8]) -> Result<Processed, Error> {
