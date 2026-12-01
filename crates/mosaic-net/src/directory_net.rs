@@ -179,6 +179,98 @@ pub async fn request(host: &str, port: u16, req: &Value) -> Result<Value, NetErr
     serde_json::from_slice(&buf).map_err(|_| NetError::Proto("bad json"))
 }
 
+/// 권한 서버마다 마지막으로 받은 합의 문서 (요약, 문서). `have`로 보내 바뀌지 않았으면 다시 받지 않는다.
+type SeenDocs = HashMap<String, (String, Arc<Value>)>;
+static DOC_SEEN: Mutex<Option<SeenDocs>> = Mutex::new(None);
+
+fn seen_key(a: &AuthoritySpec) -> String {
+    format!("{}:{}:{}", a.host, a.port, hex::encode(&a.pk))
+}
+
+/// 권한 서버 하나에서 합의 문서를 받는다. 지난번과 같으면 짧은 답만 오고, 다르면 gzip으로 온다.
+/// 예전 권한 서버는 두 필드를 모르므로 문서를 그대로 보낸다. 서명 검사는 언제나 호출자가 한다.
+async fn fetch_document(a: &AuthoritySpec) -> Result<Arc<Value>, NetError> {
+    let key = seen_key(a);
+    let seen = DOC_SEEN.lock().ok().and_then(|g| g.as_ref().and_then(|m| m.get(&key).cloned()));
+    let mut req = json!({"op": "consensus", "enc": "gzip"});
+    if let (Some((d, _)), Value::Object(m)) = (&seen, &mut req) {
+        m.insert("have".into(), Value::String(d.clone()));
+    }
+    let stream = timeout(Duration::from_secs(10), TcpStream::connect((a.host.as_str(), a.port)))
+        .await
+        .map_err(|_| NetError::Timeout)??;
+    let (r, mut w) = stream.into_split();
+    let mut line = canonical(&req);
+    line.push(b'\n');
+    w.write_all(&line).await?;
+    let mut reader = BufReader::new(r);
+    let fut = async {
+        let mut first = Vec::new();
+        read_line_capped(&mut reader, &mut first).await?;
+        // 머리 줄은 짧다. 문서 자체(예전 권한 서버)는 '{"descriptors"' 등으로 시작하므로 헷갈리지 않는다.
+        if first.len() < 64 {
+            if let Ok(h) = serde_json::from_slice::<Value>(&first) {
+                if h.get("same").and_then(Value::as_bool) == Some(true) {
+                    return seen.map(|(_, v)| v).ok_or(NetError::Proto("unexpected same"));
+                }
+                if let Some(n) = h.get("gzip").and_then(Value::as_u64) {
+                    let n = usize::try_from(n).unwrap_or(usize::MAX);
+                    if n > MAX_DOC {
+                        return Err(NetError::Proto("document too large"));
+                    }
+                    let mut gz = vec![0u8; n];
+                    reader.read_exact(&mut gz).await?;
+                    let mut doc = Vec::new();
+                    // 압축 폭탄: 풀린 크기도 MAX_DOC까지만
+                    std::io::Read::read_to_end(
+                        &mut std::io::Read::take(flate2::read::GzDecoder::new(&gz[..]), MAX_DOC as u64 + 1),
+                        &mut doc,
+                    )
+                    .map_err(|_| NetError::Proto("bad gzip"))?;
+                    if doc.len() > MAX_DOC {
+                        return Err(NetError::Proto("document too large"));
+                    }
+                    return parse_and_remember(&key, &doc);
+                }
+            }
+        }
+        parse_and_remember(&key, &first)
+    };
+    timeout(Duration::from_secs(30), fut).await.map_err(|_| NetError::Timeout)?
+}
+
+fn parse_and_remember(key: &str, doc: &[u8]) -> Result<Arc<Value>, NetError> {
+    let v: Arc<Value> = Arc::new(serde_json::from_slice(doc).map_err(|_| NetError::Proto("bad json"))?);
+    if let Ok(mut g) = DOC_SEEN.lock() {
+        g.get_or_insert_with(HashMap::new).insert(key.to_string(), (doc_digest(doc), v.clone()));
+    }
+    Ok(v)
+}
+
+/// 줄바꿈 전까지 읽는다 (줄바꿈은 빼고). MAX_DOC을 넘으면 오류.
+async fn read_line_capped<R: tokio::io::AsyncBufRead + Unpin>(
+    reader: &mut R,
+    buf: &mut Vec<u8>,
+) -> Result<(), NetError> {
+    loop {
+        let chunk = reader.fill_buf().await?;
+        if chunk.is_empty() {
+            return Ok(());
+        }
+        if let Some(pos) = chunk.iter().position(|b| *b == b'\n') {
+            buf.extend_from_slice(&chunk[..pos]);
+            reader.consume(pos + 1);
+            return Ok(());
+        }
+        let n = chunk.len();
+        buf.extend_from_slice(chunk);
+        reader.consume(n);
+        if buf.len() > MAX_DOC {
+            return Err(NetError::Proto("document too large"));
+        }
+    }
+}
+
 pub async fn register(auths: &[AuthoritySpec], desc: &Descriptor) -> usize {
     let mut ok = 0;
     for a in auths {
@@ -202,8 +294,8 @@ pub async fn publish_service(auths: &[AuthoritySpec], desc: &ServiceDescriptor) 
 pub async fn fetch_consensus(auths: &[AuthoritySpec], threshold: usize) -> Result<Consensus, NetError> {
     let mut docs = Vec::new();
     for a in auths {
-        match request(&a.host, a.port, &json!({"op": "consensus"})).await {
-            Ok(d) => docs.push(d),
+        match fetch_document(a).await {
+            Ok(d) => docs.push(Value::clone(&d)),
             Err(e) => tracing::warn!("consensus fetch from {}:{} failed: {e}", a.host, a.port),
         }
     }
@@ -331,7 +423,24 @@ impl Default for AdmissionPolicy {
 /// 도달성 확인 결과를 다시 쓰는 시간
 const REACH_TTL: u64 = 1800;
 /// (만든 시각, (합의 주기 시작, epoch), 직렬화한 서명 문서)
-type DocCache = (std::time::Instant, (u64, u64), Arc<Vec<u8>>);
+type DocCache = (std::time::Instant, (u64, u64), Arc<ServedDoc>);
+
+/// 권한 서버가 내보내는 서명 문서의 세 가지 형태. 문서는 합의 주기(5분)·epoch·서비스 게시 때만 바뀌는데 참여자는
+/// 60초마다 묻는다. 그래서 같은 문서를 가진 요청자에게는 `{"same":true}`만, 압축을 받는 요청자에게는 gzip을 보낸다.
+/// 권한 서버의 나가는 트래픽은 대부분 이 문서다.
+struct ServedDoc {
+    /// 정규화한 JSON 한 줄 (줄바꿈 포함). 예전 클라이언트용
+    plain: Vec<u8>,
+    /// 줄바꿈을 뺀 plain의 gzip
+    gz: Vec<u8>,
+    /// 줄바꿈을 뺀 plain의 요약 (hex)
+    digest: String,
+}
+
+/// 합의 문서 요약. 요청자는 마지막으로 받은 문서의 요약을 `have`로 보낸다.
+pub fn doc_digest(doc: &[u8]) -> String {
+    hex::encode(C::h32(&[b"mosaic-consensus-doc", doc]))
+}
 /// (node_id, host, port)
 type ReachKey = ([u8; 16], String, u16);
 
@@ -667,7 +776,7 @@ impl Authority {
     }
 
     /// 직렬화한 서명 문서. 짧은 시간 동안, 같은 합의 주기와 epoch 안에서, 서비스 게시가 없었으면 다시 쓴다.
-    fn cached_document(&self) -> Arc<Vec<u8>> {
+    fn cached_document(&self) -> Arc<ServedDoc> {
         let start = (crate::period_start(), unix_now() / epoch_len());
         if let Ok(c) = self.doc_cache.lock() {
             if let Some((at, s, doc)) = c.as_ref() {
@@ -676,9 +785,13 @@ impl Authority {
                 }
             }
         }
-        let mut out = canonical(&self.signed_document());
-        out.push(b'\n');
-        let doc = Arc::new(out);
+        let body = canonical(&self.signed_document());
+        let mut enc = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+        let gz = std::io::Write::write_all(&mut enc, &body).and_then(|()| enc.finish()).unwrap_or_default();
+        let digest = doc_digest(&body);
+        let mut plain = body;
+        plain.push(b'\n');
+        let doc = Arc::new(ServedDoc { plain, gz, digest });
         if let Ok(mut c) = self.doc_cache.lock() {
             *c = Some((std::time::Instant::now(), start, doc.clone()));
         }
@@ -779,7 +892,19 @@ impl Authority {
                     }
                     Ok(req) if req.get("op").and_then(Value::as_str) == Some("consensus") => {
                         let doc = me.cached_document();
-                        let _ = w.write_all(&doc).await;
+                        let have = req.get("have").and_then(Value::as_str);
+                        let gzip = req.get("enc").and_then(Value::as_str) == Some("gzip") && !doc.gz.is_empty();
+                        let _ = if have == Some(doc.digest.as_str()) {
+                            w.write_all(b"{\"same\":true}\n").await
+                        } else if gzip {
+                            let head = format!("{{\"gzip\":{}}}\n", doc.gz.len());
+                            match w.write_all(head.as_bytes()).await {
+                                Ok(()) => w.write_all(&doc.gz).await,
+                                e => e,
+                            }
+                        } else {
+                            w.write_all(&doc.plain).await
+                        };
                         return;
                     }
                     Ok(req) => me.handle(&req, ip),
