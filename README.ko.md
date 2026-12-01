@@ -25,7 +25,7 @@ MOSAIC은 브라우저를 함께 갖춘 익명 통신 네트워크입니다. 네
 
 ## 빠른 시작
 
-[v0.4.8 릴리스](https://github.com/ljw097/MOSAIC/releases/tag/v0.4.8)에서 내 시스템용 실행 파일(Linux, macOS, Windows)을
+[v0.4.9 릴리스](https://github.com/ljw097/MOSAIC/releases/tag/v0.4.9)에서 내 시스템용 실행 파일(Linux, macOS, Windows)을
 받아 `SHA256SUMS`로 확인한 다음:
 
 ```bash

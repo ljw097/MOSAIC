@@ -2,7 +2,7 @@
 
 All notable changes. The release workflow uses the section of the tagged version as the release notes.
 
-## Unreleased
+## 0.4.9 — 2026-12-01
 
 ### Security
 - **Service flood could stop the whole network (SR-01, High).** Anyone could publish thousands of cheap
