@@ -8,10 +8,8 @@
 
 use std::time::{Duration, Instant};
 
-use mosaic_core::directory::{build_consensus, unix_now, Consensus, NUM_LAYERS};
+use mosaic_core::directory::{Consensus, NUM_LAYERS};
 use mosaic_net::directory_net::{fetch_consensus, AuthoritySpec};
-use serde_json::Value;
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::TcpStream;
 use tokio::time::timeout;
 
@@ -29,22 +27,6 @@ fn census(c: &Consensus) -> String {
         c.by_role("exit").len(),
         c.services.len()
     )
-}
-
-/// 예전 형식 요청(gzip 없이): 답은 서명된 문서 한 줄이다.
-async fn raw_document(a: &AuthoritySpec) -> Result<Vec<u8>, String> {
-    let mut s = TcpStream::connect((a.host.as_str(), a.port)).await.map_err(|e| format!("connect: {e}"))?;
-    s.write_all(b"{\"op\":\"consensus\"}\n").await.map_err(|e| format!("send: {e}"))?;
-    let mut line = Vec::new();
-    let n = BufReader::new(s).read_until(b'\n', &mut line).await.map_err(|e| format!("read: {e}"))?;
-    if n == 0 {
-        return Err("the authority closed the connection without replying".into());
-    }
-    Ok(line)
-}
-
-fn preview(b: &[u8]) -> String {
-    String::from_utf8_lossy(&b[..b.len().min(160)]).into_owned()
 }
 
 #[tokio::main]
@@ -76,44 +58,14 @@ async fn main() {
                 continue;
             }
         }
-        // 문서를 직접 받아 단계마다 무엇이 실패했는지 보여 준다 (fetch_consensus는 받기 실패를 숨긴다).
-        match timeout(Duration::from_secs(45), raw_document(a)).await {
-            Err(_) => {
-                println!("  node list FAIL: connected, but no reply in 45 s (the authority accepts and never answers)")
+        match timeout(Duration::from_secs(45), fetch_consensus(std::slice::from_ref(a), 1)).await {
+            Ok(Ok(c)) => {
+                answered += 1;
+                println!("  node list OK, signature valid");
+                println!("  {}", census(&c));
             }
             Ok(Err(e)) => println!("  node list FAIL: {e}"),
-            Ok(Ok(line)) => {
-                println!("  reply     {} bytes", line.len());
-                match serde_json::from_slice::<Value>(&line) {
-                    Err(e) => println!("  node list FAIL: reply is not JSON ({e}): {}", preview(&line)),
-                    Ok(doc) => {
-                        let who = doc.get("authority").and_then(Value::as_str).unwrap_or("?");
-                        if who != hex::encode(&a.pk) {
-                            println!(
-                                "  node list FAIL: signed by key {who}, but the built-in key is {}",
-                                hex::encode(&a.pk)
-                            );
-                        }
-                        match build_consensus(&[doc], std::slice::from_ref(&a.pk), 1) {
-                            Err(e) => println!("  node list FAIL: {e}"),
-                            Ok(c) => {
-                                let now = unix_now();
-                                println!(
-                                    "  node list OK, signature valid, period start {} ({} s ago)",
-                                    c.valid_after,
-                                    now.saturating_sub(c.valid_after)
-                                );
-                                if !mosaic_net::consensus_fresh(c.valid_after) {
-                                    println!("  ! the document is stale for this machine's clock (check the time on the server and here)");
-                                } else {
-                                    answered += 1;
-                                }
-                                println!("  {}", census(&c));
-                            }
-                        }
-                    }
-                }
-            }
+            Err(_) => println!("  node list FAIL: connected, but no answer in 45 s (the authority accepts the connection and never replies)"),
         }
     }
     println!();
