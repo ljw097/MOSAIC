@@ -45,7 +45,7 @@ cargo build --release          # the binary is target/release/mosaic
 **Container**:
 
 ```bash
-docker run --rm --network host ghcr.io/ljw097/mosaic demo --no-open
+docker run --rm --network host ghcr.io/ljw097/mosaic:0.4.8 demo --no-open   # Linux only
 ```
 
 Check it works: `mosaic --version`.

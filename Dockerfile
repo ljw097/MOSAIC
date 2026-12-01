@@ -1,7 +1,7 @@
 # syntax=docker/dockerfile:1
 # MOSAIC: one image for every role (authority, node, client, serve, endpoint, demo).
 #   docker build -t mosaic .
-#   docker run --rm -p 127.0.0.1:8118:8118 -p 127.0.0.1:9050:9050 mosaic demo --no-open
+#   docker run --rm --network host mosaic demo --no-open   # Linux; the browser and SOCKS5 bind 127.0.0.1
 # See docs/en/operator-guide.md for production use.
 
 FROM rust:1.88-bookworm AS build

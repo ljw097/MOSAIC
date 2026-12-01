@@ -27,26 +27,24 @@ talking to whom**.
 
 ## Quick start
 
-```bash
-cargo build --release                 # or download a release binary
-./target/release/mosaic demo          # a whole network on your machine; the browser opens by itself
-```
-
-Then open the `.mosaic` address shown under **Try** — that page came from a service with no exit node. Stop with
-Ctrl+C. To connect to a real network:
+Download the binary for your system from the [v0.4.8 release](https://github.com/ljw097/MOSAIC/releases/tag/v0.4.8)
+(Linux, macOS, Windows), check it against `SHA256SUMS`, then:
 
 ```bash
-mosaic init client --dir ~/.config/mosaic --authority <spec> --authority <spec> --authority <spec>
-mosaic client --config ~/.config/mosaic/client.toml
-mosaic status
+mosaic demo          # a whole network on your machine; the MOSAIC browser opens by itself
 ```
 
-Full walkthrough: [getting started](docs/en/getting-started.md).
+Open the `.mosaic` address shown under **Try**: that page came from a service with no exit node. Stop with Ctrl+C.
+
+**New here? Follow the [quick start](docs/en/quickstart.md)**: download and verify on each OS, open the browser, and
+connect a client to a network step by step. Building from source and the SOCKS5 proxy are in
+[getting started](docs/en/getting-started.md).
 
 ## Documentation
 
 | | |
 |---|---|
+| [Quick start](docs/en/quickstart.md) | Download, verify, open the browser, connect (10 minutes) |
 | [Getting started](docs/en/getting-started.md) | Install, try the demo, connect |
 | [User guide](docs/en/user-guide.md) | The browser, security levels, staying anonymous |
 | [Operator guide](docs/en/operator-guide.md) | Authorities, nodes, exits, services and endpoints in production (systemd, containers, metrics) |
