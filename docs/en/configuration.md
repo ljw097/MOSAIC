@@ -202,7 +202,7 @@ Generates a node key file and prints the node id.
 | `RUST_LOG` | `info` | Log filter, e.g. `warn`, `mosaic_net=debug` |
 | `MOSAIC_CONSENSUS_PERIOD` | 300 | Consensus period in seconds. **Must match across the whole network** |
 | `MOSAIC_EPOCH_LEN` | 3600 | Sphinx key epoch in seconds. **Must match across the whole network** |
-| `MOSAIC_STATE_DIR` | `$XDG_RUNTIME_DIR/mosaic` or a per-user temp dir | Where the running client records its browser address for `status` and `open` |
+| `MOSAIC_STATE_DIR` | `$XDG_RUNTIME_DIR/mosaic`, else `~/.cache/mosaic` (Linux) or the per-user temp dir (macOS, Windows) | Where the running client records its browser address for `status` and `open` |
 
 ## Ports
 

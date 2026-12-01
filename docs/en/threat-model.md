@@ -142,6 +142,17 @@ Three findings, all confirmed in the code. Regression tests: `crates/mosaic-net/
 | Medium | **Consensus replay and rollback.** Signed documents were accepted regardless of age; votes were counted across documents of different periods; `valid_after` and `epoch` were chosen independently; the start and service-lookup paths didn't check freshness | Votes counted only within one `valid_after`; the newest period that reaches the threshold wins. Every fetch path refuses documents more than three periods old (or in the future) and never goes back to an older period |
 | P3 | SOCKS5 password not verified | As documented: the username is an isolation key, not authentication; SOCKS binds to 127.0.0.1 |
 
+### Round 17 (internal review, unreleased)
+
+Regression tests: `directory_net::tests::service_publishing_is_bounded`, new vectors in
+`sanitizer::tests::mutation_and_differential_vectors`.
+
+| ID | Severity | Issue | Fix |
+|---|---|---|---|
+| AUTH-03 | High | `publish_service` had no per-source limit, and expired service descriptors were never removed from the authority's table (only left out of the document). Anyone could publish descriptors under fresh keys (no reachability check, ~4 KB each): about 17 000 push the consensus past the 64 MiB clients accept, so every client fails to fetch it, and 100 000 fill the table so that no service, not even an existing one, can publish until restart | 1 publish request/s per source (IPv4 address, IPv6 /64), at most 32 service addresses per source and 4096 in total (an existing address can always update), and descriptors older than an hour are removed. Loopback is exempt from the per-source limits |
+| BR-05 | Low | CSS inside `<style>` in SVG/MathML was passed through without rewriting (it isn't raw text there, but browsers still apply it), so `url(https://…)` and `@import` reached the page; only the page CSP stopped the request | Child tags of such a `<style>` are dropped, its text is collected, rewritten like any other CSS and written out escaped |
+| LOCAL-01 | Low | Without `XDG_RUNTIME_DIR` the client wrote its state file (browser URL with the access token) to `/tmp/mosaic-$USER`. Another local user could create that directory first and swap the state file, or plant a symlink so the client overwrote another of the user's files | On Linux the fallback is `~/.cache/mosaic`; the state file is written only to a real directory the user can make private (0700), and a symlink in its place is removed first |
+
 ### Round 16 (external report, 0.4.8)
 
 | ID | Severity | Issue | Fix |

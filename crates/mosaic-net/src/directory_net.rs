@@ -245,6 +245,8 @@ struct AuthState {
     /// 주기별 노드 목록 캐시 (주기 시작, JSON 목록, 노드 정보). 주기 안에서는 바뀌지 않는다.
     snap: Option<(u64, Vec<Value>, Value)>,
     services: HashMap<String, ServiceDescriptor>,
+    /// 서비스 주소 → 처음 게시한 출발지 묶음 (출발지별 상한용)
+    service_src: HashMap<String, IpAddr>,
     /// 노드 신원별 관찰 기록 (Sybil 저항)
     records: HashMap<[u8; 16], NodeRecord>,
     joins: JoinLimiter,
@@ -347,6 +349,15 @@ pub const PROBES_NEW: usize = 16;
 pub const PROBES_KNOWN: usize = 16;
 /// 실패한 도달성 확인을 기억하는 시간: 같은 주소를 곧바로 다시 확인하지 않는다
 pub const PROBE_FAIL_TTL: u64 = 60;
+/// 서비스 기술자가 합의에 남는 시간 (서비스는 5분마다 다시 게시한다). 지난 기술자는 표에서 지운다.
+pub const SERVICE_TTL: u64 = 3600;
+/// 게시된 서비스 수 상한. 서비스 기술자 하나는 JSON으로 4 KB 안팎이므로, 합의 문서가 클라이언트의 상한(MAX_DOC)에
+/// 한참 못 미치게 한다. 가득 차도 이미 있는 주소의 갱신은 받는다.
+pub const MAX_SERVICES: usize = 4096;
+/// 출발지 묶음(IPv4 주소, IPv6 /64)마다 게시할 수 있는 서비스 주소 수. 루프백은 제외 (같은 기계).
+pub const MAX_SERVICES_PER_SOURCE: usize = 32;
+/// 출발지 묶음마다 초당 서비스 게시 요청 수 (순간 두 배까지)
+pub const AUTH_PUBLISH_RATE: f64 = 1.0;
 
 pub struct Authority {
     sk: Zeroizing<[u8; 32]>,
@@ -365,6 +376,7 @@ pub struct Authority {
     conns: Arc<ConnTracker>,
     conn_rate: RateTable,
     register_rate: RateTable,
+    publish_rate: RateTable,
 }
 
 /// 확인 중인 대역 표시. drop되면 지운다.
@@ -399,6 +411,7 @@ impl Authority {
             conns: Arc::default(),
             conn_rate: RateTable::new(AUTH_CONN_RATE),
             register_rate: RateTable::new(AUTH_REGISTER_RATE),
+            publish_rate: RateTable::new(AUTH_PUBLISH_RATE),
         })
     }
 
@@ -599,22 +612,47 @@ impl Authority {
         json!({"ok": true})
     }
 
-    fn handle(&self, req: &Value) -> Value {
-        let now = unix_now();
-        let fresh = |p: u64| now.abs_diff(p) < 600;
+    fn handle(&self, req: &Value, src: IpAddr) -> Value {
         match req.get("op").and_then(Value::as_str) {
-            Some("publish_service") => {
-                let Ok(d) = ServiceDescriptor::from_json(&req["descriptor"]) else { return json!({"ok": false}) };
-                let Ok(mut st) = self.state.lock() else { return json!({"ok": false}) };
-                let ok = d.verify() && fresh(d.published) && st.services.len() < 100_000;
-                if ok && st.services.get(&d.address).is_none_or(|o| o.published <= d.published) {
-                    st.services.insert(d.address.clone(), d);
-                }
-                json!({"ok": ok})
-            }
+            Some("publish_service") => json!({"ok": self.publish_service(req, src)}),
             Some("consensus") => self.signed_document(),
             _ => json!({"ok": false}),
         }
+    }
+
+    /// 서비스 기술자 게시. 출발지별 속도 제한 → 서명 → 지난 기술자 정리 → 총량·출발지별 상한 (AUTH-03).
+    /// 상한이 없으면 누구나 키를 바꿔 가며 기술자를 쌓아, 합의 문서를 클라이언트가 받지 않는 크기(MAX_DOC)로
+    /// 키워 망 전체를 멈추거나, 표를 채워 새 서비스의 게시를 영구히 막을 수 있었다.
+    fn publish_service(&self, req: &Value, src: IpAddr) -> bool {
+        let now = unix_now();
+        let local = src.is_loopback();
+        if !local && !self.publish_rate.take(src) {
+            return false;
+        }
+        let Ok(d) = ServiceDescriptor::from_json(&req["descriptor"]) else { return false };
+        if !(d.verify() && now.abs_diff(d.published) < 600) {
+            return false;
+        }
+        let Ok(mut st) = self.state.lock() else { return false };
+        let st = &mut *st;
+        st.services.retain(|_, s| now.saturating_sub(s.published) < SERVICE_TTL);
+        st.service_src.retain(|a, _| st.services.contains_key(a));
+        if let Some(old) = st.services.get(&d.address) {
+            if old.published > d.published {
+                return true; // 더 새 기술자가 이미 있다
+            }
+        } else {
+            if st.services.len() >= MAX_SERVICES {
+                return false;
+            }
+            let key = crate::node::source_key(src);
+            if !local && st.service_src.values().filter(|k| **k == key).count() >= MAX_SERVICES_PER_SOURCE {
+                return false;
+            }
+            st.service_src.insert(d.address.clone(), key);
+        }
+        st.services.insert(d.address.clone(), d);
+        true
     }
 
     /// 지금 처리 중인 연결 수 (지표·테스트용)
@@ -640,7 +678,7 @@ impl Authority {
         let Ok(mut st) = self.state.lock() else { return json!({}) };
         let (descs, nodeinfo) = st.snapshot(start);
         let mut svcs: Vec<&ServiceDescriptor> =
-            st.services.values().filter(|d| now.saturating_sub(d.published) < 3600).collect();
+            st.services.values().filter(|d| now.saturating_sub(d.published) < SERVICE_TTL).collect();
         svcs.sort_by(|a, b| a.address.cmp(&b.address));
         let doc = json!({
             "epoch": now / epoch_len(),
@@ -669,6 +707,7 @@ impl Authority {
                 let Some(me) = weak.upgrade() else { break };
                 me.conn_rate.gc();
                 me.register_rate.gc();
+                me.publish_rate.gc();
             }
         });
         loop {
@@ -701,7 +740,7 @@ impl Authority {
                     Ok(req) if req.get("op").and_then(Value::as_str) == Some("register") => {
                         me.register_descriptor(&req, ip).await
                     }
-                    Ok(req) => me.handle(&req),
+                    Ok(req) => me.handle(&req, ip),
                     Err(_) => json!({"ok": false}),
                 };
                 let mut out = canonical(&resp);
@@ -758,5 +797,66 @@ mod tests {
             assert_eq!(d2["doc"]["descriptors"].as_array().unwrap().len(), 1);
             assert_eq!(d2["doc"]["descriptors"][0]["port"].as_u64(), Some(1));
         }
+    }
+
+    fn svc(published: u64) -> ServiceDescriptor {
+        let (sk, pk) = C::ed_keygen();
+        let mut d = ServiceDescriptor {
+            address: mosaic_core::e2e::service_address(&pk),
+            identity_pk: pk.to_vec(),
+            x25519_pk: vec![1; 32],
+            mlkem_pk: vec![2; C::MLKEM_PK_LEN],
+            intros: vec![([3; 16], [4; 16])],
+            published,
+            sig: vec![],
+        };
+        d.sign(&sk);
+        d
+    }
+
+    fn publish(a: &Authority, d: &ServiceDescriptor, src: &str) -> bool {
+        a.publish_service(&json!({"op": "publish_service", "descriptor": d.to_json()}), src.parse().unwrap())
+    }
+
+    /// AUTH-03: service publishing is rate limited and capped per source and in total, and stale descriptors are
+    /// collected, so nobody can grow the consensus past what clients accept or lock new services out for good.
+    #[test]
+    fn service_publishing_is_bounded() {
+        let a = Authority::new(*C::ed_keygen().0, AdmissionPolicy::default());
+        let now = unix_now();
+        // per-source rate: a burst of 2, then 1/s
+        let src = "203.0.113.7";
+        assert!(publish(&a, &svc(now), src));
+        assert!(publish(&a, &svc(now), src));
+        assert!(!publish(&a, &svc(now), src), "rate limited");
+        // per-source cap (filled directly, so the rate limit doesn't slow the test down)
+        {
+            let mut st = a.state.lock().unwrap();
+            let key = crate::node::source_key("198.51.100.9".parse().unwrap());
+            for _ in 0..MAX_SERVICES_PER_SOURCE {
+                let d = svc(now);
+                st.service_src.insert(d.address.clone(), key);
+                st.services.insert(d.address.clone(), d);
+            }
+        }
+        assert!(!publish(&a, &svc(now), "198.51.100.9"), "per-source cap");
+        assert!(publish(&a, &svc(now), "198.51.100.10"), "another source still can");
+        // total cap; an existing address can still update
+        let kept = svc(now);
+        assert!(publish(&a, &kept, "127.0.0.1"));
+        while a.counts().1 < MAX_SERVICES {
+            assert!(publish(&a, &svc(now), "127.0.0.1"));
+        }
+        assert!(!publish(&a, &svc(now), "127.0.0.1"), "table full");
+        assert!(publish(&a, &kept, "127.0.0.1"), "an existing service can republish when full");
+        // stale descriptors are collected, which makes room again
+        {
+            let mut st = a.state.lock().unwrap();
+            for d in st.services.values_mut() {
+                d.published = now - SERVICE_TTL - 1;
+            }
+        }
+        assert!(publish(&a, &svc(now), "127.0.0.1"));
+        assert_eq!(a.counts().1, 1);
     }
 }

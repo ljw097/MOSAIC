@@ -199,7 +199,7 @@ profile = "balanced"
 | `RUST_LOG` | `info` | 로그 필터, 예: `warn`, `mosaic_net=debug` |
 | `MOSAIC_CONSENSUS_PERIOD` | 300 | 합의 주기(초). **망 전체에서 같아야 함** |
 | `MOSAIC_EPOCH_LEN` | 3600 | Sphinx 키 epoch(초). **망 전체에서 같아야 함** |
-| `MOSAIC_STATE_DIR` | `$XDG_RUNTIME_DIR/mosaic` 또는 사용자별 임시 디렉터리 | 떠 있는 클라이언트가 `status`·`open`용으로 브라우저 주소를 적어 두는 곳 |
+| `MOSAIC_STATE_DIR` | `$XDG_RUNTIME_DIR/mosaic`, 없으면 `~/.cache/mosaic` (Linux) 또는 사용자별 임시 디렉터리 (macOS, Windows) | 떠 있는 클라이언트가 `status`·`open`용으로 브라우저 주소를 적어 두는 곳 |
 
 ## 포트
 

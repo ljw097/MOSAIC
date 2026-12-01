@@ -280,6 +280,9 @@ struct State {
     out: String,
     skip: u32,
     in_style: bool,
+    /// SVG/MathML 안의 `<style>`: 원문 텍스트가 아니라 문자 데이터와 자식 태그로 읽히지만 브라우저는 그 텍스트를
+    /// CSS로 적용한다. 자식 태그는 버리고 텍스트를 모아 CSS로 재작성한 뒤 이스케이프해서 내보낸다.
+    in_foreign_style: bool,
     style_buf: String,
     foreign: u32,
     injected: bool,
@@ -300,6 +303,15 @@ impl Sink<'_> {
         st.in_style = false;
     }
 
+    /// 외부 콘텐츠의 `<style>`을 닫는다. 내용은 텍스트 하나로만 나가므로 브라우저가 보는 CSS는 재작성한 그대로다.
+    fn flush_foreign_style(st: &mut State, rw: &Rewriter) {
+        let css = std::mem::take(&mut st.style_buf);
+        let out = escape_text(&rewrite_css(&css, &st.base, rw));
+        st.out.push_str(&out);
+        st.out.push_str("</style>");
+        st.in_foreign_style = false;
+    }
+
     fn inject(st: &mut State) {
         if !st.injected {
             let t = std::mem::take(&mut st.toolbar);
@@ -311,6 +323,9 @@ impl Sink<'_> {
     fn start(&self, st: &mut State, tag: &Tag) -> TokenSinkResult<()> {
         let name = tag.name.to_ascii_lowercase();
         let name = name.as_ref();
+        if st.in_foreign_style {
+            return TokenSinkResult::Continue; // 외부 콘텐츠 <style> 안의 태그는 버린다 (텍스트는 CSS로 모은다)
+        }
         if st.skip > 0 {
             if DROP_WITH_CONTENT.contains(&name) && !tag.self_closing {
                 st.skip += 1;
@@ -460,8 +475,12 @@ impl Sink<'_> {
         if tag.self_closing {
             return TokenSinkResult::Continue;
         }
-        if name == "style" && st.foreign == 0 {
-            st.in_style = true;
+        if name == "style" {
+            if st.foreign == 0 {
+                st.in_style = true;
+            } else {
+                st.in_foreign_style = true;
+            }
         }
         match name {
             "title" | "textarea" if st.foreign == 0 => TokenSinkResult::RawData(RawKind::Rcdata),
@@ -474,6 +493,12 @@ impl Sink<'_> {
     fn end(&self, st: &mut State, tag: &Tag) {
         let name = tag.name.to_ascii_lowercase();
         let name = name.as_ref();
+        if st.in_foreign_style {
+            if name == "style" {
+                Self::flush_foreign_style(st, self.rw);
+            }
+            return;
+        }
         if st.skip > 0 {
             if DROP_WITH_CONTENT.contains(&name) {
                 st.skip -= 1;
@@ -518,7 +543,7 @@ impl TokenSink for Sink<'_> {
             },
             CharacterTokens(t) => {
                 if st.skip == 0 {
-                    if st.in_style {
+                    if st.in_style || st.in_foreign_style {
                         st.style_buf.push_str(&t); // 끝 태그에서 한 번에 재작성 (조각 경계에서 url( 가 갈리지 않게)
                     } else {
                         st.out.push_str(&escape_text(&t));
@@ -549,6 +574,7 @@ pub fn sanitize_html(doc: &str, base: &Url, rw: &Rewriter, toolbar: &str) -> (St
             out: String::with_capacity(doc.len() + toolbar.len() + 256),
             skip: 0,
             in_style: false,
+            in_foreign_style: false,
             style_buf: String::new(),
             foreign: 0,
             injected: false,
@@ -566,6 +592,9 @@ pub fn sanitize_html(doc: &str, base: &Url, rw: &Rewriter, toolbar: &str) -> (St
     if st.in_style {
         Sink::flush_style(&mut st, rw);
         st.out.push_str("</style>");
+    }
+    if st.in_foreign_style {
+        Sink::flush_foreign_style(&mut st, rw);
     }
     if !st.injected {
         let at = if st.out.starts_with("<!") { st.out.find('>').map_or(0, |i| i + 1) } else { 0 };
@@ -597,7 +626,8 @@ mod tests {
     #[derive(Default)]
     struct Collect {
         tags: RefCell<Vec<TagSeen>>,
-        style: RefCell<Vec<String>>,
+        /// (CSS, 외부 콘텐츠 안인가)
+        style: RefCell<Vec<(String, bool)>>,
         in_style: RefCell<bool>,
         foreign: RefCell<u32>,
     }
@@ -614,15 +644,17 @@ mod tests {
                     if (n == "svg" || n == "math") && !tag.self_closing {
                         *self.foreign.borrow_mut() += 1;
                     }
-                    if *self.foreign.borrow() > 0 {
+                    let foreign = *self.foreign.borrow() > 0;
+                    if n == "style" && !tag.self_closing {
+                        // 외부 콘텐츠의 <style>도 브라우저는 그 텍스트를 CSS로 적용한다
+                        *self.in_style.borrow_mut() = true;
+                        self.style.borrow_mut().push((String::new(), foreign));
+                    }
+                    if foreign {
                         return TokenSinkResult::Continue;
                     }
                     return match n.as_str() {
-                        "style" => {
-                            *self.in_style.borrow_mut() = true;
-                            self.style.borrow_mut().push(String::new());
-                            TokenSinkResult::RawData(RawKind::Rawtext)
-                        }
+                        "style" => TokenSinkResult::RawData(RawKind::Rawtext),
                         "title" | "textarea" => TokenSinkResult::RawData(RawKind::Rcdata),
                         _ => TokenSinkResult::Continue,
                     };
@@ -635,7 +667,7 @@ mod tests {
                 }
                 CharacterTokens(c) if *self.in_style.borrow() => {
                     if let Some(last) = self.style.borrow_mut().last_mut() {
-                        last.push_str(&c);
+                        last.0.push_str(&c);
                     }
                 }
                 _ => {}
@@ -713,8 +745,8 @@ mod tests {
                 }
             }
         }
-        for css in tok.sink.style.borrow().iter() {
-            assert_css_inert(css, true);
+        for (css, foreign) in tok.sink.style.borrow().iter() {
+            assert_css_inert(css, !foreign); // 외부 콘텐츠에서 텍스트의 '<'는 이스케이프되어 나가므로 태그가 아니다
         }
     }
 
@@ -773,6 +805,14 @@ script:alert(1)">x</a>"#,
             r#"<style>@import url(https://evil.example/u.css</style>"#,
             r#"<style>@\69mport "https://evil.example/esc.css";</style>"#,
             r#"<div style="@import 'https://evil.example/x"></div>"#,
+            // SVG/MathML의 <style>도 CSS로 적용된다 (원문 텍스트가 아닐 뿐)
+            r#"<svg><style>@import url(https://evil.example/a.css); a{background:url(https://evil.example/x)}</style></svg>"#,
+            r#"<svg><style>a{background:u<a/>rl(https://evil.example/split)}</style></svg>"#,
+            r#"<svg><style>a{background:u&#x72;l(https://evil.example/ent)}</style></svg>"#,
+            r#"<math><style>a{background:url(//evil.example/m)}</style></math>"#,
+            r#"<svg><style>@import 'https://evil.example/eof-in-svg"#,
+            r#"<svg><style><![CDATA[a{background:url(https://evil.example/cdata)}]]></style></svg>"#,
+            r#"<svg><style></style><style>b{background:url(https://evil.example/second)}</style></svg>"#,
         ];
         for v in vectors {
             assert_inert(&s(v));

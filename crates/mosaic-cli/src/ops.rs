@@ -192,8 +192,15 @@ pub fn state_dir() -> PathBuf {
     if let Some(d) = std::env::var_os("MOSAIC_STATE_DIR") {
         return PathBuf::from(d);
     }
-    if let Some(d) = std::env::var_os("XDG_RUNTIME_DIR") {
+    if let Some(d) = std::env::var_os("XDG_RUNTIME_DIR").filter(|d| !d.is_empty()) {
         return PathBuf::from(d).join("mosaic");
+    }
+    // 공유 디렉터리(/tmp)는 쓰지 않는다: 같은 기계의 다른 사용자가 /tmp/mosaic-<이름>을 먼저 만들어 두면 상태
+    // 파일(브라우저 접근 토큰)을 바꿔치기하거나 심볼릭 링크로 사용자의 다른 파일을 덮어쓰게 할 수 있다 (LOCAL-01).
+    // Windows와 macOS의 임시 디렉터리는 사용자별이다.
+    #[cfg(all(unix, not(target_os = "macos")))]
+    if let Some(h) = std::env::var_os("HOME").filter(|h| !h.is_empty()) {
+        return PathBuf::from(h).join(".cache").join("mosaic");
     }
     std::env::temp_dir().join(format!("mosaic-{}", whoami()))
 }
@@ -215,7 +222,15 @@ pub fn write_state(v: &Value) {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        let _ = std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700));
+        // 내 것이 아닌 디렉터리(권한을 바꿀 수 없다)나 심볼릭 링크에는 쓰지 않는다
+        let is_dir = std::fs::symlink_metadata(&dir).is_ok_and(|m| m.file_type().is_dir());
+        if !is_dir || std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).is_err() {
+            tracing::warn!("not writing the state file: {} is not a private directory of this user", dir.display());
+            return;
+        }
+        if std::fs::symlink_metadata(state_file()).is_ok_and(|m| m.file_type().is_symlink()) {
+            let _ = std::fs::remove_file(state_file());
+        }
     }
     let _ = mosaic_net::directory_net::write_private(&state_file(), v.to_string().as_bytes());
 }

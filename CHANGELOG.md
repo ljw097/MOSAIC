@@ -2,6 +2,25 @@
 
 All notable changes. The release workflow uses the section of the tagged version as the release notes.
 
+## Unreleased
+
+Fixes from an internal review (threat model, round 17).
+
+### Security
+- **Service publishing is bounded (AUTH-03, High).** The authority accepted `publish_service` from any source without
+  limit and never removed expired service descriptors from its table. Descriptors under fresh keys (about 4 KB each,
+  no reachability check) could push the consensus past the 64 MiB clients accept, so no client could fetch it, or
+  fill the table so no service could publish until restart. Now 1 publish request/s per source (IPv4 address, IPv6
+  /64), at most 32 service addresses per source and 4096 in total (existing addresses can always update), and
+  descriptors older than an hour are removed. Loopback is exempt from the per-source limits.
+- **CSS in SVG/MathML `<style>` is rewritten (BR-05, Low).** It was passed through as text, so its `url()` and
+  `@import` reached the page and only the page CSP stopped them. Child tags are dropped and the text is rewritten and
+  escaped like any other CSS.
+- **State file out of shared `/tmp` (LOCAL-01, Low).** Without `XDG_RUNTIME_DIR`, the client wrote its browser URL
+  (with the access token) to `/tmp/mosaic-$USER`, which another local user could create first. Linux now falls back
+  to `~/.cache/mosaic`, and the file is written only to a directory the user can make private, never through a
+  symlink.
+
 ## 0.4.8 — 2026-12-01
 
 Fixes from external reports (threat model, rounds 15 and 16).
