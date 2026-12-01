@@ -17,4 +17,5 @@ mosaic-browser = { path = "../mosaic-browser" }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "io-util", "time", "sync"] }
 serde_json = { version = "1", features = ["preserve_order"] }
 tracing = "0.1"
+hex = "0.4"
 jni = { version = "0.21", default-features = false }
