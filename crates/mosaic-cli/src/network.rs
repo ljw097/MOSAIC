@@ -16,14 +16,15 @@ pub struct Network {
     pub name: &'static str,
     /// host:port:pubkey-hex
     pub authorities: &'static [&'static str],
-    /// 이 목록에 쓰는 기본 임계값 (과반수)
+    /// 이 목록에 쓰는 기본 임계값. 1이면 어느 권한 서버 하나의 서명된 목록으로 충분하다 (한 대가 멈춰도 동작,
+    /// 대신 한 대만 뚫려도 가짜 노드가 들어간다).
     pub threshold: usize,
     /// 이 목록을 새 릴리스로 갈아야 하는 시각 (Unix 초). 지나면 경고만 하고 계속 동작한다. 0 = 없음
     pub valid_until: u64,
 }
 
-/// 공개 테스트넷. 권한 서버를 띄워 스펙이 정해지면 채운다. 비어 있는 동안 `--network testnet`은 안내와 함께 실패한다.
-pub const TESTNET: Network = Network { name: "testnet", authorities: &[], threshold: 2, valid_until: 0 };
+/// 공개 테스트넷: 권한 서버 2대, 임계값 1 (docs/*/testnet.md). 권한 서버를 띄워 스펙이 정해지면 채운다. 비어 있는 동안 `--network testnet`은 안내와 함께 실패한다.
+pub const TESTNET: Network = Network { name: "testnet", authorities: &[], threshold: 1, valid_until: 0 };
 
 /// 테스트넷 표시 문구 (시작 배너)
 pub const TESTNET_NOTICE: &str = "public testnet · unaudited · no anonymity guarantee";
@@ -60,7 +61,7 @@ mod tests {
     use super::*;
     use mosaic_net::directory_net::AuthoritySpec;
 
-    /// 내장 목록은 언제나 파싱되고, 임계값은 과반수 이상이며 목록 길이를 넘지 않는다
+    /// 내장 목록은 언제나 파싱되고, 임계값은 1 이상이며 목록 길이를 넘지 않는다
     #[test]
     fn embedded_testnet_list_is_valid() {
         for s in TESTNET.authorities {
@@ -68,7 +69,7 @@ mod tests {
         }
         if TESTNET.published() {
             let n = TESTNET.authorities.len();
-            assert!(TESTNET.threshold > n / 2 && TESTNET.threshold <= n);
+            assert!(TESTNET.threshold >= 1 && TESTNET.threshold <= n);
         }
     }
 

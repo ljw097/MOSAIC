@@ -19,7 +19,7 @@ All notable changes. The release workflow uses the section of the tagged version
 
 ### Added
 - **Built-in [public testnet](docs/en/testnet.md) authorities** (the list stays empty until they are set up). `--network testnet|none` on `client`, `serve`, `node` and `init` (default
-  `testnet`). Without `--authority`, the authority list built into the binary is used, with a 2-of-3 threshold and a
+  `testnet`). Without `--authority`, the authority list built into the binary is used, with a 1-of-2 threshold (two authorities, either one is enough) and a
   90-day validity after which the client warns. `--authority` replaces the built-in list entirely. While the list
   is empty, `--network testnet` stops with a message asking for `--authority`. `mosaic init` writes
   `network = "testnet"` (or `"none"`) into configs that list no authority.

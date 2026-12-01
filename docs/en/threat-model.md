@@ -243,8 +243,9 @@ a directory can without knowing the operators.
 
 ## Public testnet
 
-The [public testnet](testnet.md) adds limits of its own, stated there in full: one person runs all three
-directory authorities (the 2-of-3 threshold guards against a lost key, not against that operator), and path
+The [public testnet](testnet.md) adds limits of its own, stated there in full: one person runs both
+directory authorities, and with a 1-of-2 threshold either authority's key alone can put nodes into the list (so a
+single compromised authority server is enough to add fake nodes), and path
 independence rests on volunteer operators declaring their `family` honestly and not colluding. It is for trying
 MOSAIC, not for anyone whose safety depends on staying anonymous.
 
