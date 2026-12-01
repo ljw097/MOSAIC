@@ -173,11 +173,13 @@ async fn connect_testnet(prof: &'static str, lang: &str) -> Result<Up, Fail> {
     }
     let auths = n.specs().iter().map(|s| AuthoritySpec::parse(s)).collect::<Result<Vec<_>, _>>()?;
     // 먼저 노드 목록을 한 번 받아 본다. 노드가 모자라면 60초를 기다리지 않고 바로, 무엇이 모자란지 알린다.
-    match tokio::time::timeout(Duration::from_secs(20), fetch_consensus(&auths, n.threshold)).await {
+    // 권한 서버 하나당 연결 10초 + 응답 30초까지 기다리고 다음 서버로 넘어가므로 넉넉히 잡는다.
+    let wait = Duration::from_secs(45 * auths.len().max(1) as u64);
+    match tokio::time::timeout(wait, fetch_consensus(&auths, n.threshold)).await {
         Err(_) => {
             return Err(Fail {
                 code: "unreachable",
-                msg: "no answer from the testnet authorities in 20 s".into(),
+                msg: format!("no answer from the testnet authorities in {} s", wait.as_secs()),
                 found: None,
             })
         }
