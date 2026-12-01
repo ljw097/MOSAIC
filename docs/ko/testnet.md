@@ -74,7 +74,22 @@ mosaic init client --dir ~/.config/mosaic && mosaic client --config ~/.config/mo
 | 게이트웨이 | 접속한 클라이언트 하나당 하루 약 55 GB | 요금제에 맞게 `--max-clients`를 정함 (예: 월 20 TB ≈ 10명) |
 | 출구 | 대역폭과 남용 신고 | 출구 트래픽을 허용하는 사업자에서만. 출구의 법적 책임은 운영자에게 있음. 역방향 DNS와 이 호스트를 설명하는 페이지를 둘 것 |
 
-**절차**
+**빠른 방법: 스크립트 하나.** 새 Ubuntu나 Debian 서버(Oracle Cloud 상시 무료 VM도 됩니다, ARM이든 AMD든)에서
+[`deploy/node-setup.sh`](../../deploy/node-setup.sh)가 Docker 설치, iptables 포트 열기, 시계 확인, 체크섬을 확인한
+릴리스 실행 파일로 로컬 이미지 만들기, `family`를 넣은 키와 설정 만들기, 노드 시작까지 합니다.
+
+```bash
+curl -fsSLO https://raw.githubusercontent.com/ljw097/MOSAIC/main/deploy/node-setup.sh
+sudo bash node-setup.sh <family>                     # 믹스. 공인 IP는 자동으로 찾음
+sudo MAX_CLIENTS=5 bash node-setup.sh <family> gateway
+sudo CHECK_ONLY=1 bash node-setup.sh <family>        # 약 10분 뒤: 노드 목록에 올랐는지 확인
+```
+
+사업자 방화벽에서 TCP 7100을 여는 것(Oracle: VCN → Security List)과 고정 공인 IP 예약은 직접 해야 합니다.
+Oracle 무료 등급은 한 달 10 TB까지 내보낼 수 있어, 믹스로는 넉넉하고 게이트웨이로는 클라이언트 5명쯤입니다.
+대부분의 무료 등급은 출구를 허용하지 않습니다.
+
+**절차 (직접 설치)**
 
 1. [노드 운영 신청 이슈](https://github.com/ljw097/MOSAIC/issues/new?template=node-operator.yml)에 역할, 지역,
    호스팅 사업자, 쓸 `family`를 적습니다. 등록은 이슈 없이도 열려 있지만, 이슈가 있으면 역할을 고르게 나누고

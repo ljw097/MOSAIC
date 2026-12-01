@@ -146,11 +146,16 @@ non-root user, with `/var/lib/mosaic` as its volume:
 mkdir mosaic-data
 docker run --rm -v "$PWD/mosaic-data:/var/lib/mosaic" ghcr.io/ljw097/mosaic \
   init node --role mix --dir /var/lib/mosaic --listen 0.0.0.0:7100 --public-host m1.example.org --authority …
-docker run -d --name mosaic-node --restart unless-stopped -p 7100:7100 \
+docker run -d --name mosaic-node --restart unless-stopped --network host \
   -v "$PWD/mosaic-data:/var/lib/mosaic" ghcr.io/ljw097/mosaic node --config /var/lib/mosaic/node.toml
 ```
 
 `deploy/docker-compose.yml` has the same as a compose file (read-only root filesystem, all capabilities dropped).
+
+For a testnet node, [`deploy/node-setup.sh`](../../deploy/node-setup.sh) does all of the above in one go
+(`sudo bash node-setup.sh <family> [mix|gateway|exit] [public-ip]`): Docker, iptables, clock, an image from the
+verified release binary, key, config and container. Run it again to change the role or upgrade; it keeps the node
+key. `CHECK_ONLY=1` asks the authorities whether the node is listed. See [running a node](testnet.md#running-a-node).
 
 ## 8. Keys
 

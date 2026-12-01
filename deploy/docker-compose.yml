@@ -19,9 +19,9 @@ services:
     image: mosaic:latest
     build: ..
     command: ["node", "--config", "/var/lib/mosaic/node.toml"]
-    ports:
-      - "7100:7100"             # MOSAIC link port (public)
-      - "127.0.0.1:9101:9101"   # Prometheus metrics (keep private); set metrics = "0.0.0.0:9101" in node.toml
+    # Host networking: with published ports, peers can arrive through Docker's proxy from the bridge address and
+    # share one per-source limit. The node listens on 7100 (public); metrics stay on 127.0.0.1:9101.
+    network_mode: host
     volumes:
       - ./mosaic-data:/var/lib/mosaic
     restart: unless-stopped
