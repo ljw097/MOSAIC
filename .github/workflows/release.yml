@@ -22,8 +22,26 @@ env:
   VERSION: ${{ inputs.version || github.ref_name }}
 
 jobs:
-  # Gates: nothing is built or published unless the tagged commit passes the tests and the dependency audit right now
-  # (new RustSec advisories appear without any change to the repository, so a green CI run from earlier isn't enough).
+  # Gates: nothing is built or published unless the version is consistent and the tagged commit passes the tests and
+  # the dependency audit right now (new RustSec advisories appear without any change to the repository, so a green CI
+  # run from earlier isn't enough).
+  version:
+    name: Version matches Cargo.toml and CHANGELOG
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Check the version before anything is built
+        run: |
+          [[ "$VERSION" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::$VERSION is not a version tag like v1.2.3"; exit 1; }
+          v="${VERSION#v}"
+          grep -q "^version = \"$v\"" Cargo.toml || { echo "::error::$VERSION does not match Cargo.toml"; exit 1; }
+          for c in crates/*/Cargo.toml; do
+            grep -q '^version.workspace = true' "$c" || { echo "::error::$c does not take the workspace version"; exit 1; }
+          done
+          grep -qF "## $v " CHANGELOG.md || { echo "::error::CHANGELOG.md has no section for $v"; exit 1; }
+
   test:
     name: Tests
     runs-on: ubuntu-latest
@@ -53,7 +71,7 @@ jobs:
 
   build:
     name: ${{ matrix.target }}
-    needs: [test, audit]
+    needs: [version, test, audit]
     strategy:
       fail-fast: false
       matrix:
@@ -109,11 +127,10 @@ jobs:
           merge-multiple: true
       - name: Checksums and release notes
         run: |
-          grep -q "^version = \"${VERSION#v}\"" Cargo.toml || { echo "::error::$VERSION does not match Cargo.toml"; exit 1; }
           cd dist && sha256sum * > SHA256SUMS && cd ..
           version="${VERSION#v}"
           awk -v v="$version" '$0 ~ "^## "v" " {on=1; next} /^## / && on {exit} on' CHANGELOG.md > notes.md
-          [ -s notes.md ] || echo "See CHANGELOG.md." > notes.md
+          [ -s notes.md ] || { echo "::error::empty CHANGELOG section for $version"; exit 1; }
       - uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2
         with:
           tag_name: ${{ env.VERSION }}
@@ -121,8 +138,9 @@ jobs:
           body_path: notes.md
           files: dist/*
 
+  # After the release: a failed release must not leave an image published under its version.
   image:
-    needs: build
+    needs: release
     runs-on: ubuntu-latest
     permissions:
       contents: read

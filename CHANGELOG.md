@@ -30,6 +30,11 @@ Fixes from an internal review (threat model, round 17).
   addresses (an IPv6 /48 is 65 536 /64s) could grow them without bound. Now at most 65 536 sources per table; buckets
   idle for 2 s (refilled, so identical to new ones) are dropped, and when a table is still full new sources share
   one source's budget.
+- **Release version checked before anything is built (REL-01, Medium).** The tag was compared with `Cargo.toml`
+  only in the last job, after every build, and the image job didn't wait for it: a mismatched tag failed the release
+  but still pushed a container image under that version. A first job now requires a `vX.Y.Z` tag that matches
+  `Cargo.toml` and has a CHANGELOG section; builds wait for it, the image is pushed only after the release succeeds,
+  and an empty changelog section fails instead of publishing "See CHANGELOG.md."
 - **Sphinx replay tag zeroized (MOS-03, Low).** It is derived from the hop secret like the other per-hop keys, which
   were already `Zeroizing`.
 - **Session transcripts from the independent implementation (INTEROP-01, Low).** With the Python reference gone,
