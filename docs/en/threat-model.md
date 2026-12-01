@@ -142,6 +142,13 @@ Three findings, all confirmed in the code. Regression tests: `crates/mosaic-net/
 | Medium | **Consensus replay and rollback.** Signed documents were accepted regardless of age; votes were counted across documents of different periods; `valid_after` and `epoch` were chosen independently; the start and service-lookup paths didn't check freshness | Votes counted only within one `valid_after`; the newest period that reaches the threshold wins. Every fetch path refuses documents more than three periods old (or in the future) and never goes back to an older period |
 | P3 | SOCKS5 password not verified | As documented: the username is an isolation key, not authentication; SOCKS binds to 127.0.0.1 |
 
+### Round 16 (external report, 0.4.8)
+
+| ID | Severity | Issue | Fix |
+|---|---|---|---|
+| MOS-01 | Medium | The release workflow had no tests or dependency audit of its own, so a tag could publish binaries while a new advisory was open (CI's `cargo audit` already blocked merges since round 12; the report's "continue-on-error" was from an earlier state) | Clippy, tests and `cargo audit --deny warnings` run on the tagged commit before any build; release and image wait for them |
+| MOS-02 | Low | `Surb.k0` was a plain array (and `Surb::pack` returned it in a plain buffer, LIONESS round keys were stack copies), so used SURB keys could stay in memory | `Zeroizing` everywhere. The key is known to the SURB's holder by design, so this is hygiene, not a remote exposure |
+
 ### Round 15 (external report, 0.4.8)
 
 Regression tests: `crates/mosaic-net/tests/directory.rs` (`failed_probes_are_not_repeated_at_once`,

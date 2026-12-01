@@ -237,8 +237,8 @@ impl Lioness {
     }
 
     fn s(k: &[u8; 32], l: &[u8], r: &mut [u8]) {
-        let mut kk = *k;
-        xor_into(&mut kk, l);
+        let mut kk = Zeroizing::new(*k); // 라운드 키 = 하위 키 ⊕ 왼쪽 반: 쓴 뒤 지운다
+        xor_into(&mut *kk, l);
         stream_xor_in_place(&kk, r);
     }
 

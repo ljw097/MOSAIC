@@ -4,9 +4,17 @@ All notable changes. The release workflow uses the section of the tagged version
 
 ## 0.4.8 — 2026-12-01
 
-Fixes from an external report (threat model, round 15).
+Fixes from external reports (threat model, rounds 15 and 16).
 
 ### Security
+- **Releases are gated on tests and `cargo audit` (MOS-01, Medium).** The release workflow built and published
+  whatever was tagged, with no tests and no dependency audit of its own (CI already failed on advisories, but a
+  release didn't wait for CI, and new advisories appear without any change to the repository). Now clippy, the test
+  suite and `cargo audit --deny warnings` run on the tagged commit first; no binary or image is built otherwise.
+- **SURB keys are zeroized (MOS-02, Low).** `Surb.k0` (the one-time key that wraps a reply payload) was a plain
+  array, so dropped and cloned SURBs could leave it in memory; `Surb::pack` returned a plain buffer holding it, and
+  each LIONESS round key was a stack copy. All three are wiped when dropped now. Not remotely exploitable: whoever
+  holds a SURB (the exit or service) knows this key by design.
 - **Authority connection slots per source (AUTH-01, Medium).** The authority capped connections only in total (512)
   and gave each one 10 s to send its request line, so one host could hold every slot with silent connections.
   Now at most 16 connections per source (IPv4 address, IPv6 /64) and 10 new connections/s per source, and 5 s

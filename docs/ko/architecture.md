@@ -93,7 +93,8 @@ CI(`.github/workflows/ci.yml`)는 포맷 검사, 경고를 오류로 보는 clip
 
 ## 릴리스
 
-`vX.Y.Z` 태그를 푸시하면 `.github/workflows/release.yml`이 돕니다. Linux(x86_64, aarch64), macOS(x86_64, aarch64), Windows
+`vX.Y.Z` 태그를 푸시하면 `.github/workflows/release.yml`이 돕니다. 먼저 태그한 커밋에서 clippy, 테스트, `cargo audit`를
+돌리고, 하나라도 실패하면 아무것도 빌드하거나 게시하지 않습니다. 그다음 Linux(x86_64, aarch64), macOS(x86_64, aarch64), Windows
 실행 파일을 빌드해 문서·배포 파일과 함께 묶고, 체크섬(`SHA256SUMS`)을 만들어, `CHANGELOG.md`에서 뽑은 릴리스 노트와 함께
 GitHub 릴리스에 올립니다. 컨테이너 이미지는 `ghcr.io`에 올립니다.
 

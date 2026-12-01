@@ -22,8 +22,35 @@ env:
   VERSION: ${{ inputs.version || github.ref_name }}
 
 jobs:
+  # Gates: nothing is built or published unless the tagged commit passes the tests and the dependency audit right now
+  # (new RustSec advisories appear without any change to the repository, so a green CI run from earlier isn't enough).
+  test:
+    name: Tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - run: cargo clippy --release --locked --all-targets -- -D warnings
+      - run: cargo test --release --locked
+
+  audit:
+    name: Dependency advisories (cargo audit)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      - run: cargo install cargo-audit --locked
+      - run: cargo audit --deny warnings
+
   build:
     name: ${{ matrix.target }}
+    needs: [test, audit]
     strategy:
       fail-fast: false
       matrix:

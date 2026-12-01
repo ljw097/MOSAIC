@@ -265,18 +265,22 @@ pub fn check_integrity(payload: &[u8]) -> Result<&[u8], Error> {
 }
 
 // ---------------------------------------------------------------- SURB
+/// 응답용 단일 사용 경로. `k0`는 응답 페이로드를 감싸는 일회용 키라서, 놓을 때(복제본 포함) 메모리에서 지운다.
+/// 설계상 SURB를 받은 쪽(출구·서비스)도 이 키를 알므로 기밀은 아니지만, 쓴 뒤 메모리에 남길 이유도 없다.
 #[derive(Clone)]
 pub struct Surb {
     pub first_hop: [u8; 16],
     pub header: Vec<u8>,
-    pub k0: [u8; 32],
+    pub k0: Zeroizing<[u8; 32]>,
 }
 
 impl Surb {
-    pub fn pack(&self) -> Vec<u8> {
-        let mut v = self.first_hop.to_vec();
+    /// 직렬화. 결과에 `k0`가 들어 있으므로 놓을 때 지워지는 버퍼로 돌려준다.
+    pub fn pack(&self) -> Zeroizing<Vec<u8>> {
+        let mut v = Zeroizing::new(Vec::with_capacity(SURB_LEN));
+        v.extend_from_slice(&self.first_hop);
         v.extend_from_slice(&self.header);
-        v.extend_from_slice(&self.k0);
+        v.extend_from_slice(&*self.k0);
         v
     }
 
@@ -286,7 +290,7 @@ impl Surb {
         }
         let mut first_hop = [0u8; 16];
         first_hop.copy_from_slice(&b[..ID_LEN]);
-        let mut k0 = [0u8; 32];
+        let mut k0 = Zeroizing::new([0u8; 32]);
         k0.copy_from_slice(&b[ID_LEN + HEADER_LEN..SURB_LEN]);
         Ok(Self { first_hop, header: b[ID_LEN..ID_LEN + HEADER_LEN].to_vec(), k0 })
     }
@@ -299,8 +303,8 @@ pub struct SurbKeys {
 
 pub fn create_surb(hops: &[Hop], routes: &[Routing]) -> Result<(Surb, SurbKeys), Error> {
     let (header, secrets) = create_header(hops, routes)?;
-    let k0 = C::rand_bytes::<32>();
-    Ok((Surb { first_hop: hops[0].node_id, header, k0 }, SurbKeys { k0: Zeroizing::new(k0), secrets }))
+    let k0 = Zeroizing::new(C::rand_bytes::<32>());
+    Ok((Surb { first_hop: hops[0].node_id, header, k0: k0.clone() }, SurbKeys { k0, secrets }))
 }
 
 pub fn use_surb(surb: &Surb, body: &[u8]) -> Result<([u8; 16], Vec<u8>), Error> {
@@ -309,7 +313,7 @@ pub fn use_surb(surb: &Surb, body: &[u8]) -> Result<([u8; 16], Vec<u8>), Error> 
     }
     let mut p = vec![0u8; PAYLOAD_LEN];
     p[INTEGRITY_LEN..INTEGRITY_LEN + body.len()].copy_from_slice(body);
-    C::Lioness::new(&surb.k0).encrypt(&mut p);
+    C::Lioness::new(&*surb.k0).encrypt(&mut p);
     let mut pkt = surb.header.clone();
     pkt.extend_from_slice(&p);
     Ok((surb.first_hop, pkt))

@@ -94,7 +94,8 @@ Rust version (1.88), builds on macOS and Windows, and the container build.
 
 ## Releases
 
-Pushing a tag `vX.Y.Z` runs `.github/workflows/release.yml`: binaries for Linux (x86_64, aarch64), macOS (x86_64,
+Pushing a tag `vX.Y.Z` runs `.github/workflows/release.yml`. First clippy, the tests and `cargo audit` run on the
+tagged commit; if any fails, nothing is built or published. Then binaries for Linux (x86_64, aarch64), macOS (x86_64,
 aarch64) and Windows are built, packaged with the docs and deploy files, checksummed (`SHA256SUMS`) and attached to a
 GitHub release whose notes come from `CHANGELOG.md`; the container image is pushed to `ghcr.io`.
 
