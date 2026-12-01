@@ -1,4 +1,4 @@
-//! 암호 프리미티브. Python 참조 구현(`mosaic/crypto.py`)과 바이트 단위로 같은 결과를 낸다.
+//! 암호 프리미티브. 참조 벡터(`tests/reference_vectors.rs`)와 바이트 단위로 같은 결과를 낸다.
 
 use blake2::digest::consts::U32;
 use blake2::digest::{Update, VariableOutput};
@@ -237,8 +237,8 @@ impl Lioness {
     }
 
     fn s(k: &[u8; 32], l: &[u8], r: &mut [u8]) {
-        let mut kk = *k;
-        xor_into(&mut kk, l);
+        let mut kk = Zeroizing::new(*k); // 라운드 키 = 하위 키 ⊕ 왼쪽 반: 쓴 뒤 지운다
+        xor_into(&mut *kk, l);
         stream_xor_in_place(&kk, r);
     }
 

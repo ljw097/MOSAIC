@@ -1,5 +1,4 @@
 //! MOSAIC network layer (Rust): nodes, directory authority, client, SOCKS5, .mosaic services, multi-entry endpoints.
-//! Python 노드·클라이언트·권한 서버와 같은 망에서 섞여 동작한다 (`tests/test_rust_mixed_network.py`).
 #![forbid(unsafe_code)]
 #![deny(clippy::unwrap_used)]
 #![cfg_attr(test, allow(clippy::unwrap_used))]

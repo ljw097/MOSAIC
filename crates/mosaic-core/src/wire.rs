@@ -1,4 +1,4 @@
-//! 링크 계층 (sans-io): 하이브리드 PQ 핸드셰이크와 고정 길이 AEAD 프레임. `mosaic/wire.py`와 바이트 호환.
+//! 링크 계층 (sans-io): 하이브리드 PQ 핸드셰이크와 고정 길이 AEAD 프레임. 형식은 참조 벡터(`tests/reference_vectors.rs`)로 고정한다.
 //!
 //!   I → R : "MOSAIC/2" ‖ e_I(32) ‖ ML-KEM.Encaps(K_R).ct(1088)
 //!   R → I : e_R(32) ‖ HMAC(k_c, "responder-confirm")

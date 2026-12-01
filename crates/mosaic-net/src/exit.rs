@@ -1,4 +1,4 @@
-//! 출구 서비스(일반 인터넷) / 백엔드 세션(.mosaic 서비스·엔드포인트). `mosaic/exit.py`와 같은 셀 프로토콜.
+//! 출구 서비스(일반 인터넷) / 백엔드 세션(.mosaic 서비스·엔드포인트).
 
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::net::SocketAddr;

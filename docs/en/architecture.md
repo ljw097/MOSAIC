@@ -13,7 +13,6 @@ crates/
   mosaic-net/       networking on tokio: node, authority, client, SOCKS5, .mosaic service, endpoint, test network
   mosaic-browser/   browser server: HTML/CSS sanitizer, HTTP fetcher (rustls), cookie jar, shell assets, i18n
   mosaic-cli/       the `mosaic` binary: commands, config files, init, metrics, status, check (MHS-1)
-reference/python/   reference implementation and interop oracle (pytest suite, incl. Rust interop and mixed network)
 deploy/             systemd units, docker-compose example
 docs/               en/ (canonical), ko/, ja/, zh-CN/, assets/
 Dockerfile, .github/workflows/   container image, CI, tag-driven releases
@@ -33,7 +32,6 @@ Pure functions and state machines; no sockets, no clocks except where passed in.
 | `e2e` | Service/endpoint E2E sessions with the hybrid ratchet (§6) |
 | `wire` | Link handshake and fixed-size frame codec (§3) |
 | `directory` | Descriptors, signatures, canonical JSON, consensus building and voting (§9) |
-| `bin/mosaic-interop` | JSON-lines tool used by the Python interop tests |
 
 ### mosaic-net
 
@@ -52,7 +50,7 @@ Pure functions and state machines; no sockets, no clocks except where passed in.
 `server` (shell routes, API, security headers), `sanitizer` (WHATWG tokenizer from html5ever, WHATWG URL parser,
 default-deny URL and CSS rewriting), `fetcher` (SOCKS + rustls, keep-alive pool per isolation key, RFC 6265bis
 cookies, bounded decompression), `psl` (Public Suffix List), `i18n` (strings in `i18n/*.json`). The shell itself is
-static HTML/CSS/JS in `static/`, embedded in the binary; the Python reference uses the same files.
+static HTML/CSS/JS in `static/`, embedded in the binary.
 
 ## How a web request travels
 
@@ -84,22 +82,20 @@ Cover traffic (drop, loop, gateway dummies) flows on the same links at the same 
 | Resource limits | `crates/mosaic-net/tests/limits.rs` | Mailboxes exist only after REGISTER, share a byte budget and are collected when idle; links are capped globally and per IP and closed when idle; client and untrusted links are rate limited |
 | Sybil resistance | `crates/mosaic-net/tests/sybil.rs` | Node info combined conservatively against rogue authorities, one ASN = one group, mature nodes preferred and fresh ones weighted down, new-identity and per-ASN limits, liveness drop-out, history across restarts |
 | Browser | `crates/mosaic-browser/tests/browser.rs` | Over a real network: HTTPS-only blocking, sanitizing, CSP, rewriting, per-site cookies, `.mosaic` pages |
-| Reference suite | `reference/python/tests` | The same behaviors against the Python reference implementation |
-| Interop | `reference/python/tests/test_rust_interop.py` | Rust and Python produce and accept each other's bytes for every format |
-| Mixed network | `reference/python/tests/test_rust_mixed_network.py` | Authorities and nodes of both implementations interleaved in one network; clients of both reach exits and services hosted by either; no packet is lost anywhere |
+| Reference vectors | `crates/mosaic-core/tests/reference_vectors.rs` | Bytes produced by the former Python reference implementation: primitives, KEM and signatures, link key schedule and frames, Sphinx packets at every path length, SURBs, fragments, cells, canonical JSON, descriptors and consensus. Rust must produce and accept exactly these |
 
 ```bash
 cargo test --release                                   # Rust: unit, property, network scenarios (test-hooks)
-cargo build --release -p mosaic-cli -p mosaic-core --bins
-cd reference/python && pip install -e '.[test]' && pytest -q tests   # reference, interop, mixed network
+cargo build --release -p mosaic-cli
 ```
 
 CI (`.github/workflows/ci.yml`) runs formatting, clippy with warnings as errors, all tests, a build with the minimum
-Rust version (1.88), builds on macOS and Windows, the reference suite and the container build.
+Rust version (1.88), builds on macOS and Windows, and the container build.
 
 ## Releases
 
-Pushing a tag `vX.Y.Z` runs `.github/workflows/release.yml`: binaries for Linux (x86_64, aarch64), macOS (x86_64,
+Pushing a tag `vX.Y.Z` runs `.github/workflows/release.yml`. First clippy, the tests and `cargo audit` run on the
+tagged commit; if any fails, nothing is built or published. Then binaries for Linux (x86_64, aarch64), macOS (x86_64,
 aarch64) and Windows are built, packaged with the docs and deploy files, checksummed (`SHA256SUMS`) and attached to a
 GitHub release whose notes come from `CHANGELOG.md`; the container image is pushed to `ghcr.io`.
 
@@ -107,5 +103,5 @@ Or start it by hand under Actions → Release → Run workflow with the version 
 creates the tag at that commit. It refuses a version that doesn't match `Cargo.toml`.
 
 ```bash
-git tag -a v0.4.7 -m "MOSAIC 0.4.7" && git push origin v0.4.7
+git tag -a v0.4.8 -m "MOSAIC 0.4.8" && git push origin v0.4.8
 ```

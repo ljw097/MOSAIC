@@ -1,4 +1,4 @@
-//! 종단(클라이언트 ↔ 출구/서비스) 셀. `mosaic/cells.py`와 바이트 호환.
+//! 종단(클라이언트 ↔ 출구/서비스) 셀. 형식은 참조 벡터(`tests/reference_vectors.rs`)로 고정한다.
 //!   type(1) ‖ session(16) ‖ seq(4) ‖ len(2) ‖ data
 
 use crate::sphinx::{Surb, SURB_LEN};

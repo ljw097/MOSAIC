@@ -1,4 +1,4 @@
-//! .mosaic 네이티브 서비스 호스트 (출구 없음, E2E 하이브리드 래칫). `mosaic/service.py`와 같은 프로토콜.
+//! .mosaic 네이티브 서비스 호스트 (출구 없음, E2E 하이브리드 래칫).
 
 use std::path::Path;
 use std::sync::{Arc, Mutex};
@@ -20,7 +20,7 @@ use crate::e2e_rx::E2eReceiver;
 use crate::exit::{ExitService, Mode};
 use crate::NetError;
 
-/// 서비스 장기 키. 파일 형식은 Python `ServiceKeys`와 같다.
+/// 서비스 장기 키. 파일 형식은 hex JSON.
 pub struct ServiceKeys {
     pub identity_sk: Zeroizing<[u8; 32]>,
     pub identity_pk: [u8; 32],

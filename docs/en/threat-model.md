@@ -142,6 +142,25 @@ Three findings, all confirmed in the code. Regression tests: `crates/mosaic-net/
 | Medium | **Consensus replay and rollback.** Signed documents were accepted regardless of age; votes were counted across documents of different periods; `valid_after` and `epoch` were chosen independently; the start and service-lookup paths didn't check freshness | Votes counted only within one `valid_after`; the newest period that reaches the threshold wins. Every fetch path refuses documents more than three periods old (or in the future) and never goes back to an older period |
 | P3 | SOCKS5 password not verified | As documented: the username is an isolation key, not authentication; SOCKS binds to 127.0.0.1 |
 
+### Round 16 (external report, 0.4.8)
+
+| ID | Severity | Issue | Fix |
+|---|---|---|---|
+| MOS-01 | Medium | The release workflow had no tests or dependency audit of its own, so a tag could publish binaries while a new advisory was open (CI's `cargo audit` already blocked merges since round 12; the report's "continue-on-error" was from an earlier state) | Clippy, tests and `cargo audit --deny warnings` run on the tagged commit before any build; release and image wait for them |
+| MOS-02 | Low | `Surb.k0` was a plain array (and `Surb::pack` returned it in a plain buffer, LIONESS round keys were stack copies), so used SURB keys could stay in memory | `Zeroizing` everywhere. The key is known to the SURB's holder by design, so this is hygiene, not a remote exposure |
+
+### Round 15 (external report, 0.4.8)
+
+Regression tests: `crates/mosaic-net/tests/directory.rs` (`failed_probes_are_not_repeated_at_once`,
+`no_probe_without_room_for_a_new_identity`, `authority_connections_are_capped_per_source`). The Python reference
+implementation was removed in the same release; its bytes are kept as vectors in
+`crates/mosaic-core/tests/reference_vectors.rs`.
+
+| ID | Severity | Issue | Fix |
+|---|---|---|---|
+| AUTH-01 | Medium | The authority capped connections only in total (512), with 10 s to send a request line, so one host could hold every slot with silent connections | 16 connections and 10 new connections/s per source (IPv4 address, IPv6 /64); 5 s for the request line; loopback exempt from the per-source limits |
+| AUTH-02 | Medium | Registration probed the descriptor's address before the hourly new-identity limit, and failed probes weren't remembered, so descriptors pointing at a silent TCP listener could keep all 32 probe slots busy | 1 register request/s per source; room for a new identity checked before probing (recorded after success); separate probe slots for new (16) and known (16) identities; one probe per public /24 (/48) at a time; failures remembered for 60 s per identity and address |
+
 ### Round 14 (external report, 0.4.7)
 
 Regression tests: `crates/mosaic-net/tests/endpoint_limits.rs`, `reference/python/tests/test_round14.py`.

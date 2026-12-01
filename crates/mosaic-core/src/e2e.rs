@@ -1,4 +1,4 @@
-//! 종단 간 암호 + 하이브리드 래칫 (클라이언트 ↔ .mosaic 서비스 / 다중 입구 엔드포인트). `mosaic/e2e.py`와 바이트 호환.
+//! 종단 간 암호 + 하이브리드 래칫 (클라이언트 ↔ .mosaic 서비스 / 다중 입구 엔드포인트). 형식은 참조 벡터(`tests/reference_vectors.rs`)로 고정한다.
 
 use std::time::{SystemTime, UNIX_EPOCH};
 

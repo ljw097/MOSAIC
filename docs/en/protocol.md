@@ -2,9 +2,8 @@
 
 **English** · [한국어](../ko/protocol.md)
 
-Status: draft. Packet format v2, link protocol `MOSAIC/2`. The Rust implementation (`crates/`) and the Python
-reference implementation (`reference/python/`) are byte-for-byte interoperable with this document; the interop
-tests in `reference/python/tests/test_rust_interop.py` are the executable form of it.
+Status: draft. Packet format v2, link protocol `MOSAIC/2`. The Rust implementation (`crates/`) follows this document byte for byte;
+`crates/mosaic-core/tests/reference_vectors.rs` holds vectors from an independent implementation and is its executable form.
 
 Contents: [1. Primitives](#1-cryptographic-primitives) · [2. Packets](#2-packet-format-v2-hybrid-post-quantum-sphinx) ·
 [3. Links](#3-link-layer) · [4. Splitting](#4-diamond-split-layer-ssms) · [5. Cells](#5-end-to-end-cells-client--exit) ·

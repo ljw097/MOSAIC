@@ -55,6 +55,14 @@ pub struct JoinLimiter {
 }
 
 impl JoinLimiter {
+    /// 지금 새 신원 하나를 받을 여유가 있는가 (기록하지 않는다). 비싼 도달성 확인 전에 미리 거른다.
+    pub fn has_room(&mut self, now: u64, max: usize) -> bool {
+        while self.joins.front().is_some_and(|t| now.saturating_sub(*t) >= 3600) {
+            self.joins.pop_front();
+        }
+        max == 0 || self.joins.len() < max
+    }
+
     /// 새 신원 하나를 받아도 되는가 (받으면 기록한다). max = 0이면 무제한.
     pub fn admit(&mut self, now: u64, max: usize) -> bool {
         while self.joins.front().is_some_and(|t| now.saturating_sub(*t) >= 3600) {

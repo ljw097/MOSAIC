@@ -1,4 +1,4 @@
-//! 디렉터리: 노드·서비스·엔드포인트 기술자, 권한 서버 문서, 합의. `mosaic/directory.py`·`endpoint.py`와 서명 호환.
+//! 디렉터리: 노드·서비스·엔드포인트 기술자, 권한 서버 문서, 합의.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::net::IpAddr;
@@ -40,8 +40,7 @@ fn int(v: &Value, k: &str) -> Result<i64, Error> {
     v.get(k).and_then(Value::as_i64).ok_or_else(|| Error::Directory(format!("missing int {k}")))
 }
 
-/// 공인 주소인가 (IANA 특수 목적 대역 제외). IPv4를 품은 IPv6 주소는 안의 IPv4로 판단한다. `mosaic/directory.py`의
-/// `is_global`과 같다.
+/// 공인 주소인가 (IANA 특수 목적 대역 제외). IPv4를 품은 IPv6 주소는 안의 IPv4로 판단한다.
 pub fn is_global(ip: &IpAddr) -> bool {
     match ip {
         IpAddr::V4(v) => {

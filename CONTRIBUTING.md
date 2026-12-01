@@ -9,8 +9,7 @@ layout and how things are tested.
 cargo fmt --all
 cargo clippy --release --all-targets -- -D warnings
 cargo test --release
-cargo build --release -p mosaic-cli -p mosaic-core --bins
-cd reference/python && pip install -e '.[test]' && pytest -q tests
+cargo build --release -p mosaic-cli
 ```
 
 CI runs the same checks, plus a build with the minimum Rust version (1.88), macOS and Windows builds, and the
@@ -25,8 +24,9 @@ container image.
 - **Behavior is tested in Rust on real networks.** Attacks and failures are injected through the `test-hooks`
   cargo feature of `mosaic-net` (enabled only for its tests; never in release builds). See
   `crates/mosaic-net/tests/scenarios.rs`.
-- **Protocol changes change both implementations.** The Python reference must stay byte-compatible; extend
-  `reference/python/tests/test_rust_interop.py` and update [docs/en/protocol.md](docs/en/protocol.md).
+- **Protocol changes keep the vectors honest.** `crates/mosaic-core/tests/reference_vectors.rs` checks Rust against
+  bytes produced by an independent implementation. A deliberate wire change updates those vectors (and says why in
+  the commit) and [docs/en/protocol.md](docs/en/protocol.md); an accidental one fails the test.
 - **Privacy in logs.** Nodes never log client destinations; clients log destinations only at debug level.
 - **Docs in English and Korean.** User-visible changes update `docs/en` and `docs/ko` (and UI strings in
   `crates/mosaic-browser/i18n/*.json` and `static/i18n.js`). See [docs/README.md](docs/README.md#translating).

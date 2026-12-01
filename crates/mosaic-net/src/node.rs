@@ -1,4 +1,4 @@
-//! MOSAIC 노드: 게이트웨이 · 믹스 · 출구. `mosaic/node.py`와 같은 동작 (Poisson 믹싱, epoch 키, 재전송 캐시 fail-closed,
+//! MOSAIC 노드: 게이트웨이 · 믹스 · 출구. (Poisson 믹싱, epoch 키, 재전송 캐시 fail-closed,
 //! 게이트웨이 우편함과 하향 커버, F_FORWARD 지연 전달, 노드 루프 커버).
 
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
@@ -281,23 +281,23 @@ pub fn source_key(ip: IpAddr) -> IpAddr {
 }
 
 /// 출발지 묶음별로 공유하는 토큰 버킷
-struct RateTable {
+pub(crate) struct RateTable {
     rate: f64,
     map: Mutex<HashMap<IpAddr, Bucket>>,
 }
 
 impl RateTable {
-    fn new(rate: f64) -> Self {
+    pub(crate) fn new(rate: f64) -> Self {
         Self { rate, map: Mutex::new(HashMap::new()) }
     }
 
-    fn take(&self, src: IpAddr) -> bool {
+    pub(crate) fn take(&self, src: IpAddr) -> bool {
         let Ok(mut m) = self.map.lock() else { return false };
         m.entry(source_key(src)).or_insert_with(|| Bucket::new(self.rate)).take()
     }
 
     /// 가득 찬(한동안 쓰지 않은) 버킷을 지운다
-    fn gc(&self) {
+    pub(crate) fn gc(&self) {
         if let Ok(mut m) = self.map.lock() {
             m.retain(|_, b| b.at.elapsed() < Duration::from_secs(60));
         }

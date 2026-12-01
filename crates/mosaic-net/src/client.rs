@@ -1,4 +1,4 @@
-//! MOSAIC 클라이언트. `mosaic/client.py`와 같은 동작:
+//! MOSAIC 클라이언트:
 //! 게이트웨이 링크별 Poisson 송신(실제/루프/드롭), 독립 그룹 경로, k-of-n 분할, epoch SURB 묶음과 슬로 스타트,
 //! 재조립, .mosaic·다중 입구 목적지의 E2E 래칫.
 

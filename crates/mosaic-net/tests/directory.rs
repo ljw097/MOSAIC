@@ -432,3 +432,100 @@ async fn stale_consensus_is_refused() {
     assert!(mosaic_net::consensus_fresh(mosaic_net::period_start()));
     assert!(!mosaic_net::consensus_fresh(mosaic_net::period_start() + 3600), "far-future documents too");
 }
+
+/// Round 15: a descriptor whose address accepts TCP but never answers the handshake is probed once; resubmitting it
+/// right away is refused without dialling again. Another identity at the same address is still checked.
+#[tokio::test(flavor = "multi_thread")]
+async fn failed_probes_are_not_repeated_at_once() {
+    let a = Authority::new(
+        *C::ed_keygen().0,
+        AdmissionPolicy { allow_private_hosts: true, verify_reachability: true, ..Default::default() },
+    );
+    let spec = vec![serve(a.clone()).await];
+    let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = l.local_addr().unwrap().port();
+    let dialled = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let n = dialled.clone();
+    tokio::spawn(async move {
+        let mut keep = vec![];
+        while let Ok((s, _)) = l.accept().await {
+            n.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            keep.push(s);
+        }
+    });
+    let keys = NodeKeys::generate();
+    assert_eq!(register(&spec, &desc(&keys, "mix", "127.0.0.1", port, "")).await, 0);
+    assert_eq!(dialled.load(std::sync::atomic::Ordering::Relaxed), 1);
+    let t = std::time::Instant::now();
+    assert_eq!(register(&spec, &desc(&keys, "mix", "127.0.0.1", port, "")).await, 0);
+    assert!(t.elapsed() < std::time::Duration::from_secs(2), "answered from the failure cache");
+    assert_eq!(dialled.load(std::sync::atomic::Ordering::Relaxed), 1, "not dialled again");
+    // The failure is recorded per identity: a bogus descriptor can't block the real owner of an address.
+    assert_eq!(register(&spec, &new("mix", "127.0.0.1", port)).await, 0);
+    assert_eq!(dialled.load(std::sync::atomic::Ordering::Relaxed), 2);
+}
+
+/// Round 15: once this hour's new identities are used up, new identities are refused before any probe.
+#[tokio::test(flavor = "multi_thread")]
+async fn no_probe_without_room_for_a_new_identity() {
+    let a = Authority::new(
+        *C::ed_keygen().0,
+        AdmissionPolicy {
+            allow_private_hosts: true,
+            verify_reachability: true,
+            max_new_per_hour: 1,
+            probe_interval: std::time::Duration::ZERO,
+            ..Default::default()
+        },
+    );
+    let spec = vec![serve(a.clone()).await];
+    let port = free_port();
+    let n = Node::new(node_config(port, spec.clone()), NodeKeys::generate()).unwrap();
+    n.start().await.unwrap();
+    assert_eq!(a.counts().0, 1, "the hour's one new identity");
+    let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let hole = l.local_addr().unwrap().port();
+    let dialled = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let c = dialled.clone();
+    tokio::spawn(async move {
+        let mut keep = vec![];
+        while let Ok((s, _)) = l.accept().await {
+            c.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            keep.push(s);
+        }
+    });
+    for _ in 0..5 {
+        assert_eq!(register(&spec, &new("mix", "127.0.0.1", hole)).await, 0);
+    }
+    assert_eq!(dialled.load(std::sync::atomic::Ordering::Relaxed), 0, "no outbound probe for refused identities");
+}
+
+/// Round 15: one source can hold only a few connections to an authority, so silent connections from one address
+/// can't take every slot. Needs a non-loopback local address (loopback is exempt: same machine).
+#[tokio::test(flavor = "multi_thread")]
+async fn authority_connections_are_capped_per_source() {
+    use mosaic_net::directory_net::AUTH_MAX_CONNS_PER_IP;
+    let Some(local) = std::net::UdpSocket::bind("0.0.0.0:0")
+        .and_then(|s| s.connect("192.0.2.1:9").map(|_| s))
+        .and_then(|s| s.local_addr())
+        .ok()
+        .map(|a| a.ip())
+        .filter(|ip| !ip.is_loopback() && !ip.is_unspecified())
+    else {
+        eprintln!("no non-loopback address; skipped");
+        return;
+    };
+    let a = Authority::new(*C::ed_keygen().0, policy(2, None, true));
+    let l = TcpListener::bind((local, 0)).await.unwrap();
+    let port = l.local_addr().unwrap().port();
+    tokio::spawn(a.clone().serve(l));
+    let mut held = vec![];
+    for _ in 0..(AUTH_MAX_CONNS_PER_IP + 4) {
+        if let Ok(s) = tokio::net::TcpStream::connect((local, port)).await {
+            held.push(s);
+        }
+    }
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    assert!(a.conn_count() <= AUTH_MAX_CONNS_PER_IP, "{} connections held", a.conn_count());
+    drop(held);
+}

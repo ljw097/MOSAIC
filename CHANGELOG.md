@@ -2,6 +2,41 @@
 
 All notable changes. The release workflow uses the section of the tagged version as the release notes.
 
+## 0.4.8 — 2026-12-01
+
+Fixes from external reports (threat model, rounds 15 and 16).
+
+### Security
+- **Releases are gated on tests and `cargo audit` (MOS-01, Medium).** The release workflow built and published
+  whatever was tagged, with no tests and no dependency audit of its own (CI already failed on advisories, but a
+  release didn't wait for CI, and new advisories appear without any change to the repository). Now clippy, the test
+  suite and `cargo audit --deny warnings` run on the tagged commit first; no binary or image is built otherwise.
+- **SURB keys are zeroized (MOS-02, Low).** `Surb.k0` (the one-time key that wraps a reply payload) was a plain
+  array, so dropped and cloned SURBs could leave it in memory; `Surb::pack` returned a plain buffer holding it, and
+  each LIONESS round key was a stack copy. All three are wiped when dropped now. Not remotely exploitable: whoever
+  holds a SURB (the exit or service) knows this key by design.
+- **Authority connection slots per source (AUTH-01, Medium).** The authority capped connections only in total (512)
+  and gave each one 10 s to send its request line, so one host could hold every slot with silent connections.
+  Now at most 16 connections per source (IPv4 address, IPv6 /64) and 10 new connections/s per source, and 5 s
+  for the request line. Loopback is exempt from the per-source limits (same machine).
+- **Cheap checks before reachability probes (AUTH-02, Medium).** Registration probed the descriptor's address
+  (an outbound link handshake, up to 5 s) before the hourly new-identity limit, and failed probes weren't
+  remembered, so descriptors pointing at a host that accepts TCP but never answers could keep all 32 probe slots
+  busy and block real registrations. Now, in order: 1 register request/s per source, signature and admission,
+  room for a new identity this hour (checked before probing, recorded only after success), then the probe. Probe
+  slots are split between new identities (16) and identities the authority already knows (16), only one probe
+  runs per public /24 (/48) at a time, and a failed probe is remembered for 60 s per identity and address (not per
+  address alone, so a bogus descriptor can't block the address's real owner).
+
+### Removed
+- **The Python reference implementation (`reference/python/`)** and the `mosaic-interop` tool it drove. Before
+  removal, its bytes were frozen into `crates/mosaic-core/tests/reference_vectors.rs`: primitives, X25519, ML-KEM
+  and Ed25519, the link key schedule and frames, Sphinx packets at every path length, SURBs, fragments, cells,
+  canonical JSON, node/service/endpoint descriptors and consensus. The Rust code must still produce and accept
+  exactly those bytes. Randomized flows (handshakes, E2E sessions) are no longer cross-checked between
+  implementations; their building blocks are covered by the vectors and their behavior by the Rust network tests.
+  The CI interop job is gone with it.
+
 ## 0.4.7 — 2026-11-30
 
 Fixes from an external report (threat model, round 14).
