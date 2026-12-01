@@ -31,9 +31,9 @@ Check that all three places agree.
 |---|---|
 | 1 | not published yet |
 | 2 | not published yet |
-| 3 | not published yet |
 
-Threshold: 2 of 3. Each release's list is valid for 90 days; after that the client warns you to upgrade (it keeps
+Threshold: 1 of 2. Both authorities are asked every time and either one's signed list is enough, so the network
+keeps working while one of them is down. Each release's list is valid for 90 days; after that the client warns you to upgrade (it keeps
 working). Testnet authority keys will never be reused for a later production network.
 
 ### "Gateway full"
@@ -44,8 +44,9 @@ and keeps retrying with growing pauses. More volunteer gateways mean room for mo
 
 ## What the testnet does not protect
 
-1. **One person runs all three authorities.** They could put fake nodes into the node list. The 2-of-3 threshold
-   protects against one lost or stolen key, not against the operator.
+1. **One person runs both authorities, and either one alone is trusted.** The operator could put fake nodes into the
+   node list. With a 1-of-2 threshold, so could anyone who breaks into **one** authority server or steals one
+   authority key. This trades protection for simplicity: two servers, either can be down.
 2. **Node operators are volunteers who don't know each other.** Path independence assumes each operator declares
    one `family` honestly and doesn't collude with others. The Sybil limits ([protocol §9a](protocol.md#9a-sybil-resistance))
    raise the cost of one person posing as many; they don't stop it.

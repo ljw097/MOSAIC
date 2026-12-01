@@ -8,31 +8,31 @@
 > ⚠️ **MOSAIC은 연구용 프로토타입입니다.** 독립 보안 감사를 받지 않았고 공개 운영 망도 아직 없습니다. 이 문서의 어떤
 > 단계도 여러분을 익명으로 만들어 주지 않습니다. 익명성에 안전이 걸려 있다면 Tor Browser를 쓰십시오.
 
-## 1. 내려받기 (v0.4.8)
+## 1. 내려받기 (v0.4.9)
 
-쓰는 시스템을 고르십시오. 모든 파일은 [v0.4.8 릴리스 페이지](https://github.com/ljw097/MOSAIC/releases/tag/v0.4.8)에 있습니다.
+쓰는 시스템을 고르십시오. 모든 파일은 [v0.4.9 릴리스 페이지](https://github.com/ljw097/MOSAIC/releases/tag/v0.4.9)에 있습니다.
 
 | 시스템 | 파일 |
 |---|---|
-| Linux x86_64 (glibc 2.35 이상: Ubuntu 22.04, Debian 12 이후) | `mosaic-v0.4.8-x86_64-unknown-linux-gnu.tar.gz` |
-| Linux ARM64 | `mosaic-v0.4.8-aarch64-unknown-linux-gnu.tar.gz` |
-| macOS Apple Silicon (M1 이후) | `mosaic-v0.4.8-aarch64-apple-darwin.tar.gz` |
-| macOS Intel | `mosaic-v0.4.8-x86_64-apple-darwin.tar.gz` |
-| Windows x64 | `mosaic-v0.4.8-x86_64-pc-windows-msvc.zip` |
+| Linux x86_64 (glibc 2.35 이상: Ubuntu 22.04, Debian 12 이후) | `mosaic-v0.4.9-x86_64-unknown-linux-gnu.tar.gz` |
+| Linux ARM64 | `mosaic-v0.4.9-aarch64-unknown-linux-gnu.tar.gz` |
+| macOS Apple Silicon (M1 이후) | `mosaic-v0.4.9-aarch64-apple-darwin.tar.gz` |
+| macOS Intel | `mosaic-v0.4.9-x86_64-apple-darwin.tar.gz` |
+| Windows x64 | `mosaic-v0.4.9-x86_64-pc-windows-msvc.zip` |
 
 **Linux와 macOS** (`TARGET`을 표의 이름으로 바꾸십시오):
 
 ```bash
 TARGET=x86_64-unknown-linux-gnu
-BASE=https://github.com/ljw097/MOSAIC/releases/download/v0.4.8
-curl -L -O "$BASE/mosaic-v0.4.8-$TARGET.tar.gz" -O "$BASE/SHA256SUMS"
+BASE=https://github.com/ljw097/MOSAIC/releases/download/v0.4.9
+curl -L -O "$BASE/mosaic-v0.4.9-$TARGET.tar.gz" -O "$BASE/SHA256SUMS"
 
 sha256sum -c SHA256SUMS --ignore-missing          # macOS: shasum -a 256 -c SHA256SUMS --ignore-missing
-# 반드시 mosaic-v0.4.8-…: OK 가 나와야 합니다
+# 반드시 mosaic-v0.4.9-…: OK 가 나와야 합니다
 
-tar xzf "mosaic-v0.4.8-$TARGET.tar.gz"
-sudo install -m 0755 "mosaic-v0.4.8-$TARGET/mosaic" /usr/local/bin/mosaic
-mosaic --version                                    # mosaic 0.4.8
+tar xzf "mosaic-v0.4.9-$TARGET.tar.gz"
+sudo install -m 0755 "mosaic-v0.4.9-$TARGET/mosaic" /usr/local/bin/mosaic
+mosaic --version                                    # mosaic 0.4.9
 ```
 
 macOS에서 `curl` 대신 웹 브라우저로 내려받았고 "열 수 없습니다"라는 경고가 뜬다면, 아직 공증(notarization)을 받지 않은
@@ -41,13 +41,13 @@ macOS에서 `curl` 대신 웹 브라우저로 내려받았고 "열 수 없습니
 **Windows** (PowerShell):
 
 ```powershell
-$base = "https://github.com/ljw097/MOSAIC/releases/download/v0.4.8"
-Invoke-WebRequest "$base/mosaic-v0.4.8-x86_64-pc-windows-msvc.zip" -OutFile mosaic.zip
+$base = "https://github.com/ljw097/MOSAIC/releases/download/v0.4.9"
+Invoke-WebRequest "$base/mosaic-v0.4.9-x86_64-pc-windows-msvc.zip" -OutFile mosaic.zip
 Invoke-WebRequest "$base/SHA256SUMS" -OutFile SHA256SUMS
 (Get-FileHash mosaic.zip -Algorithm SHA256).Hash.ToLower()
 Select-String "windows-msvc.zip" SHA256SUMS          # 두 해시가 같아야 합니다
 Expand-Archive mosaic.zip -DestinationPath .
-cd mosaic-v0.4.8-x86_64-pc-windows-msvc
+cd mosaic-v0.4.9-x86_64-pc-windows-msvc
 .\mosaic.exe --version
 ```
 
@@ -66,7 +66,7 @@ mosaic demo --lang ko
 나옵니다.
 
 ```
-  MOSAIC 0.4.8 · demo network ready
+  MOSAIC 0.4.9 · demo network ready
   ────────────────────────────────────────────────────────────
   browser:     http://127.0.0.1:8118/84f5…/   ← open this in your browser
   SOCKS5       socks5h://127.0.0.1:9050   (for other apps)
@@ -92,7 +92,7 @@ MOSAIC 브라우저에서 해 볼 것:
 
 데모 망은 내 컴퓨터 안에서만 돌기 때문에 **익명성은 전혀 없습니다**. MOSAIC이 어떻게 움직이는지 보여 주는 용도입니다.
 
-> **0.4.8의 알려진 문제:** 그냥 `mosaic demo`로 띄우면 `http://demo-shop.example/`이 열리지 않습니다. 데모의 출구가 데모
+> **0.4.9의 알려진 문제:** 그냥 `mosaic demo`로 띄우면 `http://demo-shop.example/`이 열리지 않습니다. 데모의 출구가 데모
 > 사이트 자신의 루프백 주소를 거부하기 때문입니다. 이 사이트를 보려면 `mosaic demo --allow-private`로 띄우십시오.
 
 ## 3. 클라이언트를 망에 접속하기
@@ -117,7 +117,7 @@ mosaic init client --dir ~/.config/mosaic \
 mosaic client --config ~/.config/mosaic/client.toml
 ```
 
-브라우저가 열리고 터미널에 `MOSAIC 0.4.8 · connected`가 나옵니다. 터미널 1에 나온 `.mosaic` 주소를 열어 보십시오. 세
+브라우저가 열리고 터미널에 `MOSAIC 0.4.9 · connected`가 나옵니다. 터미널 1에 나온 `.mosaic` 주소를 열어 보십시오. 세
 번째 터미널에서 `mosaic status`를 실행하면 `Loops  N of N came back`이 보여야 합니다. 클라이언트가 보낸 시험 패킷이 망을
 돌아 되돌아왔다는 뜻입니다.
 
@@ -133,7 +133,7 @@ mosaic client --config ~/.config/mosaic/client.toml
 ## 4. 컨테이너 (Linux 전용)
 
 ```bash
-docker run --rm --network host ghcr.io/ljw097/mosaic:0.4.8 demo --no-open
+docker run --rm --network host ghcr.io/ljw097/mosaic:0.4.9 demo --no-open
 ```
 
 출력에 나온 `browser:` 주소를 여십시오. 이미지는 x86_64 Linux용입니다. 브라우저와 프록시가 컨테이너 안의 `127.0.0.1`에서만
@@ -147,7 +147,7 @@ docker run --rm --network host ghcr.io/ljw097/mosaic:0.4.8 demo --no-open
 | `mosaic: error: io: Address already in use` | 8118이나 9050 포트를 다른 프로그램이 쓰고 있습니다(Tor가 9050을 씀). `--socks 9150`이나 `--browser-port 8128`을 붙이십시오 |
 | 페이지에 "not found"만 나옴 | 무작위 부분 없이 `http://127.0.0.1:8118/`을 열었습니다. `mosaic open`을 실행하십시오 |
 | `mosaic status`가 실행 중인 클라이언트가 없다고 함 | 같은 사용자 계정으로 `mosaic demo`나 `mosaic client`를 먼저 띄우십시오 |
-| `demo-shop.example`이 끝내 안 열림 | 0.4.8의 알려진 문제입니다. `mosaic demo --allow-private`로 띄우십시오 |
+| `demo-shop.example`이 끝내 안 열림 | 0.4.9의 알려진 문제입니다. `mosaic demo --allow-private`로 띄우십시오 |
 | 새 클라이언트가 `Loops 0 of 0`에 머묾 | 10~20초 기다리십시오. 클라이언트가 아직 망 정보를 받는 중입니다 |
 
 ## 다음 단계

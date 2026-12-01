@@ -43,7 +43,7 @@ cargo build --release          # 실행 파일은 target/release/mosaic
 **컨테이너**:
 
 ```bash
-docker run --rm --network host ghcr.io/ljw097/mosaic:0.4.8 demo --no-open   # Linux only
+docker run --rm --network host ghcr.io/ljw097/mosaic:0.4.9 demo --no-open   # Linux only
 ```
 
 설치를 확인합니다: `mosaic --version`
@@ -59,7 +59,7 @@ mosaic demo
 터미널에 다음과 같이 나옵니다.
 
 ```
-  MOSAIC 0.4.8 · demo network ready
+  MOSAIC 0.4.9 · demo network ready
   ────────────────────────────────────────────────────────────
   browser:     http://127.0.0.1:8118/3f9c…/   (opened)
   SOCKS5       socks5h://127.0.0.1:9050   (for other apps)

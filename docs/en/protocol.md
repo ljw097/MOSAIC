@@ -345,7 +345,7 @@ The node list and node info are computed once per period (§9), so probes change
 
 ## 10. Signatures v2: hybrid Ed25519 + ML-DSA-65 (planned)
 
-**Status: planned, not implemented.** Nothing in this section is on the wire in 0.4.8. It fixes the target format so
+**Status: planned, not implemented.** Nothing in this section is on the wire in 0.4.9. It fixes the target format so
 the code can follow it in stages. Key exchange is already hybrid (§1); this section brings signatures in line (MOS-03).
 
 **Scheme.** Every signed object carries an Ed25519 key and an ML-DSA-65 key (FIPS 204, category 3, the same level as

@@ -8,7 +8,7 @@
 # Run it again at any time: it keeps existing keys and never creates a second identity.
 #
 # Options (environment variables):
-#   MOSAIC_VERSION=v0.4.8     release whose Linux binary goes into the image (checked against SHA256SUMS)
+#   MOSAIC_VERSION=v0.4.9     release whose Linux binary goes into the image (checked against SHA256SUMS)
 #   MOSAIC_DATA=/srv/mosaic   data folder (keys, config, node history)
 #   ASN_FILE=/path/file.tsv   use this ip2asn table instead of downloading one. Every authority of a network must
 #                             use the SAME table: download it once on the first server, copy it to the others.
@@ -21,7 +21,7 @@
 set -euo pipefail
 
 HOST="${1:-}"
-VERSION="${MOSAIC_VERSION:-v0.4.8}"
+VERSION="${MOSAIC_VERSION:-v0.4.9}"
 DATA="${MOSAIC_DATA:-/srv/mosaic}"
 PORT=7000
 NAME=mosaic-authority

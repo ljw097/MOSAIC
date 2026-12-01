@@ -27,7 +27,7 @@ talking to whom**.
 
 ## Quick start
 
-Download the binary for your system from the [v0.4.8 release](https://github.com/ljw097/MOSAIC/releases/tag/v0.4.8)
+Download the binary for your system from the [v0.4.9 release](https://github.com/ljw097/MOSAIC/releases/tag/v0.4.9)
 (Linux, macOS, Windows), check it against `SHA256SUMS`, then:
 
 ```bash
