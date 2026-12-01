@@ -2,6 +2,13 @@
 
 All notable changes. The release workflow uses the section of the tagged version as the release notes.
 
+## Unreleased
+
+### Added
+- **The public testnet is open.** The two testnet authorities are built in (1-of-2, list valid until 2027-03-01):
+  `mosaic client` and `mosaic node` join the testnet without `--authority`. The specs are listed in
+  [docs/en/testnet.md](docs/en/testnet.md#testnet-authorities).
+
 ## 0.4.9 — 2026-12-01
 
 ### Security

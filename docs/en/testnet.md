@@ -6,8 +6,8 @@ The public testnet is where MOSAIC is tried on the real internet. Its directory 
 maintainer; its gateways, mixes and exits are run by volunteers. **It is not an anonymity service yet.** Read
 [What the testnet does not protect](#what-the-testnet-does-not-protect) before you use it.
 
-Status: **not launched.** The authorities are being set up. Until their specs are built into a release,
-`mosaic client` without `--authority` stops with a message saying so.
+Status: **open** from the first release after 0.4.9. Both authorities are running; releases up to 0.4.9 don't
+know them, so with those `mosaic client` without `--authority` stops with a message saying so.
 
 ## Using it
 
@@ -29,8 +29,8 @@ Check that all three places agree.
 
 | | Spec (`host:port:pubkey`) |
 |---|---|
-| 1 | not published yet |
-| 2 | not published yet |
+| 1 | `161.33.152.28:7000:072b2c24d2266d3ea6a3918eb62229b45622526dc69af594611c0fce84487721` |
+| 2 | `151.145.68.95:7000:24c7f70a270200309e948eba5dae98cfa8973d321a3ceb6b97988b13954f8c8b` |
 
 Threshold: 1 of 2. Both authorities are asked every time and either one's signed list is enough, so the network
 keeps working while one of them is down. Each release's list is valid for 90 days; after that the client warns you to upgrade (it keeps
