@@ -364,4 +364,61 @@ mod tests {
         let old = seal(&cli.k_up, T_INIT, &cli.conn, &pt, &extra);
         assert!(matches!(ServerSession::accept(&old, &x_sk, &kem), Err(Error::E2e(_))));
     }
+
+    /// A whole session (INIT, UP, DOWN_R with the ratchet, UP2, DOWN2) produced by the former Python reference
+    /// implementation with recorded randomness. Rust recomputes every shared secret and key from the recorded
+    /// secrets and opens every message, so the key schedule, the ratchet and the message layout are checked against
+    /// an independent implementation, not only against themselves (MOS-02 follow-up).
+    #[test]
+    fn session_from_the_reference() {
+        let all: serde_json::Value =
+            serde_json::from_str(include_str!("../tests/vectors/reference.json")).expect("vectors parse");
+        let v = &all["e2e_session"];
+        let b = |k: &str| hex::decode(v[k].as_str().unwrap()).unwrap();
+        let a32 = |k: &str| -> [u8; 32] { b(k).try_into().unwrap() };
+        let conn: [u8; 16] = b("conn").try_into().unwrap();
+        let (init, up, down_r, up2, down2) = (b("init"), b("up"), b("down_r"), b("up2"), b("down2"));
+        for (m, t) in [(&init, T_INIT), (&up, T_UP), (&down_r, T_DOWN_R), (&up2, T_UP2), (&down2, T_DOWN2)] {
+            assert_eq!(peek(m), Some((t, conn)));
+        }
+
+        // INIT: service side
+        let svc_sk = a32("svc_x25519_sk");
+        let svc_kem = C::mlkem_from_seed(&b("svc_mlkem_seed")).unwrap();
+        let e_pk: [u8; 32] = init[HDR_LEN..HDR_LEN + 32].try_into().unwrap();
+        assert_eq!(e_pk, C::x25519_pub(&a32("client_e_sk")));
+        let ct = &init[HDR_LEN + 32..HDR_LEN + INIT_EXTRA];
+        let ss1 = C::x25519(&svc_sk, &e_pk).unwrap();
+        assert_eq!(ss1, C::x25519(&a32("client_e_sk"), &C::x25519_pub(&svc_sk)).unwrap());
+        let ss2 = C::mlkem_decaps(&svc_kem, ct).unwrap();
+        assert_eq!(ss2[..], b("ss2")[..]);
+        let (k_up, k_down) = keys(&ss1, &*ss2, &conn, &e_pk, ct, &C::x25519_pub(&svc_sk));
+        assert_eq!(k_up[..], b("k_up")[..]);
+        assert_eq!(k_down[..], b("k_down")[..]);
+        let pt = open(&k_up, &init, INIT_EXTRA).unwrap();
+        let ek = C::mlkem_from_seed(&b("client_ek_seed")).unwrap();
+        assert_eq!(pt[8..8 + MLKEM_PK_LEN], C::mlkem_public(&ek)[..], "one-time ML-KEM key in the INIT");
+        assert_eq!(pt[8 + MLKEM_PK_LEN..], b("pt_init")[..]);
+        assert_eq!(open(&k_up, &up, 0).unwrap(), b("pt_up"));
+        // the timestamp is big-endian Unix seconds in both implementations (the vectors were made after 2026-12-01)
+        let ts = u64::from_be_bytes(pt[..8].try_into().unwrap());
+        assert!((1_796_083_200..=now()).contains(&ts), "INIT timestamp {ts}");
+
+        // ratchet: both sides' views of the shared secrets agree with the reference
+        let e_s: [u8; 32] = down_r[HDR_LEN..HDR_LEN + 32].try_into().unwrap();
+        assert_eq!(e_s, C::x25519_pub(&a32("server_es_sk")));
+        let ct2 = &down_r[HDR_LEN + 32..HDR_LEN + RATCHET_EXTRA];
+        let dh = C::x25519(&a32("client_e_sk"), &e_s).unwrap();
+        assert_eq!(dh, C::x25519(&a32("server_es_sk"), &e_pk).unwrap());
+        let ss_kem = C::mlkem_decaps(&ek, ct2).unwrap();
+        assert_eq!(ss_kem[..], b("ss_kem")[..]);
+        let (k2_up, k2_down) = ratchet_keys(&dh, &*ss_kem, &conn, &e_pk, &e_s, ct2, &*k_up, &*k_down);
+        assert_eq!(k2_up[..], b("k2_up")[..]);
+        assert_eq!(k2_down[..], b("k2_down")[..]);
+        assert_eq!(open(&k2_down, &down_r, RATCHET_EXTRA).unwrap(), b("pt_down_r"));
+        assert_eq!(open(&k2_up, &up2, 0).unwrap(), b("pt_up2"));
+        assert_eq!(open(&k2_down, &down2, 0).unwrap(), b("pt_down2"));
+        // the old keys don't open the new messages
+        assert!(open(&k_down, &down2, 0).is_err() && open(&k_up, &up2, 0).is_err());
+    }
 }

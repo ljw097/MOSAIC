@@ -2,8 +2,10 @@
 //! produced by an independent implementation of the protocol, so these tests keep the Rust code honest against the
 //! specification ([docs/en/protocol.md](../../../docs/en/protocol.md)): constants, primitives, the link key schedule
 //! and frames, Sphinx packets and SURBs, splitting, cells, canonical JSON, descriptors and consensus.
-//! The handshakes and E2E sessions draw fresh randomness (and E2E INITs expire), so they can't be frozen; their
-//! parts are covered here (KEM, X25519, key schedule, AEAD frames) and their flows by the Rust network tests.
+//! The handshakes and E2E sessions draw fresh randomness (and E2E INITs expire), so they can't be replayed through
+//! the public API; their parts are covered here (KEM, X25519, key schedule, AEAD frames). Whole transcripts recorded
+//! from the reference with their randomness (`link_handshake`, `e2e_session`, generators in `vectors/gen/`) are
+//! checked byte for byte by the unit tests in `wire.rs` and `e2e.rs`, which reach the private key schedules.
 #![allow(clippy::unwrap_used)]
 
 use std::sync::LazyLock;

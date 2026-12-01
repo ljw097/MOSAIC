@@ -20,6 +20,19 @@ Fixes from an internal review (threat model, round 17).
   (with the access token) to `/tmp/mosaic-$USER`, which another local user could create first. Linux now falls back
   to `~/.cache/mosaic`, and the file is written only to a directory the user can make private, never through a
   symlink.
+- **GitHub Actions pinned to commits (CI-01, Medium).** Every external action was referenced by a tag or branch
+  (`@v4`, `@stable`), which its owner (or whoever compromises it) can move to other code that then runs in CI and in
+  the release job. All are pinned to full commit SHAs, `dtolnay/rust-toolchain` takes the toolchain as an input, and
+  a CI job fails on any unpinned `uses:`. Dependabot proposes updates as pull requests.
+- **Session transcripts from the independent implementation (INTEROP-01, Low).** With the Python reference gone,
+  randomized flows were no longer cross-checked. A full link handshake (both sides, one frame each way) and a full
+  E2E session (INIT, UP, DOWN_R with the ratchet, UP2, DOWN2), produced by the reference with recorded randomness,
+  are now vectors: Rust recomputes every secret and key and must match every byte. The generators are in
+  `crates/mosaic-core/tests/vectors/gen/`.
+
+### Removed
+- Compiled Python files (`__pycache__/*.pyc`) and `egg-info` that the 0.4.8 removal of `reference/python/` had
+  committed by mistake: opaque bytecode nobody reviews has no place in the repository. They are ignored now.
 
 ## 0.4.8 — 2026-12-01
 

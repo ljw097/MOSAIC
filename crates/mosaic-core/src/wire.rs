@@ -242,4 +242,51 @@ mod tests {
         let (msg2, _) = respond(&ini.msg1, &sk, &kem).unwrap();
         assert!(ini.finish(&msg2).is_err());
     }
+
+    /// A whole link handshake and one frame each way, run by the former Python reference implementation (initiator
+    /// and responder) with recorded randomness. Rust recomputes both sides' secrets from the recorded keys and must
+    /// produce the responder's reply and the frames byte for byte (MOS-02 follow-up).
+    #[test]
+    fn handshake_from_the_reference() {
+        let all: serde_json::Value =
+            serde_json::from_str(include_str!("../tests/vectors/reference.json")).expect("vectors parse");
+        let v = &all["link_handshake"];
+        let b = |k: &str| hex::decode(v[k].as_str().unwrap()).unwrap();
+        let a32 = |k: &str| -> [u8; 32] { b(k).try_into().unwrap() };
+        let (msg1, msg2) = (b("msg1"), b("msg2"));
+        assert_eq!(msg1.len(), MSG1_LEN);
+        assert_eq!(&msg1[..8], MAGIC);
+        let (s_sk, e_sk, er_sk) = (a32("static_x25519_sk"), a32("initiator_e_sk"), a32("responder_e_sk"));
+        let kem = C::mlkem_from_seed(&b("static_mlkem_seed")).unwrap();
+        let e_i: [u8; 32] = msg1[8..40].try_into().unwrap();
+        assert_eq!(e_i, C::x25519_pub(&e_sk));
+        let er_pk = C::x25519_pub(&er_sk);
+        // responder's view
+        let ss1 = C::x25519(&s_sk, &e_i).unwrap();
+        let ss2 = C::mlkem_decaps(&kem, &msg1[40..]).unwrap();
+        assert_eq!(ss2[..], b("ss_kem")[..]);
+        let ss3 = C::x25519(&er_sk, &e_i).unwrap();
+        // initiator's view of the same secrets
+        assert_eq!(ss1, C::x25519(&e_sk, &C::x25519_pub(&s_sk)).unwrap());
+        assert_eq!(ss3, C::x25519(&e_sk, &er_pk).unwrap());
+        let mut transcript = msg1.clone();
+        transcript.extend_from_slice(&er_pk);
+        transcript.extend_from_slice(&C::x25519_pub(&s_sk));
+        let (k_ir, k_ri, k_c) = derive(&ss1, &*ss2, &ss3, &transcript);
+        let mut reply = er_pk.to_vec();
+        reply.extend_from_slice(&C::mac(&*k_c, b"responder-confirm"));
+        assert_eq!(reply, msg2, "responder reply");
+        let binding = C::mac(&*k_c, b"MOSAIC link binding");
+        assert_eq!(binding, a32("binding"));
+        // frames: the responder opens the initiator's frame and seals its own exactly as the reference did
+        let mut responder = FrameCodec::new(LinkKeys { send: k_ri.clone(), recv: k_ir.clone(), binding });
+        let (t, body) = responder.open(&b("frame_i2r")).unwrap();
+        assert_eq!(t, F_PACKET);
+        assert!(body.starts_with(&b("body_i2r")) && body[b("body_i2r").len()..].iter().all(|x| *x == 0));
+        assert_eq!(responder.seal(F_DELIVER, &b("body_r2i")).unwrap(), b("frame_r2i"));
+        let mut initiator = FrameCodec::new(LinkKeys { send: k_ir, recv: k_ri, binding });
+        let (t, body) = initiator.open(&b("frame_r2i")).unwrap();
+        assert_eq!(t, F_DELIVER);
+        assert!(body.starts_with(&b("body_r2i")));
+    }
 }
