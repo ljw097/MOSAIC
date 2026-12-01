@@ -152,6 +152,11 @@ docker run -d --name mosaic-node --restart unless-stopped -p 7100:7100 \
 
 `deploy/docker-compose.yml` has the same as a compose file (read-only root filesystem, all capabilities dropped).
 
+For a testnet node, [`deploy/node-setup.sh`](../../deploy/node-setup.sh) does all of the above in one go
+(`sudo bash node-setup.sh <family> [mix|gateway|exit] [public-ip]`): Docker, iptables, clock, an image from the
+verified release binary, key, config and container. Run it again to change the role or upgrade; it keeps the node
+key. `CHECK_ONLY=1` asks the authorities whether the node is listed. See [running a node](testnet.md#running-a-node).
+
 ## 8. Keys
 
 | File | Role | If it leaks | If it's lost |

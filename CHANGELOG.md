@@ -2,6 +2,14 @@
 
 All notable changes. The release workflow uses the section of the tagged version as the release notes.
 
+## Unreleased
+
+### Added
+- **One-command node setup.** [`deploy/node-setup.sh`](deploy/node-setup.sh) sets up a testnet mix, gateway or exit
+  in Docker on one Linux server (Oracle Always Free works): Docker, iptables, clock, an image from the
+  checksum-verified release binary, key, config with your `family`, container. Re-running keeps the node key;
+  `CHECK_ONLY=1` asks the authorities whether the node is listed.
+
 ## 0.4.10 — 2026-12-01
 
 ### Added
