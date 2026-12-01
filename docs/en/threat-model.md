@@ -285,7 +285,7 @@ a directory can without knowing the operators.
 ## Roadmap
 
 - [x] KEM-based hybrid PQ packet format (Sphinx v2: per-hop X25519 + ML-KEM-768)
-- [ ] Hybrid ML-DSA signatures (directory, service addresses)
+- [ ] Hybrid ML-DSA signatures (directory, service addresses); format fixed in [protocol §10](protocol.md#10-signatures-v2-hybrid-ed25519--ml-dsa-65-planned)
 - [x] Per-epoch Sphinx key rotation, replay cache expiry, SURB epoch expiry and pre-roll
 - [x] Diamond k-of-n multipath splitting (tolerates n−k lost fragments)
 - [ ] Cell-level ACK and retransmission (SURB-based, for losses beyond n−k)
