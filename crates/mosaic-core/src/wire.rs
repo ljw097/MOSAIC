@@ -30,6 +30,9 @@ pub const F_ENDPOINT_FRAG: u8 = 6;
 /// 서명 대상 = "MOSAIC link auth v1" ‖ 링크 바인딩. 바인딩은 핸드셰이크마다 다르므로 재사용할 수 없다.
 pub const F_AUTH: u8 = 7;
 pub const AUTH_LEN: usize = 16 + 64;
+/// 게이트웨이 → 클라이언트: 받을 수 있는 클라이언트 수(`max_clients`)를 넘었다. 게이트웨이는 이어서 링크를 닫는다.
+/// 본문은 비어 있다. 이 프레임을 모르는 옛 클라이언트는 더미로 세고 다시 연결을 시도할 뿐이다.
+pub const F_BUSY: u8 = 8;
 
 pub struct LinkKeys {
     pub send: Zeroizing<[u8; 32]>,

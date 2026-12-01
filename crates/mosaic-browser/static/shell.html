@@ -13,6 +13,7 @@
     <div class="brand">
       <svg class="gem" viewBox="0 0 16 16"><path d="M8 1l7 7-7 7-7-7z" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M8 5l3 3-3 3-3-3z" fill="currentColor"/></svg>
       <span>MOSAIC</span>
+      <em class="testnet-pill" id="testnet" hidden data-i18n="brand.testnet" data-i18n-title="brand.testnet.title">TESTNET</em>
     </div>
     <div id="tabs" style="display:contents"></div>
     <button class="newtab" id="newtab" data-i18n-title="tb.newtab" data-i18n-aria="tab.new">
@@ -71,6 +72,7 @@
       <div class="drawer-inner">
         <h2><span class="pulse" id="pulse"></span><span data-i18n="panel.title">Mixnet connection</span></h2>
         <div class="card alert" id="alert" hidden><h3 data-i18n="panel.alert">⚠ Possible active attack</h3><p class="note" id="alert-text"></p></div>
+        <div class="card alert" id="fullcard" hidden><h3 data-i18n="panel.full">⚠ Gateway full</h3><p class="note" data-i18n="panel.full.text"></p></div>
         <div class="card">
           <h3 data-i18n="panel.level">Security level</h3>
           <div class="seg" id="seg" role="radiogroup"></div>

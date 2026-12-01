@@ -39,6 +39,9 @@ mosaic client --config ~/.config/mosaic/client.toml
 mosaic status
 ```
 
+`--authority` 없이 실행한 `mosaic client`는, 권한 서버가 릴리스에 들어간 뒤부터 [공개 테스트넷](docs/ko/testnet.md)에
+붙습니다. 테스트넷은 감사를 받지 않았고 자원봉사자가 운영하며 익명성을 보장하지 않습니다.
+
 자세한 안내: [시작하기](docs/ko/getting-started.md)
 
 ## 문서
@@ -55,9 +58,17 @@ mosaic status
 | [프로토콜 명세](docs/ko/protocol.md) | 패킷, 링크, 분할, 서비스, 엔드포인트, 디렉터리 |
 | [구조](docs/ko/architecture.md) | 코드 구성, 요청 흐름, 검증, 릴리스 |
 | [자주 묻는 질문](docs/ko/faq.md) | |
+| [공개 테스트넷](docs/ko/testnet.md) | 쓰는 법, 지켜 주지 못하는 것, 노드 운영하기 |
 
 모든 문서는 [영어](docs/en/)와 한국어로 있고, 시작하기는 [일본어](docs/ja/getting-started.md)와
 [중국어 간체](docs/zh-CN/getting-started.md)로도 있습니다. 영어판이 정본입니다. 색인: [docs/](docs/README.md)
+
+## 노드 운영과 테스트넷 지원
+
+공개 테스트넷은 예산 없이 운영하며, 게이트웨이·믹스·출구를 자원봉사자에게서 받습니다. 고정 공인 IP가 있는 Linux
+서버가 있다면 [노드 운영하기](docs/ko/testnet.md#노드-운영하기)를 보고
+[노드 운영 신청 이슈](https://github.com/ljw097/MOSAIC/issues/new?template=node-operator.yml)를 열어 주십시오.
+그다음으로 도움이 되는 것은 호스팅 크레딧입니다. 후원자는 설계에 권한이 없고 우선 접속도 받지 않습니다.
 
 ## 저장소 구성
 

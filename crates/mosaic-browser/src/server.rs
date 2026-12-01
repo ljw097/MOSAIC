@@ -5,6 +5,7 @@
 //! 웹페이지가 이 프록시를 악용(CSRF)하기 어렵게 한다.
 
 use std::collections::{HashMap, HashSet};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, LazyLock, Mutex, RwLock};
 use std::time::{Duration, Instant};
 
@@ -84,6 +85,8 @@ pub struct BrowserServer {
     lang: RwLock<&'static str>,
     http_ok: Mutex<HashSet<String>>,
     downloads: Mutex<HashMap<String, Download>>,
+    /// 공개 테스트넷의 내장 권한 서버 목록으로 연결했다 (화면에 표시한다)
+    testnet: AtomicBool,
 }
 
 /// 들어온 요청
@@ -211,7 +214,17 @@ impl BrowserServer {
             lang: RwLock::new(LANGS.iter().copied().find(|l| *l == lang).unwrap_or("en")),
             http_ok: Mutex::new(HashSet::new()),
             downloads: Mutex::new(HashMap::new()),
+            testnet: AtomicBool::new(false),
         })
+    }
+
+    /// 공개 테스트넷에 붙었음을 표시한다 (시작 페이지, 상태 페이지, 셸의 표시)
+    pub fn set_testnet(&self, on: bool) {
+        self.testnet.store(on, Ordering::Relaxed);
+    }
+
+    fn is_testnet(&self) -> bool {
+        self.testnet.load(Ordering::Relaxed)
     }
 
     pub fn prefix(&self) -> String {
@@ -546,7 +559,9 @@ impl BrowserServer {
     // ------------------------------------------------------------ 상태
     fn api_status(&self) -> Resp {
         let Some(c) = &self.client else {
-            return Resp::json(json!({"stats": {}, "endpoints": [], "services": []}));
+            return Resp::json(
+                json!({"stats": {}, "endpoints": [], "services": [], "network": self.is_testnet().then_some("testnet")}),
+            );
         };
         let pr = c.profile.read().map(|p| p.clone()).unwrap_or_else(|_| profile("interactive"));
         let cons = c.consensus();
@@ -571,6 +586,7 @@ impl BrowserServer {
             "split_reply": format!("{}-of-{}", pr.reply_k, pr.reply_n),
             "nodes": cons.nodes.len(), "open_streams": c.open_streams(),
             "endpoints": c.endpoint_domains(), "version": env!("CARGO_PKG_VERSION"), "services": services, "implementation": "rust",
+            "network": self.is_testnet().then_some("testnet"), "gateways_full": c.full_gateways(),
         }))
     }
 
@@ -593,6 +609,10 @@ impl BrowserServer {
             kv.push(("nodes_in_consensus".into(), c.consensus().nodes.len().to_string()));
             kv.push(("open_streams".into(), c.open_streams().to_string()));
             kv.push(("implementation".into(), "rust".into()));
+            if self.is_testnet() {
+                kv.push(("network".into(), self.t("testnet.short")));
+            }
+            kv.push(("gateways_full".into(), c.full_gateways().to_string()));
             rows = kv
                 .iter()
                 .map(|(k, v)| format!("<tr><td>{}</td><td>{}</td></tr>", escape_text(k), escape_text(v)))
@@ -642,12 +662,17 @@ impl BrowserServer {
             format!(r#"<h2 class="sec">{}</h2><div class="tiles">{tiles}</div>"#, self.t("start.native"))
         };
         let t = |k: &str| self.t(k);
+        let testnet = if self.is_testnet() {
+            format!(r#"<p class="note-line testnet">{}</p>"#, escape_text(&t("testnet.notice")))
+        } else {
+            String::new()
+        };
         let inner = format!(
             r#"<div class="wrap">
 <div class="hero">{GEM}<h1>MOSAIC</h1><p>{}</p></div>
 <form class="search" action="{p}/go" method="get"><input name="q" placeholder="{}" autocomplete="off" aria-label="{}"><button type="submit">{}</button></form>
 <div class="status"><span class="tag">{}</span><span class="tag">{}</span><span class="tag">{}</span><span class="tag">{}</span><span class="tag">{}</span></div>
-<p class="note-line">{}</p>
+{testnet}<p class="note-line">{}</p>
 {quick}
 <h2 class="sec">{}</h2>
 <div class="modes">

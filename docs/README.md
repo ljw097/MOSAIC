@@ -15,6 +15,7 @@ please report the difference.
 | Protocol specification | [en](en/protocol.md) | [ko](ko/protocol.md) | | |
 | Architecture | [en](en/architecture.md) | [ko](ko/architecture.md) | | |
 | FAQ | [en](en/faq.md) | [ko](ko/faq.md) | | |
+| Public testnet | [en](en/testnet.md) | [ko](ko/testnet.md) | | |
 
 **Who should read what**
 

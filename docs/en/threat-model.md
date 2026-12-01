@@ -226,6 +226,13 @@ unit tests and `reference/python/tests/test_round13.py`.
 Also in 0.4.0: Sybil resistance ([protocol §9a](protocol.md#9a-sybil-resistance)), which addresses limit 6 as far as
 a directory can without knowing the operators.
 
+## Public testnet
+
+The [public testnet](testnet.md) adds limits of its own, stated there in full: one person runs all three
+directory authorities (the 2-of-3 threshold guards against a lost key, not against that operator), and path
+independence rests on volunteer operators declaring their `family` honestly and not colluding. It is for trying
+MOSAIC, not for anyone whose safety depends on staying anonymous.
+
 ## Known limits, stated honestly
 
 1. **Not audited.** The Rust implementation forbids `unsafe` code, erases key material from memory when it is

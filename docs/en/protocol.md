@@ -89,6 +89,7 @@ ciphertext 14120 B. Nodes refuse links with any version other than `MOSAIC/2`.
 | 5 FORWARD | Client/service → gateway: `target(16) ‖ packet` (first hop plus packet; used for all client packets and for SURB replies) |
 | 6 ENDPOINT_FRAG | Exit → endpoint entry port: one fragment |
 | 7 AUTH | Node → node, first frame on a link a node opens: `node_id(16) ‖ Ed25519 signature(64)` over `"MOSAIC link auth v1" ‖ binding`, where `binding = HMAC(k_c, "MOSAIC link binding")` is the same on both sides and unique to the handshake. The receiver checks it against the identity key in its consensus. A link without a valid AUTH is treated as untrusted (§8d); peers that don't know the frame ignore it |
+| 8 BUSY | Gateway → client/service, in answer to REGISTER when the gateway already serves `--max-clients` mailbox links: empty body, then the gateway closes the link. The client marks that gateway full and reconnects with growing pauses. Clients that don't know the frame count it as a dummy and reconnect the same way |
 
 ## 4. Diamond split layer (SSMS)
 

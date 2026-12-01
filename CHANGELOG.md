@@ -2,6 +2,27 @@
 
 All notable changes. The release workflow uses the section of the tagged version as the release notes.
 
+## Unreleased
+
+Groundwork for the [public testnet](docs/en/testnet.md). Its authorities are not published yet, so the built-in
+list is still empty.
+
+### Added
+- **Built-in testnet authorities.** `--network testnet|none` on `client`, `serve`, `node` and `init` (default
+  `testnet`). Without `--authority`, the authority list built into the binary is used, with a 2-of-3 threshold and a
+  90-day validity after which the client warns. `--authority` replaces the built-in list entirely. While the list
+  is empty, `--network testnet` stops with a message asking for `--authority`. `mosaic init` writes
+  `network = "testnet"` (or `"none"`) into configs that list no authority.
+- **Testnet shown everywhere.** The client's start banner, the start page, the status page and a TESTNET badge in
+  the browser shell say when the built-in testnet list is in use.
+- **Gateway `--max-clients`.** Volunteer gateways can cap the clients and services they serve (0 = no limit,
+  the default). A client over the cap gets the new link frame `BUSY (8)` and the link is closed; links from other
+  nodes don't count. The client marks that gateway full, shows **Gateway full** in the browser and at start, and
+  reconnects with growing pauses. Older clients treat `BUSY` as a dummy and reconnect the same way. New metrics:
+  `mosaic_node_clients`, `mosaic_node_clients_refused_total`.
+- Docs: [public testnet](docs/en/testnet.md) (use, limits, running a node), a testnet section in the threat model,
+  a node operator issue form and a sponsor file.
+
 ## 0.4.8 — 2026-12-01
 
 Fixes from external reports (threat model, rounds 15 and 16).

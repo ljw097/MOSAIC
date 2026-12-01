@@ -67,7 +67,8 @@ profile = "balanced"
 
 | 옵션 | 기본값 | 뜻 |
 |---|---|---|
-| `--authority` | 필수 | 디렉터리 권한 서버 `host:port:pubkey` (각각 반복) |
+| `--authority` | — | 디렉터리 권한 서버 `host:port:pubkey` (각각 반복). 주면 내장 목록은 무시한다 |
+| `--network` | `testnet` | `--authority`가 없을 때 붙을 망: `testnet`(실행 파일에 내장된 [공개 테스트넷](testnet.md) 목록) 또는 `none` |
 | `--threshold` | 과반수 | 노드를 받아들이려면 일치해야 하는 권한 서버 수 (기본: `--authority` 목록의 과반수. 망이 공개한 값을 쓸 것) |
 | `--profile` | `interactive` | 보안 수준: `interactive`(빠름), `balanced`(균형), `paranoid`(최고) |
 | `--endpoint-file` | — | 미리 등록할 신뢰 엔드포인트 기술자 JSON (반복) |
@@ -104,7 +105,8 @@ profile = "balanced"
 | `--role` | node | `gateway`, `mix`, `exit` |
 | `--public-host` | authority, node, endpoint | 공개 호스트 이름 또는 IP |
 | `--listen` | authority, node | 대기 주소 |
-| `--authority` | node, client, serve | 권한 서버 스펙 (반복) |
+| `--authority` | node, client, serve | 권한 서버 스펙 (반복). 없으면 설정 파일에 `network = "testnet"`을 쓴다 |
+| `--network` | node, client, serve | `testnet`(기본) 또는 `none` |
 | `--threshold` | node, client, serve | 일치 기준 (기본: 권한 서버 3대 이상이면 2, 아니면 1) |
 | `--target` | serve | 백엔드 `host:port` |
 | `--domain`, `--backend` | endpoint | 공개 도메인. `가상포트=host:port` (반복) |
@@ -138,7 +140,8 @@ profile = "balanced"
 | `--key` | 필수 | 노드 키 파일 (없으면 만듦) |
 | `--listen` | `0.0.0.0:7100` | 대기 주소 |
 | `--public-host` | 대기 호스트 | 다른 쪽이 접속할 IP 주소. 호스트 이름은 시작할 때 한 번 해석한다. 기술자에는 IP 주소만 실린다 |
-| `--authority`, `--threshold` | 필수, 과반수 | 권한 서버와 일치 기준 |
+| `--authority`, `--threshold` | —, 과반수 | 권한 서버와 일치 기준 |
+| `--network` | `testnet` | `--authority`가 없을 때 붙을 망: `testnet`(실행 파일에 내장된 [공개 테스트넷](testnet.md) 목록) 또는 `none` |
 | `--max-conns`, `--max-conns-per-ip` | 4096, 32 | 받는 링크 수 (전체, 출발 주소당) |
 | `--idle-timeout` | 120 | 프레임이 없으면 링크를 닫기까지의 초 |
 | `--client-rate` | 200 | 게이트웨이: 클라이언트 링크 하나의 초당 FORWARD 프레임 (순간 허용량은 두 배) |
@@ -147,6 +150,7 @@ profile = "balanced"
 | `--node-rate` | 5000 | 인증한 노드 하나가 (모든 링크 합쳐) 초당 보낼 수 있는 PACKET 프레임 |
 | `--replay-share` | 0.25 | 출발지 하나(노드 또는 미인증 주소)가 채울 수 있는 epoch 재전송 캐시의 몫 |
 | `--mailbox-budget-mb` | 256 | 게이트웨이: 우편함 메시지에 쓰는 메모리 |
+| `--max-clients` | 0 | 게이트웨이: 동시에 받는 클라이언트와 서비스 수 (0 = 제한 없음). 항상 켜 둔 클라이언트 하나가 하루 약 55 GB를 쓴다. 넘으면 `BUSY`를 받는다 ([프로토콜 §3](protocol.md#3-링크-계층)). 다른 노드의 링크는 세지 않는다 |
 | `--family` | — | 운영자 패밀리 (내 모든 노드에 같은 값) |
 | `--loop-rate` | 1.0 | 노드 루프 커버, 초당 패킷 |
 | `--downstream-rate` | 30.0 | 게이트웨이: 클라이언트마다 초당 내려보내는 패킷 |
@@ -162,7 +166,7 @@ profile = "balanced"
 |---|---|---|
 | `--key` | 필수 | 서비스 키 파일. **그 자체가** 주소이니 백업할 것 |
 | `--target` | 필수 | 백엔드 `host:port` (루프백) |
-| `--authority`, `--threshold` | 필수, 과반수 | |
+| `--authority`, `--threshold`, `--network` | —, 과반수, `testnet` | `mosaic client`와 같음 |
 | `--profile` | `interactive` | 서비스 자체 클라이언트의 보안 수준 |
 
 ### `mosaic endpoint`
