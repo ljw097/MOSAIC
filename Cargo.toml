@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/mosaic-core", "crates/mosaic-net", "crates/mosaic-browser", "crates/mosaic-cli"]
+members = ["crates/mosaic-core", "crates/mosaic-net", "crates/mosaic-browser", "crates/mosaic-cli", "crates/mosaic-mobile"]
 
 [workspace.package]
 version = "0.4.10"

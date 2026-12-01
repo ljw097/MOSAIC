@@ -1,0 +1,7 @@
+.gradle/
+build/
+local.properties
+.idea/
+*.iml
+# cargo-ndk output (built from crates/mosaic-mobile)
+app/src/main/jniLibs/
