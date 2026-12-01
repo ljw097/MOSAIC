@@ -10,7 +10,8 @@ Contents: [1. Primitives](#1-cryptographic-primitives) · [2. Packets](#2-packet
 [6. Services](#6-native-services-mosaic) · [6b. Endpoints](#6b-multi-entry-endpoints-public-servers) ·
 [7. HTTPS-only](#7-browser-https-only-policy) · [8. Scheduling](#8-traffic-scheduling) ·
 [8b. Key rotation](#8b-sphinx-key-rotation-epochs) · [8c. Replay cache](#8c-replay-cache) ·
-[8d. Node resource limits](#8d-node-resource-limits) · [9. Directory](#9-directory)
+[8d. Node resource limits](#8d-node-resource-limits) · [9. Directory](#9-directory) ·
+[10. Signatures v2 (planned)](#10-signatures-v2-hybrid-ed25519--ml-dsa-65-planned)
 
 ## 1. Cryptographic primitives
 
@@ -22,7 +23,7 @@ Contents: [1. Primitives](#1-cryptographic-primitives) · [2. Packets](#2-packet
 | Header MAC | HMAC-SHA256 |
 | Payload | LIONESS (ChaCha20 + keyed BLAKE2b, 4 rounds) |
 | Link frames | ChaCha20-Poly1305, one key per direction, 64-bit counter nonce |
-| Signatures | Ed25519 (node identity, authorities, service and endpoint descriptors) |
+| Signatures | Ed25519 (node identity, authorities, service and endpoint descriptors); hybrid with ML-DSA-65 planned (§10) |
 | Key derivation | keyed BLAKE2b (`kdf(s, label)`), HKDF-SHA256 |
 
 ## 2. Packet format v2: hybrid post-quantum Sphinx
@@ -332,3 +333,55 @@ least `threshold` documents report on it:
   at all (older authorities) select uniformly, as before.
 
 The node list and node info are computed once per period (§9), so probes change them only at the next boundary.
+
+
+## 10. Signatures v2: hybrid Ed25519 + ML-DSA-65 (planned)
+
+**Status: planned, not implemented.** Nothing in this section is on the wire in 0.4.8. It fixes the target format so
+the code can follow it in stages. Key exchange is already hybrid (§1); this section brings signatures in line (MOS-03).
+
+**Scheme.** Every signed object carries an Ed25519 key and an ML-DSA-65 key (FIPS 204, category 3, the same level as
+ML-KEM-768). Both sign the same message and **both must verify** (AND). ML-DSA signs in its deterministic mode so the
+reference vectors stay reproducible. Sizes: ML-DSA-65 public key 1,952 B, signature 3,309 B.
+
+**Identity.**
+
+| Value | v1 (now) | v2 |
+|---|---|---|
+| `node_id` | `H("node-id", identity_pk)[:16]` | `H("node-id-v2", identity_pk ‖ identity_pq_pk)[:16]` |
+| Service address | `base32(H("mosaic-service", identity_pk)[:20]).mosaic` | `base32(H("mosaic-service-v2", identity_pk ‖ identity_pq_pk)[:32]).mosaic` (56 characters with padding) |
+| Authority pin | `host:port:<Ed25519 pk hex>` | `host:port:<H("mosaic-authority-v2", ed_pk ‖ pq_pk) hex>`; the full keys travel in the document |
+
+A v1 identity cannot be made post-quantum: whoever recovers the Ed25519 secret from the public key can attach a new
+ML-DSA key to the same id. Hence new ids. The service address grows to 32 bytes because a quantum second-preimage
+search on 20 bytes costs about 2^80.
+
+**Descriptors** (node, service, endpoint) gain `identity_pq_pk` and `sig_pq` (hex). During the transition (stages 1–3
+below) `sig` is the Ed25519 signature over the **v1 body** with the v1 label, so older verifiers keep working, and
+`sig_pq` is the ML-DSA signature over `"<label>-v2" ‖ canonical(v2 body with `sig`)`. From stage 4 both signatures cover
+`"<label>-v2" ‖ canonical(v2 body)`.
+
+**Node continuity.** A node moving to a v2 `node_id` publishes `prev = {node_id_v1, sig}` where `sig` is the v1
+Ed25519 key's signature over `"MOSAIC-node-migrate" ‖ node_id_v2 ‖ identity_pq_pk`. An authority that accepts it carries
+`first_seen` and uptime over from the v1 id (§9a), so a migrating node does not restart the Sybil ramp. Accepted only
+before stage 4.
+
+**Consensus documents** gain top-level `authority_pq` and `sig_pq` beside `authority` and `sig`. The signature covers
+the raw `doc` value, so older clients ignore the new fields.
+
+**F_AUTH** becomes `node_id(16) ‖ Ed25519 sig(64) ‖ ML-DSA sig(3,309)`. Older receivers read only the first 80 bytes.
+A receiver whose consensus lists an `identity_pq_pk` for that node requires the ML-DSA part.
+
+**Size.** A node descriptor grows from about 10.2 KB to 20.7 KB of JSON, a service descriptor from 3.0 KB to 13.5 KB.
+With 100 nodes and 3 authorities a client fetches about 6.2 MB per consensus period instead of 3.0 MB, well inside
+`MAX_DOC` (64 MB).
+
+**Rollout.**
+
+1. Authorities first, all of them: keep and re-serve the PQ fields, sign documents with both keys. Older authorities
+   strip unknown fields on re-serialization, which would split the digest vote, so authorities must not be mixed.
+2. Nodes and services publish hybrid descriptors and `prev`; F_AUTH carries the ML-DSA part; services publish v1 and
+   v2 addresses side by side.
+3. Clients verify both signatures when present, warn when absent, and switch to v2 authority pins.
+4. PQ-required date, announced as a consensus parameter: descriptors without `sig_pq`, v1 addresses and `prev` are
+   rejected. Must come well before a cryptographically relevant quantum computer.
