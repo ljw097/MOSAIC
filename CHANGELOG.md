@@ -41,6 +41,11 @@ All notable changes. The release workflow uses the section of the tagged version
   `microsoft/winget-pkgs` pull request when `WINGET_TOKEN` is set. Prereleases are skipped.
 
 ### Changed
+- **Authorities send far less.** Clients and nodes re-ask for the node list every 60 s, but it changes about every
+  5 minutes. They now send the digest of the document they already have and get `{"same":true}` when nothing
+  changed, and a changed document comes gzip-compressed (about 56 % of its size). An authority's outgoing traffic
+  drops roughly tenfold. Old clients and old authorities keep working with each other and with new ones
+  ([protocol §9](docs/en/protocol.md#9-directory)).
 - The Windows binary links the C runtime statically, so it runs without the Visual C++ redistributable.
 
 ### Removed

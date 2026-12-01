@@ -290,6 +290,13 @@ Defaults in parentheses; `mosaic node --help` lists the flags.
     `valid_after` is more than three periods plus 60 s behind the current period, or more than 60 s in the future,
     and never replaces an accepted consensus with an older period. A signed document replayed later by someone on
     the path to the authorities is therefore refused.
+- **Fetching.** Clients and nodes ask every authority every 60 s (and at each period boundary) with
+  `{"op":"consensus","enc":"gzip","have":D}`, where `D = hex(H("mosaic-consensus-doc", doc))` of the last document
+  they got from that authority. If the authority's document is still `D`, it answers `{"same":true}`; otherwise
+  `{"gzip":n}` followed by n bytes of the gzip-compressed document line. An authority that doesn't know the fields
+  answers with the plain line, and so does a new authority to a request without `enc`. The document changes about
+  once a period, so this cuts an authority's outgoing traffic roughly tenfold. Signatures are checked on every
+  fetch, cached or not; a decompressed document is capped at 64 MB like a plain one.
 - Clients verify signatures against pinned authority keys. A descriptor is used only if its digest appears in at
   least `threshold` documents. Each authority gets one vote per descriptor; a malformed document or descriptor is
   skipped on its own.

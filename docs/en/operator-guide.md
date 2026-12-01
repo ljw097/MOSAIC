@@ -71,6 +71,12 @@ loopback addresses) is for test networks only.
 
 Start it (see §6 for systemd): `mosaic authority --config /var/lib/mosaic/authority.toml`.
 
+Or do all of this in Docker with one script: [`deploy/authority-setup.sh`](../../deploy/authority-setup.sh)
+(`sudo bash authority-setup.sh <public-host>`). It opens the port in iptables, checks the clock, builds a local image
+from the verified release binary (x86_64 or aarch64), creates the keys once, installs the ASN table (`ASN_FILE` to
+reuse the first authority's copy, `ASN_SHA256` to check it), starts the container, writes an encrypted backup and
+prints the authority spec.
+
 ### Sybil resistance settings
 
 Authorities keep a history of every node (first seen, uptime from probes every 10 minutes, ASN) in

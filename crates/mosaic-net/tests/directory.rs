@@ -362,6 +362,53 @@ async fn consensus_larger_than_64kb() {
     assert!(c.usable());
 }
 
+/// Sends one raw request line and returns the whole answer.
+async fn raw(spec: &AuthoritySpec, req: &Value) -> Vec<u8> {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let mut s = tokio::net::TcpStream::connect((spec.host.as_str(), spec.port)).await.unwrap();
+    s.write_all(format!("{req}\n").as_bytes()).await.unwrap();
+    let mut out = Vec::new();
+    s.read_to_end(&mut out).await.unwrap();
+    out
+}
+
+/// Participants ask every 60 s but the document changes about every 5 minutes: an unchanged document costs a short
+/// answer, a changed one travels gzip-compressed, and a client that knows neither field still gets the plain line.
+#[tokio::test(flavor = "multi_thread")]
+async fn consensus_fetch_is_conditional_and_compressed() {
+    let a = Authority::new(*C::ed_keygen().0, policy(2, None, true));
+    for i in 0..60 {
+        a.add_descriptor(new(if i < 5 { "gateway" } else { "mix" }, "10.0.0.1", 7000 + i), 0);
+    }
+    let spec = serve(a).await;
+
+    let plain = raw(&spec, &json!({"op": "consensus"})).await;
+    assert_eq!(plain.last(), Some(&b'\n'));
+    let body = &plain[..plain.len() - 1];
+    let _: Value = serde_json::from_slice(body).unwrap();
+
+    let gz = raw(&spec, &json!({"op": "consensus", "enc": "gzip"})).await;
+    let nl = gz.iter().position(|b| *b == b'\n').unwrap();
+    let head: Value = serde_json::from_slice(&gz[..nl]).unwrap();
+    assert_eq!(head["gzip"].as_u64().unwrap() as usize, gz.len() - nl - 1);
+    let mut unzipped = Vec::new();
+    std::io::Read::read_to_end(&mut flate2::read::GzDecoder::new(&gz[nl + 1..]), &mut unzipped).unwrap();
+    assert_eq!(unzipped, body);
+    assert!(gz.len() * 10 < plain.len() * 6, "gzip {} vs plain {}", gz.len(), plain.len());
+
+    let have = mosaic_net::directory_net::doc_digest(body);
+    let same = raw(&spec, &json!({"op": "consensus", "enc": "gzip", "have": have})).await;
+    assert_eq!(same, b"{\"same\":true}\n");
+    let stale = raw(&spec, &json!({"op": "consensus", "enc": "gzip", "have": "00"})).await;
+    assert_eq!(stale, gz, "a different digest gets the document");
+
+    // the client remembers each authority's last document and reuses it on "same"
+    let first = fetch_consensus(std::slice::from_ref(&spec), 1).await.unwrap();
+    let second = fetch_consensus(std::slice::from_ref(&spec), 1).await.unwrap();
+    assert_eq!(first.nodes.len(), 60);
+    assert_eq!(second.nodes.len(), 60);
+}
+
 /// Every random choice that matters comes from the OS CSPRNG: no general-purpose PRNG crate is used anywhere.
 #[test]
 fn no_non_cryptographic_rng_in_sources() {
