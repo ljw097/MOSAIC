@@ -4,6 +4,19 @@ All notable changes. The release workflow uses the section of the tagged version
 
 ## Unreleased
 
+### Security
+- **Service flood could stop the whole network (SR-01, High).** Anyone could publish thousands of cheap
+  self-signed `.mosaic` service descriptors with made-up intro gateways; about 18 000 pushed the authority document
+  past clients' 64 MB limit, so no client or node could fetch the consensus. Authorities now rate-limit service
+  publication (1/s per source), require every intro to be a registered gateway, keep at most 4096 live services
+  (16 per source) and cache the signed document for up to 5 s (cleared when a service is published).
+- **Expired services are dropped (SR-02, Medium).** They counted against the service limit forever, so new
+  services could eventually be refused until the authority restarted.
+- **Deterministic ASN aggregation (SR-05, Low).** With a low threshold, clients could pick different ASNs for a
+  node and compute different independence groups.
+- The threat model now states that authorities and on-path observers learn a service's IP when it publishes its
+  descriptor (SR-03, limit 12).
+
 ### Added
 - **Signed releases.** `SHA256SUMS` is signed with Sigstore cosign (keyless, bound to the release workflow's GitHub
   identity) and shipped as `SHA256SUMS.sigstore.json`; every archive also gets a GitHub build provenance attestation

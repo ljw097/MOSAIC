@@ -244,7 +244,8 @@ struct AuthState {
     history: HashMap<[u8; 16], Vec<(u64, Descriptor)>>,
     /// 주기별 노드 목록 캐시 (주기 시작, JSON 목록, 노드 정보). 주기 안에서는 바뀌지 않는다.
     snap: Option<(u64, Vec<Value>, Value)>,
-    services: HashMap<String, ServiceDescriptor>,
+    /// 주소 → (서비스 기술자, 게시한 출발지 묶음)
+    services: HashMap<String, (ServiceDescriptor, IpAddr)>,
     /// 노드 신원별 관찰 기록 (Sybil 저항)
     records: HashMap<[u8; 16], NodeRecord>,
     joins: JoinLimiter,
@@ -329,6 +330,8 @@ impl Default for AdmissionPolicy {
 
 /// 도달성 확인 결과를 다시 쓰는 시간
 const REACH_TTL: u64 = 1800;
+/// (만든 시각, (합의 주기 시작, epoch), 직렬화한 서명 문서)
+type DocCache = (std::time::Instant, (u64, u64), Arc<Vec<u8>>);
 /// (node_id, host, port)
 type ReachKey = ([u8; 16], String, u16);
 
@@ -342,6 +345,17 @@ pub const AUTH_CONN_RATE: f64 = 10.0;
 pub const AUTH_REGISTER_RATE: f64 = 1.0;
 /// 요청 한 줄을 받는 기한
 pub const AUTH_REQUEST_TIMEOUT: Duration = Duration::from_secs(5);
+/// 출발지 묶음마다 초당 서비스 게시 요청 수 (순간 두 배까지). 서비스는 5분마다 한 번 게시한다.
+pub const AUTH_PUBLISH_RATE: f64 = 1.0;
+/// 권한 서버가 한 번에 싣는 서비스 수. 기술자 하나는 최대 약 3.9 KB(intro 16개)이므로 서비스 목록은 16 MB 안팎에서
+/// 멈춘다: 클라이언트가 받는 문서 상한(MAX_DOC)에 닿아 모든 참여자가 합의를 받지 못하는 일이 없게 (자체 검토 SR-01).
+pub const AUTH_MAX_SERVICES: usize = 4096;
+/// 출발지 묶음(IPv4 주소, IPv6 /64) 하나가 동시에 올려 둘 수 있는 서비스 수. 루프백은 제외한다.
+pub const AUTH_MAX_SERVICES_PER_SOURCE: usize = 16;
+/// 서비스 기술자가 문서에 실리는 시간. 서비스는 5분마다 다시 게시한다.
+pub const SERVICE_TTL: u64 = 3600;
+/// 서명한 문서를 다시 쓰는 시간: 요청마다 문서 전체를 정규화하고 서명하지 않게
+const DOC_CACHE_TTL: Duration = Duration::from_secs(5);
 /// 동시에 하는 도달성 확인: 새 신원용과 이미 아는 신원용을 따로 둔다 (새 신원이 아는 노드의 재등록을 막지 못하게)
 pub const PROBES_NEW: usize = 16;
 pub const PROBES_KNOWN: usize = 16;
@@ -365,6 +379,8 @@ pub struct Authority {
     conns: Arc<ConnTracker>,
     conn_rate: RateTable,
     register_rate: RateTable,
+    publish_rate: RateTable,
+    doc_cache: Mutex<Option<DocCache>>,
 }
 
 /// 확인 중인 대역 표시. drop되면 지운다.
@@ -399,6 +415,8 @@ impl Authority {
             conns: Arc::default(),
             conn_rate: RateTable::new(AUTH_CONN_RATE),
             register_rate: RateTable::new(AUTH_REGISTER_RATE),
+            publish_rate: RateTable::new(AUTH_PUBLISH_RATE),
+            doc_cache: Mutex::new(None),
         })
     }
 
@@ -599,22 +617,72 @@ impl Authority {
         json!({"ok": true})
     }
 
-    fn handle(&self, req: &Value) -> Value {
+    /// 서비스 게시. 싼 검사부터: 출발지별 속도 → 서명·신선도 → intro가 등록된 게이트웨이인가 → 만료 정리 → 출발지별
+    /// 몫과 전체 상한. 이미 있는 주소의 갱신은 전체 상한에 걸리지 않는다 (자체 검토 SR-01, SR-02).
+    fn publish_service(&self, req: &Value, src: IpAddr) -> Value {
         let now = unix_now();
-        let fresh = |p: u64| now.abs_diff(p) < 600;
+        let local = src.is_loopback();
+        if !local && !self.publish_rate.take(src) {
+            return json!({"ok": false});
+        }
+        let Ok(d) = ServiceDescriptor::from_json(&req["descriptor"]) else { return json!({"ok": false}) };
+        if !(d.verify() && now.abs_diff(d.published) < 600) {
+            return json!({"ok": false});
+        }
+        let Ok(mut st) = self.state.lock() else { return json!({"ok": false}) };
+        // intro는 이 권한 서버에 등록된 게이트웨이여야 한다: 아무 id나 16개씩 넣어 기술자를 부풀리지 못하게
+        let gateway = |id: &[u8; 16]| st.descs.get(id).is_some_and(|g| g.role == "gateway");
+        if !d.intros.iter().all(|(g, _)| gateway(g)) {
+            return json!({"ok": false});
+        }
+        st.services.retain(|_, (s, _)| now.saturating_sub(s.published) < SERVICE_TTL);
+        let key = crate::node::source_key(src);
+        let existing = st.services.get(&d.address);
+        if existing.is_some_and(|(o, _)| o.published > d.published) {
+            return json!({"ok": false});
+        }
+        let moved = existing.is_none_or(|(_, k)| *k != key);
+        if existing.is_none() && st.services.len() >= AUTH_MAX_SERVICES {
+            tracing::info!("authority: service limit ({AUTH_MAX_SERVICES}) reached; publication refused");
+            return json!({"ok": false});
+        }
+        if moved && !local && st.services.values().filter(|(_, k)| *k == key).count() >= AUTH_MAX_SERVICES_PER_SOURCE {
+            return json!({"ok": false});
+        }
+        st.services.insert(d.address.clone(), (d, key));
+        drop(st);
+        // 새 서비스는 다음 합의 요청부터 바로 보여야 한다
+        if let Ok(mut c) = self.doc_cache.lock() {
+            *c = None;
+        }
+        json!({"ok": true})
+    }
+
+    fn handle(&self, req: &Value, src: IpAddr) -> Value {
         match req.get("op").and_then(Value::as_str) {
-            Some("publish_service") => {
-                let Ok(d) = ServiceDescriptor::from_json(&req["descriptor"]) else { return json!({"ok": false}) };
-                let Ok(mut st) = self.state.lock() else { return json!({"ok": false}) };
-                let ok = d.verify() && fresh(d.published) && st.services.len() < 100_000;
-                if ok && st.services.get(&d.address).is_none_or(|o| o.published <= d.published) {
-                    st.services.insert(d.address.clone(), d);
-                }
-                json!({"ok": ok})
-            }
+            Some("publish_service") => self.publish_service(req, src),
             Some("consensus") => self.signed_document(),
             _ => json!({"ok": false}),
         }
+    }
+
+    /// 직렬화한 서명 문서. 짧은 시간 동안, 같은 합의 주기와 epoch 안에서, 서비스 게시가 없었으면 다시 쓴다.
+    fn cached_document(&self) -> Arc<Vec<u8>> {
+        let start = (crate::period_start(), unix_now() / epoch_len());
+        if let Ok(c) = self.doc_cache.lock() {
+            if let Some((at, s, doc)) = c.as_ref() {
+                if *s == start && at.elapsed() < DOC_CACHE_TTL {
+                    return doc.clone();
+                }
+            }
+        }
+        let mut out = canonical(&self.signed_document());
+        out.push(b'\n');
+        let doc = Arc::new(out);
+        if let Ok(mut c) = self.doc_cache.lock() {
+            *c = Some((std::time::Instant::now(), start, doc.clone()));
+        }
+        doc
     }
 
     /// 지금 처리 중인 연결 수 (지표·테스트용)
@@ -624,7 +692,14 @@ impl Authority {
 
     /// (등록된 노드 수, 게시된 서비스 수). 운영 지표용.
     pub fn counts(&self) -> (usize, usize) {
-        self.state.lock().map(|st| (st.descs.len(), st.services.len())).unwrap_or((0, 0))
+        let now = unix_now();
+        self.state
+            .lock()
+            .map(|st| {
+                let live = st.services.values().filter(|(s, _)| now.saturating_sub(s.published) < SERVICE_TTL);
+                (st.descs.len(), live.count())
+            })
+            .unwrap_or((0, 0))
     }
 
     /// 검증을 마친 기술자를 등록 시각 at으로 넣는다 (테스트와 상호운용 벡터용).
@@ -640,7 +715,7 @@ impl Authority {
         let Ok(mut st) = self.state.lock() else { return json!({}) };
         let (descs, nodeinfo) = st.snapshot(start);
         let mut svcs: Vec<&ServiceDescriptor> =
-            st.services.values().filter(|d| now.saturating_sub(d.published) < 3600).collect();
+            st.services.values().map(|(d, _)| d).filter(|d| now.saturating_sub(d.published) < SERVICE_TTL).collect();
         svcs.sort_by(|a, b| a.address.cmp(&b.address));
         let doc = json!({
             "epoch": now / epoch_len(),
@@ -669,6 +744,7 @@ impl Authority {
                 let Some(me) = weak.upgrade() else { break };
                 me.conn_rate.gc();
                 me.register_rate.gc();
+                me.publish_rate.gc();
             }
         });
         loop {
@@ -701,7 +777,12 @@ impl Authority {
                     Ok(req) if req.get("op").and_then(Value::as_str) == Some("register") => {
                         me.register_descriptor(&req, ip).await
                     }
-                    Ok(req) => me.handle(&req),
+                    Ok(req) if req.get("op").and_then(Value::as_str) == Some("consensus") => {
+                        let doc = me.cached_document();
+                        let _ = w.write_all(&doc).await;
+                        return;
+                    }
+                    Ok(req) => me.handle(&req, ip),
                     Err(_) => json!({"ok": false}),
                 };
                 let mut out = canonical(&resp);
@@ -738,6 +819,98 @@ mod tests {
         };
         d.sign(&keys.identity_sk);
         d
+    }
+
+    fn gateway(a: &Authority) -> [u8; 16] {
+        let k = NodeKeys::generate();
+        let mut d = desc(1, &k);
+        d.role = "gateway".into();
+        d.sign(&k.identity_sk);
+        a.add_descriptor(d, unix_now());
+        k.node_id()
+    }
+
+    fn signed(sk: &[u8; 32], gw: [u8; 16], intros: usize, published: u64) -> ServiceDescriptor {
+        let pk = C::ed_public(sk);
+        let mut d = ServiceDescriptor {
+            address: mosaic_core::e2e::service_address(&pk),
+            identity_pk: pk.to_vec(),
+            x25519_pk: vec![7; 32],
+            mlkem_pk: vec![7; C::MLKEM_PK_LEN],
+            intros: (0..intros).map(|i| (gw, [i as u8; 16])).collect(),
+            published,
+            sig: vec![],
+        };
+        d.sign(sk);
+        d
+    }
+
+    fn service(gw: [u8; 16], intros: usize, published: u64) -> ServiceDescriptor {
+        signed(&C::ed_keygen().0, gw, intros, published)
+    }
+
+    fn publish(a: &Authority, d: &ServiceDescriptor, src: &str) -> bool {
+        let r = a.publish_service(&json!({"op": "publish_service", "descriptor": d.to_json()}), src.parse().unwrap());
+        r["ok"].as_bool() == Some(true)
+    }
+
+    /// 자체 검토 SR-01: 서비스 기술자를 대량으로 게시해 합의 문서를 MAX_DOC 너머로 키우면 모든 클라이언트와 노드가
+    /// 합의를 받지 못했다. intro는 등록된 게이트웨이여야 하고, 전체 수에 상한이 있으며, 문서는 상한 아래에 머문다.
+    #[test]
+    fn service_publication_is_bounded() {
+        let a = Authority::new(*C::ed_keygen().0, AdmissionPolicy::default());
+        let gw = gateway(&a);
+        let now = unix_now();
+        assert!(!publish(&a, &service([9; 16], 1, now), "127.0.0.1"), "intro that is not a registered gateway");
+        let sk = C::ed_keygen().0;
+        assert!(publish(&a, &signed(&sk, gw, 16, now), "127.0.0.1"));
+        while a.counts().1 < AUTH_MAX_SERVICES {
+            assert!(publish(&a, &service(gw, 16, now), "127.0.0.1"));
+        }
+        assert!(!publish(&a, &service(gw, 1, now), "127.0.0.1"), "new address beyond the limit");
+        assert!(publish(&a, &signed(&sk, gw, 16, now + 1), "127.0.0.1"), "an existing service can still update");
+        let size = canonical(&a.signed_document()).len();
+        assert!(size < MAX_DOC / 2, "consensus document is {size} bytes");
+    }
+
+    /// 출발지 하나(IPv4 주소, IPv6 /64)는 정해진 수까지만 올려 두고, 게시 요청에는 초당 속도 제한이 있다.
+    #[test]
+    fn service_publication_per_source() {
+        let a = Authority::new(*C::ed_keygen().0, AdmissionPolicy::default());
+        let gw = gateway(&a);
+        let now = unix_now();
+        let src: IpAddr = "2001:db8:1:2::5".parse().unwrap();
+        {
+            let mut st = a.state.lock().unwrap();
+            for _ in 0..AUTH_MAX_SERVICES_PER_SOURCE {
+                let d = service(gw, 1, now);
+                st.services.insert(d.address.clone(), (d, crate::node::source_key(src)));
+            }
+        }
+        // 같은 /64의 다른 주소도 같은 출발지다
+        assert!(!publish(&a, &service(gw, 1, now), "2001:db8:1:2::9"), "per-source share exceeded");
+        assert!(publish(&a, &service(gw, 1, now), "2001:db8:1:3::9"), "another /64 has its own share");
+        // 속도 제한: 순간 2개 뒤에는 거부
+        let results: Vec<bool> = (0..4).map(|_| publish(&a, &service(gw, 1, now), "198.51.100.4")).collect();
+        assert_eq!(results.iter().filter(|ok| **ok).count(), 2, "{results:?}");
+    }
+
+    /// 자체 검토 SR-02: 만료된 서비스가 지워지지 않아 누적 상한에 닿으면 새 서비스를 영영 받지 못했다.
+    #[test]
+    fn expired_services_free_their_slots() {
+        let a = Authority::new(*C::ed_keygen().0, AdmissionPolicy::default());
+        let gw = gateway(&a);
+        let old = unix_now() - SERVICE_TTL - 10;
+        {
+            let mut st = a.state.lock().unwrap();
+            for _ in 0..AUTH_MAX_SERVICES {
+                let d = service(gw, 1, old);
+                st.services.insert(d.address.clone(), (d, "127.0.0.1".parse().unwrap()));
+            }
+        }
+        assert_eq!(a.counts().1, 0, "expired services are not counted");
+        assert!(publish(&a, &service(gw, 1, unix_now()), "127.0.0.1"));
+        assert_eq!(a.state.lock().unwrap().services.len(), 1, "expired services were dropped");
     }
 
     /// 같은 주기 안에서는 언제 받아도 같은 노드 목록. 주기 중간의 합류·재등록은 다음 주기부터 보인다.
