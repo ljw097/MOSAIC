@@ -77,7 +77,23 @@ fixed IP is fine for a mix.
 | Gateway | About 55 GB a day per connected client | Set `--max-clients` to what your plan allows (e.g. 20 TB/month ≈ 10 clients) |
 | Exit | Bandwidth, plus abuse complaints | Only at a host that accepts exit traffic. You take legal responsibility for your exit; set up reverse DNS and a page explaining what the host is |
 
-**Steps**
+**The quick way: one script.** On a fresh Ubuntu or Debian server (an Oracle Cloud Always Free VM works, ARM or
+AMD), [`deploy/node-setup.sh`](../../deploy/node-setup.sh) installs Docker, opens the port in iptables, checks the
+clock, builds a local image from the checksum-verified release binary, creates the key and config with your
+`family`, and starts the node:
+
+```bash
+curl -fsSLO https://raw.githubusercontent.com/ljw097/MOSAIC/main/deploy/node-setup.sh
+sudo bash node-setup.sh <family>                     # a mix; the public IP is detected
+sudo MAX_CLIENTS=5 bash node-setup.sh <family> gateway
+sudo CHECK_ONLY=1 bash node-setup.sh <family>        # ~10 minutes later: is it in the node list?
+```
+
+You still open TCP 7100 in your provider's firewall (Oracle: VCN → Security List) and reserve a static public IP.
+Oracle's free tier includes 10 TB of outbound transfer a month: plenty for a mix, about 5 clients for a gateway.
+Most free tiers don't allow exits.
+
+**Steps (by hand)**
 
 1. Open a [node operator issue](https://github.com/ljw097/MOSAIC/issues/new?template=node-operator.yml) with the role,
    region, hosting provider and the `family` you'll use. Registration is open either way; the issue helps balance

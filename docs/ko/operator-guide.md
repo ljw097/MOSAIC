@@ -144,6 +144,11 @@ docker run -d --name mosaic-node --restart unless-stopped -p 7100:7100 \
 
 `deploy/docker-compose.yml`에 같은 구성이 compose 파일로 있습니다(읽기 전용 루트 파일시스템, 모든 권한 제거).
 
+테스트넷 노드라면 [`deploy/node-setup.sh`](../../deploy/node-setup.sh)가 위 과정을 한 번에 합니다
+(`sudo bash node-setup.sh <family> [mix|gateway|exit] [공인-IP]`): Docker, iptables, 시계, 검증한 릴리스 실행 파일로
+만든 이미지, 키, 설정, 컨테이너. 역할을 바꾸거나 업그레이드할 때 다시 실행하면 노드 키는 그대로 둡니다.
+`CHECK_ONLY=1`은 권한 서버 목록에 올랐는지 묻습니다. [노드 운영하기](testnet.md#노드-운영하기)를 보십시오.
+
 ## 8. 키
 
 | 파일 | 역할 | 유출되면 | 잃어버리면 |
