@@ -12,11 +12,24 @@ then a connection to a real network.
 
 MOSAIC is a single program called `mosaic`. Pick one way to get it.
 
-**Download a release** (Linux x86_64/aarch64, macOS Intel/Apple Silicon, Windows) from the
-[releases page](https://github.com/ljw097/MOSAIC/releases), unpack it and put `mosaic` on your `PATH`. Check the
-download against `SHA256SUMS` from the same release:
+**Package manager**:
 
 ```bash
+brew install ljw097/mosaic/mosaic        # macOS and Linux (Homebrew)
+winget install ljw097.MOSAIC             # Windows
+```
+
+**Download a release** (Linux x86_64/aarch64, macOS Intel/Apple Silicon, Windows) from the
+[releases page](https://github.com/ljw097/MOSAIC/releases), unpack it and put `mosaic` on your `PATH`. Check the
+download against `SHA256SUMS` from the same release, after checking that `SHA256SUMS` itself was signed by
+this repository's release workflow ([cosign](https://docs.sigstore.dev/cosign/system_config/installation/), keyless;
+`gh attestation verify <archive> -R ljw097/MOSAIC` also works per file):
+
+```bash
+cosign verify-blob --bundle SHA256SUMS.sigstore.json \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+  --certificate-identity-regexp '^https://github\.com/ljw097/MOSAIC/\.github/workflows/release\.yml@refs/(tags/v.+|heads/main)$' \
+  SHA256SUMS
 sha256sum -c SHA256SUMS --ignore-missing
 tar xzf mosaic-v*-x86_64-unknown-linux-gnu.tar.gz
 sudo install -m 0755 mosaic-v*/mosaic /usr/local/bin/mosaic

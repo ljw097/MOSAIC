@@ -18,6 +18,10 @@ MOSAIC は `mosaic` という一つのプログラムです。次のいずれか
 同じリリースの `SHA256SUMS` でファイルを確認してください。
 
 ```bash
+cosign verify-blob --bundle SHA256SUMS.sigstore.json \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+  --certificate-identity-regexp '^https://github\.com/ljw097/MOSAIC/\.github/workflows/release\.yml@refs/(tags/v.+|heads/main)$' \
+  SHA256SUMS
 sha256sum -c SHA256SUMS --ignore-missing
 tar xzf mosaic-v*-x86_64-unknown-linux-gnu.tar.gz
 sudo install -m 0755 mosaic-v*/mosaic /usr/local/bin/mosaic

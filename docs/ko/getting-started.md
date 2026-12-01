@@ -11,10 +11,23 @@
 
 MOSAIC은 `mosaic`이라는 프로그램 하나입니다. 아래 중 한 가지 방법으로 받습니다.
 
-**릴리스 내려받기**(Linux x86_64/aarch64, macOS Intel/Apple Silicon, Windows): [릴리스 페이지](https://github.com/ljw097/MOSAIC/releases)에서
-받아 압축을 풀고 `mosaic`을 `PATH`에 둡니다. 같은 릴리스의 `SHA256SUMS`로 내려받은 파일을 확인하십시오.
+**패키지 관리자**:
 
 ```bash
+brew install ljw097/mosaic/mosaic        # macOS, Linux (Homebrew)
+winget install ljw097.MOSAIC             # Windows
+```
+
+**릴리스 내려받기**(Linux x86_64/aarch64, macOS Intel/Apple Silicon, Windows): [릴리스 페이지](https://github.com/ljw097/MOSAIC/releases)에서
+받아 압축을 풀고 `mosaic`을 `PATH`에 둡니다. 같은 릴리스의 `SHA256SUMS`로 내려받은 파일을 확인하십시오.
+그 전에 `SHA256SUMS`가 이 저장소의 릴리스 워크플로가 서명한 것인지 [cosign](https://docs.sigstore.dev/cosign/system_config/installation/)으로
+확인합니다(키 없는 서명. 파일별로는 `gh attestation verify <archive> -R ljw097/MOSAIC`도 됩니다).
+
+```bash
+cosign verify-blob --bundle SHA256SUMS.sigstore.json \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+  --certificate-identity-regexp '^https://github\.com/ljw097/MOSAIC/\.github/workflows/release\.yml@refs/(tags/v.+|heads/main)$' \
+  SHA256SUMS
 sha256sum -c SHA256SUMS --ignore-missing
 tar xzf mosaic-v*-x86_64-unknown-linux-gnu.tar.gz
 sudo install -m 0755 mosaic-v*/mosaic /usr/local/bin/mosaic

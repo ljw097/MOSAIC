@@ -3,3 +3,8 @@
 
 # Rust
 /target/
+
+# Python bytecode and build metadata
+__pycache__/
+*.py[cod]
+*.egg-info/
