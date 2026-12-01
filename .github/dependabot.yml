@@ -1,11 +1,36 @@
 # Keep third-party GitHub Actions and Rust dependencies up to date (security fixes arrive as pull requests).
+# Updates are grouped so each ecosystem opens at most one routine PR per week.
 version: 2
 updates:
   - package-ecosystem: github-actions
     directory: /
     schedule:
       interval: weekly
+    groups:
+      github-actions:
+        patterns: ["*"]
+    ignore:
+      # ci.yml pins this action to the minimum supported Rust version (MSRV) on purpose.
+      - dependency-name: dtolnay/rust-toolchain
   - package-ecosystem: cargo
     directory: /
     schedule:
       interval: weekly
+    open-pull-requests-limit: 5
+    groups:
+      cargo-minor-and-patch:
+        update-types: ["minor", "patch"]
+    ignore:
+      # The RustCrypto digest 0.11 stack (sha2/hmac/hkdf/blake2) must move together
+      # in one hand-written migration; individual bumps do not compile.
+      - dependency-name: sha2
+        update-types: ["version-update:semver-minor", "version-update:semver-major"]
+      - dependency-name: hmac
+        update-types: ["version-update:semver-minor", "version-update:semver-major"]
+      - dependency-name: hkdf
+        update-types: ["version-update:semver-minor", "version-update:semver-major"]
+      - dependency-name: blake2
+        update-types: ["version-update:semver-minor", "version-update:semver-major"]
+      # getrandom 0.3+ changed its API; needs a code change.
+      - dependency-name: getrandom
+        update-types: ["version-update:semver-minor", "version-update:semver-major"]
