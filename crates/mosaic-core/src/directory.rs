@@ -464,7 +464,13 @@ fn aggregate_info(reports: &[NodeInfo], threshold: usize) -> Option<NodeInfo> {
     for r in reports {
         *asn_votes.entry(r.asn).or_default() += 1;
     }
-    let asn = asn_votes.into_iter().filter(|(a, n)| *a != 0 && *n >= threshold).map(|(a, _)| a).next().unwrap_or(0);
+    // 표가 가장 많은 ASN, 같으면 작은 번호: 모든 클라이언트가 같은 값을 고른다 (threshold가 과반보다 낮아 두 값이
+    // 함께 넘을 때 HashMap 순서에 따라 클라이언트마다 다른 그룹을 계산하던 문제, 자체 검토 SR-05)
+    let asn = asn_votes
+        .into_iter()
+        .filter(|(a, n)| *a != 0 && *n >= threshold)
+        .max_by_key(|(a, n)| (*n, std::cmp::Reverse(*a)))
+        .map_or(0, |(a, _)| a);
     Some(NodeInfo { first_seen: fs[mid], uptime_ppm: up[mid], asn })
 }
 
@@ -678,4 +684,20 @@ pub fn build_consensus(documents: &[Value], authority_pks: &[Vec<u8>], threshold
     let mut c = Consensus { epoch, nodes, services, valid_after, groups: HashMap::new(), info };
     c.assign_layers();
     Ok(c)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 두 ASN이 함께 threshold를 넘어도 모두가 같은 값을 고른다: 표가 많은 쪽, 같으면 작은 번호 (자체 검토 SR-05)
+    #[test]
+    fn asn_choice_is_deterministic() {
+        let r = |asn| NodeInfo { first_seen: 1, uptime_ppm: 1_000_000, asn };
+        for _ in 0..64 {
+            assert_eq!(aggregate_info(&[r(9), r(7), r(9), r(7)], 2).map(|i| i.asn), Some(7));
+            assert_eq!(aggregate_info(&[r(9), r(7), r(9), r(9), r(7)], 2).map(|i| i.asn), Some(9));
+        }
+        assert_eq!(aggregate_info(&[r(9), r(7), r(0)], 2).map(|i| i.asn), Some(0));
+    }
 }

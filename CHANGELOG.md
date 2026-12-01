@@ -4,11 +4,21 @@ All notable changes. The release workflow uses the section of the tagged version
 
 ## Unreleased
 
-Groundwork for the [public testnet](docs/en/testnet.md). Its authorities are not published yet, so the built-in
-list is still empty.
+### Security
+- **Service flood could stop the whole network (SR-01, High).** Anyone could publish thousands of cheap
+  self-signed `.mosaic` service descriptors with made-up intro gateways; about 18 000 pushed the authority document
+  past clients' 64 MB limit, so no client or node could fetch the consensus. Authorities now rate-limit service
+  publication (1/s per source), require every intro to be a registered gateway, keep at most 4096 live services
+  (16 per source) and cache the signed document for up to 5 s (cleared when a service is published).
+- **Expired services are dropped (SR-02, Medium).** They counted against the service limit forever, so new
+  services could eventually be refused until the authority restarted.
+- **Deterministic ASN aggregation (SR-05, Low).** With a low threshold, clients could pick different ASNs for a
+  node and compute different independence groups.
+- The threat model now states that authorities and on-path observers learn a service's IP when it publishes its
+  descriptor (SR-03, limit 12).
 
 ### Added
-- **Built-in testnet authorities.** `--network testnet|none` on `client`, `serve`, `node` and `init` (default
+- **Built-in [public testnet](docs/en/testnet.md) authorities** (the list stays empty until they are set up). `--network testnet|none` on `client`, `serve`, `node` and `init` (default
   `testnet`). Without `--authority`, the authority list built into the binary is used, with a 2-of-3 threshold and a
   90-day validity after which the client warns. `--authority` replaces the built-in list entirely. While the list
   is empty, `--network testnet` stops with a message asking for `--authority`. `mosaic init` writes
@@ -22,6 +32,19 @@ list is still empty.
   `mosaic_node_clients`, `mosaic_node_clients_refused_total`.
 - Docs: [public testnet](docs/en/testnet.md) (use, limits, running a node), a testnet section in the threat model,
   a node operator issue form and a sponsor file.
+- **Signed releases.** `SHA256SUMS` is signed with Sigstore cosign (keyless, bound to the release workflow's GitHub
+  identity) and shipped as `SHA256SUMS.sigstore.json`; every archive also gets a GitHub build provenance attestation
+  (`gh attestation verify`), and the container image on ghcr.io is cosign-signed by digest. The release notes carry
+  the verification command.
+- **Homebrew and winget.** The release workflow generates a Homebrew formula and winget manifests
+  (`packaging/manifests.sh`), pushes the formula to the tap when `HOMEBREW_TAP_TOKEN` is set, and opens a
+  `microsoft/winget-pkgs` pull request when `WINGET_TOKEN` is set. Prereleases are skipped.
+
+### Changed
+- The Windows binary links the C runtime statically, so it runs without the Visual C++ redistributable.
+
+### Removed
+- Leftover Python bytecode and `egg-info` files under `reference/`, now ignored by `.gitignore`.
 
 ## 0.4.8 — 2026-12-01
 

@@ -5,6 +5,7 @@ please report the difference.
 
 | Document | English | 한국어 | 日本語 | 简体中文 |
 |---|---|---|---|---|
+| Quick start | [en](en/quickstart.md) | [ko](ko/quickstart.md) | | |
 | Getting started | [en](en/getting-started.md) | [ko](ko/getting-started.md) | [ja](ja/getting-started.md) | [zh-CN](zh-CN/getting-started.md) |
 | User guide | [en](en/user-guide.md) | [ko](ko/user-guide.md) | | |
 | Operator guide | [en](en/operator-guide.md) | [ko](ko/operator-guide.md) | | |
@@ -19,7 +20,7 @@ please report the difference.
 
 **Who should read what**
 
-- *Using MOSAIC*: getting started → user guide → FAQ.
+- *Using MOSAIC*: quick start → getting started → user guide → FAQ.
 - *Running nodes or sites*: operator guide → configuration reference → hosting standard.
 - *Evaluating MOSAIC*: why MOSAIC → threat model → protocol specification.
 - *Working on the code*: architecture → [CONTRIBUTING.md](../CONTRIBUTING.md).

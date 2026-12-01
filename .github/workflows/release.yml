@@ -2,6 +2,9 @@ name: Release
 
 # Push a tag like v0.2.0 to build binaries for every platform, attach them to a GitHub
 # release with SHA256 checksums and the changelog section, and publish the container image.
+# Everything published is signed without a long-lived key: SHA256SUMS and the container image with Sigstore cosign
+# (keyless, bound to this workflow's GitHub OIDC identity), and every archive gets a GitHub build provenance
+# attestation. Stable releases are then offered to Homebrew (a tap) and winget, when their tokens are configured.
 # It can also be started by hand (Actions → Release → Run workflow, or the API) with a version such as v0.4.0: the
 # release and its tag are then created at the commit the workflow runs on.
 on:
@@ -28,7 +31,7 @@ jobs:
     name: Tests
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@stable
@@ -41,7 +44,7 @@ jobs:
     name: Dependency advisories (cargo audit)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@stable
@@ -62,13 +65,19 @@ jobs:
           - { target: x86_64-pc-windows-msvc, os: windows-latest }
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: ${{ matrix.target }}
-      - run: cargo build --release --locked -p mosaic-cli --target ${{ matrix.target }}
+      - name: Build
+        shell: bash
+        run: |
+          # Link the C runtime statically on Windows so the zip (and the winget portable install) runs on a
+          # clean machine without the Visual C++ redistributable.
+          [[ "${{ matrix.target }}" == *windows-msvc ]] && export RUSTFLAGS="-C target-feature=+crt-static"
+          cargo build --release --locked -p mosaic-cli --target ${{ matrix.target }}
       - name: Package
         shell: bash
         run: |
@@ -85,7 +94,7 @@ jobs:
             tar czf "$name.tar.gz" "$name"
           fi
           rm -rf "$name"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: ${{ matrix.target }}
           path: dist/*
@@ -95,11 +104,13 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: write
+      id-token: write      # Sigstore keyless signing and the provenance attestation
+      attestations: write
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           persist-credentials: false
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           path: dist
           merge-multiple: true
@@ -110,6 +121,34 @@ jobs:
           version="${VERSION#v}"
           awk -v v="$version" '$0 ~ "^## "v" " {on=1; next} /^## / && on {exit} on' CHANGELOG.md > notes.md
           [ -s notes.md ] || echo "See CHANGELOG.md." > notes.md
+      - uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: dist/*
+      - uses: sigstore/cosign-installer@v3
+      - name: Sign SHA256SUMS (Sigstore keyless)
+        run: |
+          # One signature over the checksum list covers every archive. The bundle holds the signature, the
+          # short-lived certificate naming this workflow and tag, and the transparency-log entry.
+          cosign sign-blob --yes --bundle dist/SHA256SUMS.sigstore.json dist/SHA256SUMS
+          cat >> notes.md <<EOF
+
+          ### Verify this release
+
+          \`\`\`bash
+          cosign verify-blob --bundle SHA256SUMS.sigstore.json \\
+            --certificate-oidc-issuer https://token.actions.githubusercontent.com \\
+            --certificate-identity "https://github.com/${GITHUB_REPOSITORY}/${GITHUB_WORKFLOW_REF#*/*/}" \\
+            SHA256SUMS
+          sha256sum -c SHA256SUMS --ignore-missing
+          # or, per file: gh attestation verify <archive> -R ${GITHUB_REPOSITORY}
+          \`\`\`
+          EOF
+      - name: Homebrew formula and winget manifests
+        run: packaging/manifests.sh "$VERSION" dist/SHA256SUMS packages
+      - uses: actions/upload-artifact@v7
+        with:
+          name: packages
+          path: packages
       - uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ env.VERSION }}
@@ -123,11 +162,12 @@ jobs:
     permissions:
       contents: read
       packages: write
+      id-token: write      # Sigstore keyless signing of the image
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           persist-credentials: false
-      - uses: docker/login-action@v3
+      - uses: docker/login-action@v4
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
@@ -138,3 +178,66 @@ jobs:
           docker build -t "$image:${VERSION#v}" -t "$image:latest" .
           docker push "$image:${VERSION#v}"
           docker push "$image:latest"
+          echo "IMAGE_REF=$(docker inspect --format '{{index .RepoDigests 0}}' "$image:${VERSION#v}")" >> "$GITHUB_ENV"
+      - uses: sigstore/cosign-installer@v3
+      - name: Sign the image (Sigstore keyless)
+        run: cosign sign --yes "$IMAGE_REF"
+
+  # Package managers get stable releases only (no "-rc" etc.). Each job is a no-op until its token is set, so the
+  # release itself never depends on them.
+  homebrew:
+    needs: release
+    if: ${{ !contains(inputs.version || github.ref_name, '-') }}
+    runs-on: ubuntu-latest
+    env:
+      # Fine-grained token with Contents: read and write on the tap repository only.
+      TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+      TAP_REPO: ${{ vars.HOMEBREW_TAP || format('{0}/homebrew-mosaic', github.repository_owner) }}
+    steps:
+      - if: env.TAP_TOKEN == ''
+        run: echo "::notice::HOMEBREW_TAP_TOKEN is not set; skipping the Homebrew tap update."
+      - if: env.TAP_TOKEN != ''
+        uses: actions/download-artifact@v8
+        with:
+          name: packages
+          path: packages
+      - if: env.TAP_TOKEN != ''
+        uses: actions/checkout@v7
+        with:
+          repository: ${{ env.TAP_REPO }}
+          token: ${{ env.TAP_TOKEN }}
+          path: tap
+      - name: Update the formula
+        if: env.TAP_TOKEN != ''
+        run: |
+          mkdir -p tap/Formula
+          cp packages/homebrew/mosaic.rb tap/Formula/mosaic.rb
+          cd tap
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add Formula/mosaic.rb
+          git diff --cached --quiet && { echo "formula unchanged"; exit 0; }
+          git commit -m "mosaic ${VERSION#v}"
+          git push
+
+  winget:
+    needs: release
+    if: ${{ !contains(inputs.version || github.ref_name, '-') }}
+    runs-on: windows-latest
+    env:
+      # Classic token with public_repo, for the account that forks microsoft/winget-pkgs and opens the PR.
+      WINGET_TOKEN: ${{ secrets.WINGET_TOKEN }}
+    steps:
+      - if: env.WINGET_TOKEN == ''
+        run: echo "::notice::WINGET_TOKEN is not set; skipping the winget submission."
+      - if: env.WINGET_TOKEN != ''
+        uses: actions/download-artifact@v8
+        with:
+          name: packages
+          path: packages
+      - name: Open a pull request on microsoft/winget-pkgs
+        if: env.WINGET_TOKEN != ''
+        shell: pwsh
+        run: |
+          Invoke-WebRequest https://aka.ms/wingetcreate/latest -OutFile wingetcreate.exe
+          .\wingetcreate.exe submit --prtitle "New version: MOSAIC $($env:VERSION.TrimStart('v'))" --token $env:WINGET_TOKEN packages\winget

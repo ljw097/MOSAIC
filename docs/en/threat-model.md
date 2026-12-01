@@ -142,6 +142,21 @@ Three findings, all confirmed in the code. Regression tests: `crates/mosaic-net/
 | Medium | **Consensus replay and rollback.** Signed documents were accepted regardless of age; votes were counted across documents of different periods; `valid_after` and `epoch` were chosen independently; the start and service-lookup paths didn't check freshness | Votes counted only within one `valid_after`; the newest period that reaches the threshold wins. Every fetch path refuses documents more than three periods old (or in the future) and never goes back to an older period |
 | P3 | SOCKS5 password not verified | As documented: the username is an isolation key, not authentication; SOCKS binds to 127.0.0.1 |
 
+### Round 17 (internal review, unreleased)
+
+A static review of 0.4.8 (directory, consensus, link handshake, Sphinx v2, service E2E, exit policy, browser TLS).
+SR-01 was reproduced first: 18,000 published services in 4 s made a 70.5 MB authority document, and clients then
+failed to fetch the consensus. Regression tests: `crates/mosaic-net/src/directory_net.rs` (unit tests),
+`crates/mosaic-core/src/directory.rs`.
+
+| ID | Severity | Issue | Fix |
+|---|---|---|---|
+| SR-01 | High | `publish_service` had no rate limit of its own, intro gateways were not checked and up to 100 000 services went into every document. About 18 000 cheap self-signed services (16 made-up intros each) pushed the document past clients' 64 MB `MAX_DOC`, so no client or node could fetch the consensus; the authority also re-signed the whole document on every request | 1 publish request/s per source; every intro must be a gateway registered at the authority; at most 4096 live services (about 16 MB) and 16 per source (IPv4 address, IPv6 /64; loopback exempt); an existing service may always update; the signed document is cached for up to 5 s, and a new service publication clears the cache |
+| SR-02 | Medium | Expired services were never removed and the 100 000 limit counted them, so after enough churn (or a flood) no new service could be published until the authority restarted | Services older than an hour are dropped before the limits are checked |
+| SR-03 | Medium | A service publishes its descriptor straight from its own IP to every authority over the plaintext directory protocol, so authority operators and on-path observers learn which IP runs which `.mosaic` address | Not fixed yet: stated in limit 12; publishing through the mixnet is on the roadmap |
+| SR-04 | Low | Ed25519 verification used `verify`, which accepts small-order public keys | Handled with the hybrid signature work (protocol §10 requires strict verification) |
+| SR-05 | Low | With a threshold at or below half the authorities, two ASNs could both qualify and clients picked one in `HashMap` order, so clients could compute different independence groups | The ASN with the most reports wins, ties go to the lower number |
+
 ### Round 16 (external report, 0.4.8)
 
 | ID | Severity | Issue | Fix |
@@ -273,7 +288,7 @@ MOSAIC, not for anyone whose safety depends on staying anonymous.
     with G independent mix groups carries at most G/3 fragments per message; on a small network n is reduced
     (shown in the network panel as clamped paths) and with fewer than three groups nothing is sent.
 12. **`.mosaic` services.** With the ratchet a leaked long-term key doesn't expose data, but the INIT (connection
-    request) still decrypts with it. A service's intro gateways know its IP and the volume it receives. Service
+    request) still decrypts with it. A service's intro gateways know its IP and the volume it receives, and so does every authority it publishes to: the service sends its descriptor straight from its own address over the plaintext directory protocol, which on-path observers can read too (publishing through the mixnet: roadmap). Service
     descriptors are public in the consensus, so the list of services is not hidden (blinded-key directory: roadmap).
 13. **Multi-entry endpoints.** The server must cooperate (open entry ports, publish `.well-known`). If all entries are
     ports on one IP, an observer in front of the server learns that it receives MOSAIC fragments and how many (not
@@ -292,7 +307,7 @@ MOSAIC, not for anyone whose safety depends on staying anonymous.
 ## Roadmap
 
 - [x] KEM-based hybrid PQ packet format (Sphinx v2: per-hop X25519 + ML-KEM-768)
-- [ ] Hybrid ML-DSA signatures (directory, service addresses)
+- [ ] Hybrid ML-DSA signatures (directory, service addresses); format fixed in [protocol §10](protocol.md#10-signatures-v2-hybrid-ed25519--ml-dsa-65-planned)
 - [x] Per-epoch Sphinx key rotation, replay cache expiry, SURB epoch expiry and pre-roll
 - [x] Diamond k-of-n multipath splitting (tolerates n−k lost fragments)
 - [ ] Cell-level ACK and retransmission (SURB-based, for losses beyond n−k)

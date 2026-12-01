@@ -10,7 +10,7 @@ ml-kem = "0.3"
 x25519-dalek = { version = "3", features = ["static_secrets"] }
 ed25519-dalek = "3"
 chacha20 = "0.9"
-chacha20poly1305 = "0.10"
+chacha20poly1305 = "0.11"
 blake2 = "0.10"
 hmac = "0.12"
 sha2 = "0.10"
@@ -19,7 +19,7 @@ subtle = "2"
 zeroize = { version = "1", features = ["zeroize_derive"] }
 getrandom = "0.2"
 serde_json = { version = "1", features = ["preserve_order"] }
-thiserror = "1"
+thiserror = "2"
 hex = "0.4"
 base32 = "0.5"
 
