@@ -11,7 +11,7 @@ x25519-dalek = { version = "3", features = ["static_secrets"] }
 ed25519-dalek = "3"
 chacha20 = "0.9"
 chacha20poly1305 = "0.10"
-blake2 = "0.10"
+blake2 = "0.11"
 hmac = "0.12"
 sha2 = "0.10"
 hkdf = "0.12"
