@@ -58,14 +58,14 @@ async fn main() {
                 continue;
             }
         }
-        match timeout(Duration::from_secs(20), fetch_consensus(std::slice::from_ref(a), 1)).await {
+        match timeout(Duration::from_secs(45), fetch_consensus(std::slice::from_ref(a), 1)).await {
             Ok(Ok(c)) => {
                 answered += 1;
                 println!("  node list OK, signature valid");
                 println!("  {}", census(&c));
             }
             Ok(Err(e)) => println!("  node list FAIL: {e}"),
-            Err(_) => println!("  node list FAIL: no answer in 20 s"),
+            Err(_) => println!("  node list FAIL: connected, but no answer in 45 s (the authority accepts the connection and never replies)"),
         }
     }
     println!();
