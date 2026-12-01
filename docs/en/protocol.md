@@ -343,6 +343,8 @@ the code can follow it in stages. Key exchange is already hybrid (§1); this sec
 **Scheme.** Every signed object carries an Ed25519 key and an ML-DSA-65 key (FIPS 204, category 3, the same level as
 ML-KEM-768). Both sign the same message and **both must verify** (AND). ML-DSA signs in its deterministic mode so the
 reference vectors stay reproducible. Sizes: ML-DSA-65 public key 1,952 B, signature 3,309 B.
+The Ed25519 half uses strict verification (RFC 8032 cofactorless, `verify_strict`): small-order or non-canonical public
+keys and non-canonical signatures are rejected, and descriptors carrying such a key are invalid.
 
 **Identity.**
 
