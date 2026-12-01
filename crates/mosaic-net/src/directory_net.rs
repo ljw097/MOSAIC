@@ -292,6 +292,10 @@ pub async fn publish_service(auths: &[AuthoritySpec], desc: &ServiceDescriptor) 
 }
 
 pub async fn fetch_consensus(auths: &[AuthoritySpec], threshold: usize) -> Result<Consensus, NetError> {
+    let pks: Vec<Vec<u8>> = auths.iter().map(|a| a.pk.clone()).collect();
+    if threshold == 1 && auths.len() > 1 {
+        return fetch_from_one(auths, &pks).await;
+    }
     let mut docs = Vec::new();
     for a in auths {
         match fetch_document(a).await {
@@ -299,8 +303,10 @@ pub async fn fetch_consensus(auths: &[AuthoritySpec], threshold: usize) -> Resul
             Err(e) => tracing::warn!("consensus fetch from {}:{} failed: {e}", a.host, a.port),
         }
     }
-    let pks: Vec<Vec<u8>> = auths.iter().map(|a| a.pk.clone()).collect();
-    let c = build_consensus(&docs, &pks, threshold)?;
+    fresh(build_consensus(&docs, &pks, threshold)?)
+}
+
+fn fresh(c: Consensus) -> Result<Consensus, NetError> {
     if !crate::consensus_fresh(c.valid_after) {
         return Err(NetError::Other(format!(
             "consensus for period {} is not current (now in period {}); refusing a stale or replayed document",
@@ -309,6 +315,37 @@ pub async fn fetch_consensus(auths: &[AuthoritySpec], threshold: usize) -> Resul
         )));
     }
     Ok(c)
+}
+
+/// 임계값 1: 권한 서버 하나의 서명된 문서로 충분하므로 하나에만 묻는다. 지난번에 받은 서버를 먼저, 처음에는 무작위로
+/// 고른다 (참여자가 서버들에 고루 나뉘고, 같은 서버에 계속 물어야 `same` 답을 받는다). 그 서버가 안 되거나 문서가
+/// 무효·오래됐으면 다음 서버로 넘어간다. 권한 서버의 나가는 트래픽이 서버 수만큼 나뉜다.
+async fn fetch_from_one(auths: &[AuthoritySpec], pks: &[Vec<u8>]) -> Result<Consensus, NetError> {
+    let mut order: Vec<&AuthoritySpec> = auths.iter().collect();
+    C::shuffle(&mut order);
+    let seen: HashSet<String> =
+        DOC_SEEN.lock().ok().and_then(|g| g.as_ref().map(|m| m.keys().cloned().collect())).unwrap_or_default();
+    order.sort_by_key(|a| !seen.contains(&seen_key(a)));
+    let mut last = NetError::Other("no authority answered".into());
+    for a in order {
+        let got = match fetch_document(a).await {
+            Ok(d) => build_consensus(&[Value::clone(&d)], pks, 1).map_err(NetError::from).and_then(fresh),
+            Err(e) => Err(e),
+        };
+        match got {
+            Ok(c) => return Ok(c),
+            Err(e) => {
+                tracing::warn!("consensus fetch from {}:{} failed: {e}; trying the next authority", a.host, a.port);
+                if let Ok(mut g) = DOC_SEEN.lock() {
+                    if let Some(m) = g.as_mut() {
+                        m.remove(&seen_key(a));
+                    }
+                }
+                last = e;
+            }
+        }
+    }
+    Err(last)
 }
 
 // ---------------------------------------------------------------- 권한 서버

@@ -9,31 +9,31 @@ real network.
 > ⚠️ **MOSAIC is a research prototype.** It has not had an independent security audit and there is no public network
 > yet. Nothing on this page makes you anonymous. If your safety depends on anonymity, use Tor Browser.
 
-## 1. Download (v0.4.9)
+## 1. Download (v0.4.10)
 
-Pick your system. Every file is on the [v0.4.9 release page](https://github.com/ljw097/MOSAIC/releases/tag/v0.4.9).
+Pick your system. Every file is on the [v0.4.10 release page](https://github.com/ljw097/MOSAIC/releases/tag/v0.4.10).
 
 | System | File |
 |---|---|
-| Linux x86_64 (glibc 2.35+: Ubuntu 22.04, Debian 12 or newer) | `mosaic-v0.4.9-x86_64-unknown-linux-gnu.tar.gz` |
-| Linux ARM64 | `mosaic-v0.4.9-aarch64-unknown-linux-gnu.tar.gz` |
-| macOS Apple Silicon (M1 and later) | `mosaic-v0.4.9-aarch64-apple-darwin.tar.gz` |
-| macOS Intel | `mosaic-v0.4.9-x86_64-apple-darwin.tar.gz` |
-| Windows x64 | `mosaic-v0.4.9-x86_64-pc-windows-msvc.zip` |
+| Linux x86_64 (glibc 2.35+: Ubuntu 22.04, Debian 12 or newer) | `mosaic-v0.4.10-x86_64-unknown-linux-gnu.tar.gz` |
+| Linux ARM64 | `mosaic-v0.4.10-aarch64-unknown-linux-gnu.tar.gz` |
+| macOS Apple Silicon (M1 and later) | `mosaic-v0.4.10-aarch64-apple-darwin.tar.gz` |
+| macOS Intel | `mosaic-v0.4.10-x86_64-apple-darwin.tar.gz` |
+| Windows x64 | `mosaic-v0.4.10-x86_64-pc-windows-msvc.zip` |
 
 **Linux and macOS** (change `TARGET` to the name in the table):
 
 ```bash
 TARGET=x86_64-unknown-linux-gnu
-BASE=https://github.com/ljw097/MOSAIC/releases/download/v0.4.9
-curl -L -O "$BASE/mosaic-v0.4.9-$TARGET.tar.gz" -O "$BASE/SHA256SUMS"
+BASE=https://github.com/ljw097/MOSAIC/releases/download/v0.4.10
+curl -L -O "$BASE/mosaic-v0.4.10-$TARGET.tar.gz" -O "$BASE/SHA256SUMS"
 
 sha256sum -c SHA256SUMS --ignore-missing          # macOS: shasum -a 256 -c SHA256SUMS --ignore-missing
-# must print: mosaic-v0.4.9-…: OK
+# must print: mosaic-v0.4.10-…: OK
 
-tar xzf "mosaic-v0.4.9-$TARGET.tar.gz"
-sudo install -m 0755 "mosaic-v0.4.9-$TARGET/mosaic" /usr/local/bin/mosaic
-mosaic --version                                    # mosaic 0.4.9
+tar xzf "mosaic-v0.4.10-$TARGET.tar.gz"
+sudo install -m 0755 "mosaic-v0.4.10-$TARGET/mosaic" /usr/local/bin/mosaic
+mosaic --version                                    # mosaic 0.4.10
 ```
 
 On macOS, if you downloaded with a web browser instead of `curl` and the system says the program "cannot be opened",
@@ -42,13 +42,13 @@ the binary is not notarized yet. Clear the download flag once: `xattr -d com.app
 **Windows** (PowerShell):
 
 ```powershell
-$base = "https://github.com/ljw097/MOSAIC/releases/download/v0.4.9"
-Invoke-WebRequest "$base/mosaic-v0.4.9-x86_64-pc-windows-msvc.zip" -OutFile mosaic.zip
+$base = "https://github.com/ljw097/MOSAIC/releases/download/v0.4.10"
+Invoke-WebRequest "$base/mosaic-v0.4.10-x86_64-pc-windows-msvc.zip" -OutFile mosaic.zip
 Invoke-WebRequest "$base/SHA256SUMS" -OutFile SHA256SUMS
 (Get-FileHash mosaic.zip -Algorithm SHA256).Hash.ToLower()
 Select-String "windows-msvc.zip" SHA256SUMS          # the two hashes must match
 Expand-Archive mosaic.zip -DestinationPath .
-cd mosaic-v0.4.9-x86_64-pc-windows-msvc
+cd mosaic-v0.4.10-x86_64-pc-windows-msvc
 .\mosaic.exe --version
 ```
 
@@ -67,7 +67,7 @@ plus a demo `.mosaic` site, a demo multi-entry site and your own client. After a
 the MOSAIC browser and the terminal shows:
 
 ```
-  MOSAIC 0.4.9 · demo network ready
+  MOSAIC 0.4.10 · demo network ready
   ────────────────────────────────────────────────────────────
   browser:     http://127.0.0.1:8118/84f5…/   ← open this in your browser
   SOCKS5       socks5h://127.0.0.1:9050   (for other apps)
@@ -94,7 +94,7 @@ Use `mosaic demo --lang ko` for the Korean interface. Stop the demo with **Ctrl+
 
 The demo network runs only on your computer, so it gives you **no anonymity**. It shows how MOSAIC works.
 
-> **Known issue in 0.4.9:** `http://demo-shop.example/` does not load with plain `mosaic demo`, because the demo's
+> **Known issue in 0.4.10:** `http://demo-shop.example/` does not load with plain `mosaic demo`, because the demo's
 > exits refuse the demo site's own loopback address. Start the demo as `mosaic demo --allow-private` to try it.
 
 ## 3. Connect a client to a network
@@ -121,7 +121,7 @@ mosaic init client --dir ~/.config/mosaic \
 mosaic client --config ~/.config/mosaic/client.toml
 ```
 
-The browser opens and the terminal shows `MOSAIC 0.4.9 · connected`. Open the `.mosaic` address from terminal 1 in
+The browser opens and the terminal shows `MOSAIC 0.4.10 · connected`. Open the `.mosaic` address from terminal 1 in
 it. In a third terminal, `mosaic status` should show `Loops  N of N came back`: your client's test packets travel the
 network and return.
 
@@ -137,7 +137,7 @@ The demo creates new authority keys every time it starts. After restarting it, r
 ## 4. Container (Linux only)
 
 ```bash
-docker run --rm --network host ghcr.io/ljw097/mosaic:0.4.9 demo --no-open
+docker run --rm --network host ghcr.io/ljw097/mosaic:0.4.10 demo --no-open
 ```
 
 Then open the `browser:` address from the output. The image is for x86_64 Linux. The browser and proxy listen only on
@@ -151,7 +151,7 @@ release binary instead.
 | `mosaic: error: io: Address already in use` | Port 8118 or 9050 is taken (Tor uses 9050). Add `--socks 9150` or `--browser-port 8128` |
 | The page says "not found" | You opened `http://127.0.0.1:8118/` without the random part. Run `mosaic open` |
 | `mosaic status` says no client is running | Start `mosaic demo` or `mosaic client` first, as the same user |
-| `demo-shop.example` never loads | Known issue in 0.4.9; use `mosaic demo --allow-private` |
+| `demo-shop.example` never loads | Known issue in 0.4.10; use `mosaic demo --allow-private` |
 | A new client stays at `Loops 0 of 0` | Wait 10 to 20 seconds; the client is still learning the network |
 
 ## Next

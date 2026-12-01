@@ -297,6 +297,9 @@ Defaults in parentheses; `mosaic node --help` lists the flags.
   answers with the plain line, and so does a new authority to a request without `enc`. The document changes about
   once a period, so this cuts an authority's outgoing traffic roughly tenfold. Signatures are checked on every
   fetch, cached or not; a decompressed document is capped at 64 MB like a plain one.
+- **Threshold 1.** When one authority's document is enough, a participant asks only one: the one that last answered,
+  or a random one at first. It moves to the next only if that authority fails, or its document is invalid or stale.
+  Each authority then serves only its share of the participants. Nodes still register with every authority.
 - Clients verify signatures against pinned authority keys. A descriptor is used only if its digest appears in at
   least `threshold` documents. Each authority gets one vote per descriptor; a malformed document or descriptor is
   skipped on its own.
@@ -345,7 +348,7 @@ The node list and node info are computed once per period (§9), so probes change
 
 ## 10. Signatures v2: hybrid Ed25519 + ML-DSA-65 (planned)
 
-**Status: planned, not implemented.** Nothing in this section is on the wire in 0.4.9. It fixes the target format so
+**Status: planned, not implemented.** Nothing in this section is on the wire in 0.4.10. It fixes the target format so
 the code can follow it in stages. Key exchange is already hybrid (§1); this section brings signatures in line (MOS-03).
 
 **Scheme.** Every signed object carries an Ed25519 key and an ML-DSA-65 key (FIPS 204, category 3, the same level as

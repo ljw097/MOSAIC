@@ -23,8 +23,17 @@ pub struct Network {
     pub valid_until: u64,
 }
 
-/// 공개 테스트넷: 권한 서버 2대, 임계값 1 (docs/*/testnet.md). 권한 서버를 띄워 스펙이 정해지면 채운다. 비어 있는 동안 `--network testnet`은 안내와 함께 실패한다.
-pub const TESTNET: Network = Network { name: "testnet", authorities: &[], threshold: 1, valid_until: 0 };
+/// 공개 테스트넷: 권한 서버 2대, 임계값 1 (docs/*/testnet.md). 목록이 비어 있으면 `--network testnet`은 안내와 함께
+/// 실패한다. 릴리스마다 `valid_until`을 릴리스 날짜 + 90일로 옮긴다.
+pub const TESTNET: Network = Network {
+    name: "testnet",
+    authorities: &[
+        "161.33.152.28:7000:072b2c24d2266d3ea6a3918eb62229b45622526dc69af594611c0fce84487721",
+        "151.145.68.95:7000:24c7f70a270200309e948eba5dae98cfa8973d321a3ceb6b97988b13954f8c8b",
+    ],
+    threshold: 1,
+    valid_until: 1_803_859_200, // 2027-03-01 00:00 UTC
+};
 
 /// 테스트넷 표시 문구 (시작 배너)
 pub const TESTNET_NOTICE: &str = "public testnet · unaudited · no anonymity guarantee";

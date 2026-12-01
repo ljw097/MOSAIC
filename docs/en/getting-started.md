@@ -45,7 +45,7 @@ cargo build --release          # the binary is target/release/mosaic
 **Container**:
 
 ```bash
-docker run --rm --network host ghcr.io/ljw097/mosaic:0.4.9 demo --no-open   # Linux only
+docker run --rm --network host ghcr.io/ljw097/mosaic:0.4.10 demo --no-open   # Linux only
 ```
 
 Check it works: `mosaic --version`.
@@ -61,7 +61,7 @@ This starts, in one process, everything a real network has — 3 directory autho
 your browser opens the MOSAIC browser and the terminal shows:
 
 ```
-  MOSAIC 0.4.9 · demo network ready
+  MOSAIC 0.4.10 · demo network ready
   ────────────────────────────────────────────────────────────
   browser:     http://127.0.0.1:8118/3f9c…/   (opened)
   SOCKS5       socks5h://127.0.0.1:9050   (for other apps)
